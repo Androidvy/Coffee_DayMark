@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Checkout | DAYMARK</title>
+  <meta name="description" content="Checkout for your DAYMARK coffee order. Free shipping on orders $40+.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="styles.css?v=8" rel="stylesheet">
+</head>
+<body class="page-checkout">
+
+  <!-- Announcement Bar -->
+  <div class="announcement-bar text-center">
+    FREE SHIPPING ON ORDERS $40+
+  </div>
+
+  <!-- Navigation -->
+  <header class="site-header sticky-top">
+    <nav class="navbar navbar-expand-lg container-fluid px-4 px-lg-5 py-3">
+      <a class="navbar-brand brand-logo" href="index.html" aria-label="DAYMARK home">
+        <svg class="brand-sun" viewBox="0 0 32 20" aria-hidden="true">
+          <path d="M2 18h28M8 15l3-4M16 11V4M24 15l-3-4M4 11l4 1M28 11l-4 1M10 9l2 2M22 9l-2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        DAYMARK
+      </a>
+
+      <button class="navbar-toggler border-0 shadow-none" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav" aria-controls="mainNav" aria-expanded="false" aria-label="Toggle navigation">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+
+      <div class="collapse navbar-collapse" id="mainNav">
+        <ul class="navbar-nav mx-auto gap-lg-4 py-3 py-lg-0">
+          <li class="nav-item"><a class="nav-link nav-link-custom" href="shop.html">Shop coffee</a></li>
+          <li class="nav-item"><a class="nav-link nav-link-custom" href="approach.html">Our approach</a></li>
+        </ul>
+        <button class="bag-link" type="button" data-bs-toggle="offcanvas" data-bs-target="#cartDrawer" aria-controls="cartDrawer" aria-label="Open shopping bag">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+            <path d="M5 8h14l-1 13H6L5 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>
+          </svg>
+          Bag (<span id="cartCount">0</span>)
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="checkoutPage">
+
+    <section class="ck-hero">
+      <div class="container-fluid px-4 px-lg-5">
+        <nav class="breadcrumb-dm fade-up" aria-label="Breadcrumb">
+          <a href="index.html">Home</a>
+          <span aria-hidden="true">/</span>
+          <a href="cart.html">Shopping bag</a>
+          <span aria-hidden="true">/</span>
+          <span aria-current="page">Checkout</span>
+        </nav>
+        <h1 class="ck-title fade-up delay-1">Checkout.</h1>
+      </div>
+    </section>
+
+    <!-- Shown when the bag is empty -->
+    <section class="ck-wrap" id="ckEmpty" hidden>
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="bag-empty">
+          <p class="bag-empty-title">Your bag is empty.</p>
+          <p class="bag-empty-text">Add a coffee to your bag before checking out.</p>
+          <a href="shop.html" class="btn-pill btn-pill-outline">
+            Shop all coffee
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Shown when the bag has items -->
+    <section class="ck-wrap" id="ckContent">
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="row g-4 g-lg-5 align-items-start">
+
+          <!-- Details form -->
+          <div class="col-lg-7">
+            <form id="checkoutForm" class="ck-form" novalidate>
+
+              <fieldset class="ck-section reveal">
+                <legend class="ck-legend">Contact</legend>
+                <div class="row g-3">
+                  <div class="col-12">
+                    <label class="ck-label" for="ckEmail">Email</label>
+                    <input class="ck-input" id="ckEmail" name="email" type="email" autocomplete="email" required placeholder="you@example.com">
+                  </div>
+                  <div class="col-12">
+                    <label class="ck-label" for="ckPhone">Mobile number <span class="ck-optional">(optional)</span></label>
+                    <div class="ck-phone">
+                      <span class="ck-prefix" aria-hidden="true">+91</span>
+                      <input class="ck-input" id="ckPhone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="10" pattern="[6-9][0-9]{9}" placeholder="10-digit mobile number">
+                    </div>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset class="ck-section reveal">
+                <legend class="ck-legend">Delivery address</legend>
+                <div class="row g-3">
+                  <div class="col-md-6">
+                    <label class="ck-label" for="ckFirst">First name</label>
+                    <input class="ck-input" id="ckFirst" name="firstName" type="text" autocomplete="given-name" required>
+                  </div>
+                  <div class="col-md-6">
+                    <label class="ck-label" for="ckLast">Last name</label>
+                    <input class="ck-input" id="ckLast" name="lastName" type="text" autocomplete="family-name" required>
+                  </div>
+                  <div class="col-12">
+                    <label class="ck-label" for="ckAddress">Address</label>
+                    <input class="ck-input" id="ckAddress" name="address" type="text" autocomplete="address-line1" required>
+                  </div>
+                  <div class="col-12">
+                    <label class="ck-label" for="ckApt">Apartment, suite, etc. <span class="ck-optional">(optional)</span></label>
+                    <input class="ck-input" id="ckApt" name="apartment" type="text" autocomplete="address-line2">
+                  </div>
+                  <div class="col-md-5">
+                    <label class="ck-label" for="ckCity">City</label>
+                    <input class="ck-input" id="ckCity" name="city" type="text" autocomplete="address-level2" required>
+                  </div>
+                  <div class="col-md-3">
+                    <label class="ck-label" for="ckState">State / Union territory</label>
+                    <select class="ck-input" id="ckState" name="state" autocomplete="address-level1" required>
+                        <option value="">Select state or union territory</option>
+                        <option value="Andaman and Nicobar Islands">Andaman and Nicobar Islands</option>
+                        <option value="Andhra Pradesh">Andhra Pradesh</option>
+                        <option value="Arunachal Pradesh">Arunachal Pradesh</option>
+                        <option value="Assam">Assam</option>
+                        <option value="Bihar">Bihar</option>
+                        <option value="Chandigarh">Chandigarh</option>
+                        <option value="Chhattisgarh">Chhattisgarh</option>
+                        <option value="Dadra and Nagar Haveli and Daman and Diu">Dadra and Nagar Haveli and Daman and Diu</option>
+                        <option value="Delhi">Delhi</option>
+                        <option value="Goa">Goa</option>
+                        <option value="Gujarat">Gujarat</option>
+                        <option value="Haryana">Haryana</option>
+                        <option value="Himachal Pradesh">Himachal Pradesh</option>
+                        <option value="Jammu and Kashmir">Jammu and Kashmir</option>
+                        <option value="Jharkhand">Jharkhand</option>
+                        <option value="Karnataka">Karnataka</option>
+                        <option value="Kerala">Kerala</option>
+                        <option value="Ladakh">Ladakh</option>
+                        <option value="Lakshadweep">Lakshadweep</option>
+                        <option value="Madhya Pradesh">Madhya Pradesh</option>
+                        <option value="Maharashtra">Maharashtra</option>
+                        <option value="Manipur">Manipur</option>
+                        <option value="Meghalaya">Meghalaya</option>
+                        <option value="Mizoram">Mizoram</option>
+                        <option value="Nagaland">Nagaland</option>
+                        <option value="Odisha">Odisha</option>
+                        <option value="Puducherry">Puducherry</option>
+                        <option value="Punjab">Punjab</option>
+                        <option value="Rajasthan">Rajasthan</option>
+                        <option value="Sikkim">Sikkim</option>
+                        <option value="Tamil Nadu">Tamil Nadu</option>
+                        <option value="Telangana">Telangana</option>
+                        <option value="Tripura">Tripura</option>
+                        <option value="Uttar Pradesh">Uttar Pradesh</option>
+                        <option value="Uttarakhand">Uttarakhand</option>
+                        <option value="West Bengal">West Bengal</option>
+                      </select>
+                  </div>
+                  <div class="col-md-4">
+                    <label class="ck-label" for="ckZip">PIN code</label>
+                    <input class="ck-input" id="ckZip" name="postal" type="text" inputmode="numeric" autocomplete="postal-code" maxlength="6" pattern="[1-9][0-9]{5}" placeholder="6-digit PIN code" required>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset class="ck-section reveal">
+                <legend class="ck-legend">Shipping method</legend>
+                <label class="ck-option">
+                  <input type="radio" name="shipping" value="standard" checked>
+                  <span class="ck-option-body">
+                    <span class="ck-option-title">Standard shipping</span>
+                    <span class="ck-option-text">Free on orders $40+. Roasted Monday–Thursday and shipped at peak freshness.</span>
+                  </span>
+                </label>
+              </fieldset>
+
+              <p class="ck-note reveal">Payment is not connected on this site yet, so no order is placed.</p>
+
+              <div class="ck-submit reveal">
+                <button type="submit" class="btn-pill btn-pill-dark w-100 justify-content-center" id="placeOrderBtn">
+                  Place order
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <a href="cart.html" class="back-link justify-content-center w-100 mt-3">
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  Return to shopping bag
+                </a>
+              </div>
+
+            </form>
+          </div>
+
+          <!-- Order summary -->
+          <div class="col-lg-5">
+            <aside class="ck-summary reveal" aria-label="Order summary">
+              <div class="ck-summary-head">
+                <h2 class="bag-summary-title">Order summary</h2>
+                <span class="bag-count" id="ckCount">0 items</span>
+              </div>
+              <ul class="ck-items list-unstyled" id="ckItems"></ul>
+              <div class="ck-totals">
+                <div class="summary-row"><span>Subtotal</span><span id="ckSubtotal">₹0.00</span></div>
+                <div class="summary-row"><span>Shipping</span><span id="ckShipping">—</span></div>
+                <div class="summary-row summary-total"><span>Total</span><span id="ckTotal">₹0.00</span></div>
+              </div>
+            </aside>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container-fluid px-4 px-lg-5">
+      <div class="row g-4 align-items-start">
+        <div class="col-md-6">
+          <a class="brand-logo brand-logo-light" href="index.html" aria-label="DAYMARK home">
+            <svg class="brand-sun" viewBox="0 0 32 20" aria-hidden="true">
+              <path d="M2 18h28M8 15l3-4M16 11V4M24 15l-3-4M4 11l4 1M28 11l-4 1M10 9l2 2M22 9l-2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            DAYMARK
+          </a>
+          <p class="footer-tagline">Small-batch coffee for better mornings.</p>
+        </div>
+        <nav class="col-md-6" aria-label="Footer">
+          <ul class="footer-links list-unstyled d-flex flex-wrap justify-content-md-end gap-4 mb-0">
+            <li><a href="shop.html">Shop coffee</a></li>
+            <li><a href="#shipping">Shipping &amp; returns</a></li>
+            <li><a href="#contact">Contact</a></li>
+          </ul>
+        </nav>
+      </div>
+      <hr class="footer-divider">
+      <div class="d-flex flex-column flex-sm-row justify-content-between gap-2 footer-legal">
+        <span>&copy; <span id="year"></span> Daymark Coffee</span>
+        <span>
+          <a href="#privacy">Privacy</a> <span class="mx-1">/</span> <a href="#terms">Terms</a>
+        </span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Cart drawer (slides in from the right; shares state with this page) -->
+  <div class="offcanvas offcanvas-end cart-drawer" tabindex="-1" id="cartDrawer" aria-labelledby="cartDrawerTitle">
+    <div class="offcanvas-header cart-header">
+      <h2 class="offcanvas-title" id="cartDrawerTitle">Your bag</h2>
+      <button type="button" class="btn-close shadow-none" data-bs-dismiss="offcanvas" aria-label="Close cart"></button>
+    </div>
+    <div class="offcanvas-body d-flex flex-column p-0">
+      <ul class="cart-items list-unstyled mb-0 px-4" id="cartItems"></ul>
+      <div class="cart-empty text-center px-4" id="cartEmpty">
+        <p class="cart-empty-title">Your bag is empty.</p>
+        <p class="cart-empty-text">Find a coffee you love and it will show up here.</p>
+        <a href="shop.html" class="btn-pill btn-pill-outline" data-bs-dismiss="offcanvas">Shop coffee</a>
+      </div>
+      <div class="cart-summary mt-auto px-4 pb-4 pt-3">
+        <div class="summary-row"><span>Subtotal</span><span id="cartSubtotal">₹0.00</span></div>
+        <div class="summary-row"><span>Shipping</span><span id="cartShipping">—</span></div>
+        <div class="summary-row summary-total"><span>Total</span><span id="cartTotal">₹0.00</span></div>
+        <button type="button" class="btn-pill btn-pill-dark w-100 justify-content-center mt-3" id="checkoutBtn">
+          Checkout
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <a href="cart.html" class="back-link justify-content-center w-100 mt-2">View full bag</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast for cart and checkout feedback -->
+  <div class="toast-container position-fixed bottom-0 end-0 p-3">
+    <div id="cartToast" class="toast align-items-center border-0" role="status" aria-live="polite" aria-atomic="true">
+      <div class="d-flex">
+        <div class="toast-body" id="cartToastBody">Added to bag.</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="main.js?v=8"></script>
+</body>
+</html>

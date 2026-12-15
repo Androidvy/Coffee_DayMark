@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 676 392" width="676" height="392">
+  <rect width="676" height="392" fill="#26231B"/>
+  <!-- Drum Roaster Cooling Tray -->
+  <ellipse cx="338" cy="234" rx="250" ry="120" fill="#3B362B" stroke="#6B6558" stroke-width="5"/>
+  <ellipse cx="338" cy="234" rx="224" ry="100" fill="#2E1C10"/>
+  <!-- Sweeping Arm -->
+  <rect x="114" y="226" width="448" height="16" rx="6" fill="#C4B9A3"/>
+  <circle cx="338" cy="234" r="24" fill="#6B6558"/>
+  <!-- Roasted Coffee Beans -->
+  <g fill="#5B361D">
+    <ellipse cx="210" cy="188" rx="13" ry="8" transform="rotate(-20 210 188)"/>
+    <ellipse cx="265" cy="176" rx="13" ry="8" transform="rotate(15 265 176)"/>
+    <ellipse cx="315" cy="184" rx="13" ry="8" transform="rotate(-8 315 184)"/>
+    <ellipse cx="385" cy="178" rx="13" ry="8" transform="rotate(22 385 178)"/>
+    <ellipse cx="445" cy="190" rx="13" ry="8" transform="rotate(-14 445 190)"/>
+    <ellipse cx="185" cy="264" rx="13" ry="8" transform="rotate(18 185 264)"/>
+    <ellipse cx="245" cy="282" rx="13" ry="8" transform="rotate(-25 245 282)"/>
+    <ellipse cx="305" cy="290" rx="13" ry="8" transform="rotate(10 305 290)"/>
+    <ellipse cx="375" cy="288" rx="13" ry="8" transform="rotate(-16 375 288)"/>
+    <ellipse cx="438" cy="276" rx="13" ry="8" transform="rotate(20 438 276)"/>
+    <ellipse cx="490" cy="260" rx="13" ry="8" transform="rotate(-12 490 260)"/>
+  </g>
+  <!-- Chute Hint at Top -->
+  <rect x="276" y="0" width="124" height="92" fill="#464034"/>
+  <rect x="292" y="72" width="92" height="24" rx="4" fill="#FDC244"/>
+</svg>

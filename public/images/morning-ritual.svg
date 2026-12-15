@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 485" width="680" height="485">
+  <defs>
+    <linearGradient id="wood" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#D7B284"/>
+      <stop offset="100%" stop-color="#B08454"/>
+    </linearGradient>
+    <linearGradient id="morningRay" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFF7DD" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#FFF7DD" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="680" height="485" fill="url(#wood)"/>
+  <line x1="0" y1="120" x2="680" y2="120" stroke="#9B6E3E" stroke-opacity="0.25" stroke-width="2"/>
+  <line x1="0" y1="260" x2="680" y2="260" stroke="#9B6E3E" stroke-opacity="0.25" stroke-width="2"/>
+  <line x1="0" y1="400" x2="680" y2="400" stroke="#9B6E3E" stroke-opacity="0.25" stroke-width="2"/>
+  <polygon points="0,0 410,0 680,380 680,485 160,485 0,210" fill="url(#morningRay)"/>
+
+  <!-- Coaster & Mug -->
+  <g transform="translate(220, 118)">
+    <circle cx="120" cy="128" r="110" fill="#E9DEC8"/>
+    <circle cx="120" cy="128" r="98" fill="none" stroke="#CBBCA0" stroke-width="1.5"/>
+    <ellipse cx="126" cy="136" rx="88" ry="86" fill="#462B12" opacity="0.24"/>
+    <circle cx="120" cy="124" r="82" fill="#FBF8EF" stroke="#DFD5C1" stroke-width="2"/>
+    <path d="M196,104 C232,104 232,146 196,146" fill="none" stroke="#FBF8EF" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="120" cy="124" r="68" fill="#3D2212"/>
+    <circle cx="120" cy="124" r="64" fill="#6D3D1C"/>
+    <ellipse cx="108" cy="112" rx="34" ry="20" fill="#B57941" opacity="0.45"/>
+  </g>
+</svg>

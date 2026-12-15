@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 478 365" width="478" height="365">
+  <defs>
+    <linearGradient id="skyMist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#D9E2DA"/>
+      <stop offset="100%" stop-color="#F4EDDF"/>
+    </linearGradient>
+  </defs>
+  <rect width="478" height="365" fill="url(#skyMist)"/>
+  <circle cx="385" cy="76" r="34" fill="#FDC244" opacity="0.8"/>
+  <path d="M0,190 Q120,120 260,170 T478,150 L478,365 L0,365 Z" fill="#6D866B"/>
+  <path d="M0,235 Q160,180 310,230 T478,210 L478,365 L0,365 Z" fill="#466348"/>
+  <path d="M0,285 Q140,240 290,285 T478,270 L478,365 L0,365 Z" fill="#243A30"/>
+  <!-- Coffee Terraces -->
+  <g stroke="#8CA684" stroke-opacity="0.45" stroke-width="3" fill="none">
+    <path d="M0,255 Q150,210 310,255 T478,240"/>
+    <path d="M0,295 Q150,255 310,295 T478,282"/>
+    <path d="M0,335 Q150,300 310,335 T478,325"/>
+  </g>
+</svg>

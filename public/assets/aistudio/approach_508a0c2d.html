@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Our Approach | DAYMARK</title>
+  <meta name="description" content="How DAYMARK approaches coffee: start with the bean, source with care, roast in small batches, and keep every cup consistent.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="styles.css?v=12" rel="stylesheet">
+</head>
+<body class="page-approach">
+
+  <!-- Announcement Bar -->
+  <div class="announcement-bar text-center">
+    FREE SHIPPING ON ORDERS $40+
+  </div>
+
+  <!-- Navigation -->
+  <header class="site-header sticky-top">
+    <nav class="navbar navbar-expand-lg container-fluid px-4 px-lg-5 py-3">
+      <a class="navbar-brand brand-logo" href="index.html" aria-label="DAYMARK home">
+        <svg class="brand-sun" viewBox="0 0 32 20" aria-hidden="true">
+          <path d="M2 18h28M8 15l3-4M16 11V4M24 15l-3-4M4 11l4 1M28 11l-4 1M10 9l2 2M22 9l-2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        DAYMARK
+      </a>
+
+      <button class="navbar-toggler border-0 shadow-none" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav" aria-controls="mainNav" aria-expanded="false" aria-label="Toggle navigation">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+
+      <div class="collapse navbar-collapse" id="mainNav">
+        <ul class="navbar-nav mx-auto gap-lg-4 py-3 py-lg-0">
+          <li class="nav-item"><a class="nav-link nav-link-custom" href="shop.html">Shop coffee</a></li>
+          <li class="nav-item"><a class="nav-link nav-link-custom is-current" href="approach.html" aria-current="page">Our approach</a></li>
+        </ul>
+        <button class="bag-link" type="button" data-bs-toggle="offcanvas" data-bs-target="#cartDrawer" aria-controls="cartDrawer" aria-label="Open shopping bag">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+            <path d="M5 8h14l-1 13H6L5 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>
+          </svg>
+          Bag (<span id="cartCount">0</span>)
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="approachPage">
+
+    <!-- Hero: copy left, morning-ritual photograph right -->
+    <section class="approach-hero">
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="row align-items-center g-4 g-lg-5">
+          <div class="col-lg-6">
+            <nav class="breadcrumb-dm fade-up" aria-label="Breadcrumb">
+              <a href="index.html">Home</a>
+              <span aria-hidden="true">/</span>
+              <span aria-current="page">Our approach</span>
+            </nav>
+            <p class="eyebrow eyebrow-muted fade-up delay-1">Our Approach</p>
+            <h1 class="approach-title fade-up delay-2">Good coffee,<br>no guesswork.</h1>
+            <p class="approach-text approach-text-lg fade-up delay-3">We source for sweetness, roast in small batches, and put everything you need to know right on the bag.</p>
+            <a href="shop.html" class="btn-pill mt-4 fade-up delay-3">
+              Find your coffee
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+          </div>
+          <div class="col-lg-6">
+            <div class="photo-frame photo-hero fade-in" style="aspect-ratio: 680 / 485;">
+              <img src="images/morning-ritual.png" width="680" height="485" alt="A cup of DAYMARK coffee held over a warm wooden table in morning light">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Philosophy: four principles in one row -->
+    <section class="approach-section">
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="section-intro reveal">
+          <p class="eyebrow eyebrow-muted">Our philosophy</p>
+          <h2 class="section-title">Better starts at the bean.</h2>
+          <p class="section-copy">Every cup begins with the coffee itself. We choose beans we want to drink, roast them with care, and share what we know so you can enjoy them at home.</p>
+        </div>
+        <ul class="row g-4 list-unstyled mb-0">
+          <li class="col-sm-6 col-lg-3 reveal">
+            <div class="principle-col">
+              <span class="principle-num">01</span>
+              <h3 class="principle-title">Start with the bean</h3>
+              <p class="principle-text">Flavor is decided long before roasting. We begin with coffees that taste good on their own.</p>
+            </div>
+          </li>
+          <li class="col-sm-6 col-lg-3 reveal" style="--reveal-delay: .1s">
+            <div class="principle-col">
+              <span class="principle-num">02</span>
+              <h3 class="principle-title">Source with care</h3>
+              <p class="principle-text">We source for sweetness and choose coffees we can talk about openly.</p>
+            </div>
+          </li>
+          <li class="col-sm-6 col-lg-3 reveal" style="--reveal-delay: .2s">
+            <div class="principle-col">
+              <span class="principle-num">03</span>
+              <h3 class="principle-title">Roast in small batches</h3>
+              <p class="principle-text">Small batches let us taste as we go and adjust the roast until it tastes right.</p>
+            </div>
+          </li>
+          <li class="col-sm-6 col-lg-3 reveal" style="--reveal-delay: .3s">
+            <div class="principle-col">
+              <span class="principle-num">04</span>
+              <h3 class="principle-title">Keep it consistent</h3>
+              <p class="principle-text">Every batch is roasted with the same care, so each cup tastes like the one before.</p>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Responsibly sourced: copy and origin lineup left, photographs right -->
+    <section class="approach-section approach-section-sand">
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="row g-4 g-lg-5 align-items-start">
+          <div class="col-lg-6 reveal">
+            <p class="eyebrow eyebrow-muted">Responsibly sourced</p>
+            <h2 class="section-title">Know where it starts.</h2>
+            <p class="section-copy">Knowing where a coffee comes from helps us choose better and explain it clearly. Each DAYMARK blend has its own character, shaped by the origin it comes from.</p>
+
+            <p class="origin-heading">The origin lineup</p>
+            <div class="row g-3">
+              <div class="col-6 reveal">
+                <a class="origin-card" href="product.html?id=first-light">
+                  <span class="origin-tag">House blend</span>
+                  <span class="origin-name">First Light</span>
+                  <span class="origin-notes">Milk chocolate · orange zest</span>
+                </a>
+              </div>
+              <div class="col-6 reveal" style="--reveal-delay: .08s">
+                <a class="origin-card" href="product.html?id=afterglow">
+                  <span class="origin-tag">Colombia</span>
+                  <span class="origin-name">Afterglow</span>
+                  <span class="origin-notes">Cherry · brown sugar</span>
+                </a>
+              </div>
+              <div class="col-6 reveal" style="--reveal-delay: .16s">
+                <a class="origin-card" href="product.html?id=canopy">
+                  <span class="origin-tag">Ethiopia</span>
+                  <span class="origin-name">Canopy</span>
+                  <span class="origin-notes">Peach · bergamot</span>
+                </a>
+              </div>
+              <div class="col-6 reveal" style="--reveal-delay: .24s">
+                <a class="origin-card" href="product.html?id=night-shift">
+                  <span class="origin-tag">Decaf blend</span>
+                  <span class="origin-name">Night Shift</span>
+                  <span class="origin-notes">Cocoa · toasted almond</span>
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <div class="col-lg-6 reveal" style="--reveal-delay: .12s">
+            <div class="photo-pair">
+              <div class="photo-frame photo-farm" style="aspect-ratio: 478 / 365;">
+                <img src="images/coffee-farm.png" width="478" height="365" alt="Rows of coffee plants on green hillsides below misty mountains" loading="lazy">
+              </div>
+              <div class="photo-frame photo-beans" style="aspect-ratio: 230 / 365;">
+                <img src="images/green-coffee-beans.png" width="230" height="365" alt="Hands holding unroasted green coffee beans over a burlap sack" loading="lazy">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Small-batch roasting: roaster photograph left, copy right -->
+    <section class="approach-section">
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="row g-4 g-lg-5 align-items-center">
+          <div class="col-lg-6 reveal">
+            <div class="photo-frame" style="aspect-ratio: 676 / 392;">
+              <img src="images/small-batch-roaster.png" width="676" height="392" alt="Roasted coffee beans tumbling out of a drum roaster" loading="lazy">
+            </div>
+          </div>
+          <div class="col-lg-6 ps-lg-4 reveal" style="--reveal-delay: .12s">
+            <p class="eyebrow eyebrow-muted">Small-batch roasting</p>
+            <h2 class="section-title">Roast for flavor.</h2>
+            <p class="section-copy">We roast in small batches so each coffee is handled with attention. Small batches let us taste as we go and adjust the roast until it tastes right.</p>
+            <div class="freshness">
+              <p class="freshness-label">Freshness</p>
+              <p class="freshness-text">We roast Monday–Thursday and ship at peak freshness.</p>
+            </div>
+            <div class="roast-panel mt-4">
+              <p class="roast-panel-label">Roasted to order</p>
+              <p class="roast-panel-text">Your bag is roasted for your order, not sitting on a shelf.</p>
+              <a href="shop.html" class="back-link">
+                See the lineup
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pour-over guide: photograph left, three steps right -->
+    <section class="approach-section approach-brew">
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="row g-4 g-lg-5 align-items-center">
+          <div class="col-lg-6 reveal">
+            <div class="photo-frame" style="aspect-ratio: 600 / 326;">
+              <img src="images/brewing.png" width="600" height="326" alt="Pour-over coffee being brewed with a gooseneck kettle in warm sunlight" loading="lazy">
+            </div>
+          </div>
+          <div class="col-lg-6 ps-lg-4 reveal" style="--reveal-delay: .12s">
+            <p class="eyebrow eyebrow-muted">Coffee made simple</p>
+            <h2 class="section-title">A pour-over, step by step.</h2>
+            <p class="section-copy">A pour-over is a simple way to taste a coffee clearly. Three steps are all it takes.</p>
+
+            <ol class="steps list-unstyled mb-0">
+              <li class="step">
+                <span class="step-num">01</span>
+                <div>
+                  <h3 class="step-title">Measure your coffee</h3>
+                  <p class="step-text">Weigh your coffee before you grind it, so each cup is repeatable.</p>
+                </div>
+              </li>
+              <li class="step">
+                <span class="step-num">02</span>
+                <div>
+                  <h3 class="step-title">Wet the grounds</h3>
+                  <p class="step-text">Pour a little hot water over the grounds and let them bloom for a moment.</p>
+                </div>
+              </li>
+              <li class="step">
+                <span class="step-num">03</span>
+                <div>
+                  <h3 class="step-title">Pour, then taste</h3>
+                  <p class="step-text">Pour the rest slowly and evenly. Taste, then adjust the grind or pour speed next time.</p>
+                </div>
+              </li>
+            </ol>
+
+            <div class="brew-tip">
+              <p class="brew-tip-label">Dial it in</p>
+              <p class="brew-tip-text">If the cup tastes sour, try a finer grind or slower pour. If it tastes bitter, try a coarser grind or a faster pour.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Brand values: four columns -->
+    <section class="approach-section approach-section-sand">
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="section-intro reveal">
+          <p class="eyebrow eyebrow-muted">What guides Daymark</p>
+          <h2 class="section-title">Our values.</h2>
+        </div>
+        <ul class="row g-4 list-unstyled mb-0">
+          <li class="col-sm-6 col-lg-3 reveal">
+            <div class="principle-col">
+              <span class="principle-num">01</span>
+              <h3 class="principle-title">Quality over quantity</h3>
+              <p class="principle-text">We would rather roast a few coffees well than many coffees carelessly.</p>
+            </div>
+          </li>
+          <li class="col-sm-6 col-lg-3 reveal" style="--reveal-delay: .1s">
+            <div class="principle-col">
+              <span class="principle-num">02</span>
+              <h3 class="principle-title">Honest sourcing</h3>
+              <p class="principle-text">We tell you what we know about each coffee, and we say so when we don't know.</p>
+            </div>
+          </li>
+          <li class="col-sm-6 col-lg-3 reveal" style="--reveal-delay: .2s">
+            <div class="principle-col">
+              <span class="principle-num">03</span>
+              <h3 class="principle-title">Freshness</h3>
+              <p class="principle-text">Roasting to order means your coffee reaches you while it still tastes its best.</p>
+            </div>
+          </li>
+          <li class="col-sm-6 col-lg-3 reveal" style="--reveal-delay: .3s">
+            <div class="principle-col">
+              <span class="principle-num">04</span>
+              <h3 class="principle-title">Better everyday coffee</h3>
+              <p class="principle-text">Good coffee should be part of an ordinary morning, not a special occasion.</p>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Shop invitation: yellow band, button on the right -->
+    <section class="approach-invite">
+      <div class="container-fluid px-4 px-lg-5">
+        <div class="row g-4 align-items-center reveal">
+          <div class="col-lg-9">
+            <p class="eyebrow eyebrow-muted">Shop the Daymark lineup</p>
+            <h2 class="invite-title">Find your new regular.</h2>
+            <p class="invite-copy">Four distinct coffees, roasted fresh and packed for your morning ritual.</p>
+          </div>
+          <div class="col-lg-3 text-lg-end">
+            <a href="shop.html" class="btn-pill">
+              Shop coffee
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container-fluid px-4 px-lg-5">
+      <div class="row g-4 align-items-start">
+        <div class="col-md-6">
+          <a class="brand-logo brand-logo-light" href="index.html" aria-label="DAYMARK home">
+            <svg class="brand-sun" viewBox="0 0 32 20" aria-hidden="true">
+              <path d="M2 18h28M8 15l3-4M16 11V4M24 15l-3-4M4 11l4 1M28 11l-4 1M10 9l2 2M22 9l-2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            DAYMARK
+          </a>
+          <p class="footer-tagline">Small-batch coffee for better mornings.</p>
+        </div>
+        <nav class="col-md-6" aria-label="Footer">
+          <ul class="footer-links list-unstyled d-flex flex-wrap justify-content-md-end gap-4 mb-0">
+            <li><a href="shop.html">Shop coffee</a></li>
+            <li><a href="#shipping">Shipping &amp; returns</a></li>
+            <li><a href="#contact">Contact</a></li>
+          </ul>
+        </nav>
+      </div>
+      <hr class="footer-divider">
+      <div class="d-flex flex-column flex-sm-row justify-content-between gap-2 footer-legal">
+        <span>&copy; <span id="year"></span> Daymark Coffee</span>
+        <span>
+          <a href="#privacy">Privacy</a> <span class="mx-1">/</span> <a href="#terms">Terms</a>
+        </span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Cart drawer (slides in from the right; shares state with every page) -->
+  <div class="offcanvas offcanvas-end cart-drawer" tabindex="-1" id="cartDrawer" aria-labelledby="cartDrawerTitle">
+    <div class="offcanvas-header cart-header">
+      <h2 class="offcanvas-title" id="cartDrawerTitle">Your bag</h2>
+      <button type="button" class="btn-close shadow-none" data-bs-dismiss="offcanvas" aria-label="Close cart"></button>
+    </div>
+    <div class="offcanvas-body d-flex flex-column p-0">
+      <ul class="cart-items list-unstyled mb-0 px-4" id="cartItems"></ul>
+      <div class="cart-empty text-center px-4" id="cartEmpty">
+        <p class="cart-empty-title">Your bag is empty.</p>
+        <p class="cart-empty-text">Find a coffee you love and it will show up here.</p>
+        <a href="shop.html" class="btn-pill btn-pill-outline" data-bs-dismiss="offcanvas">Shop coffee</a>
+      </div>
+      <div class="cart-summary mt-auto px-4 pb-4 pt-3">
+        <div class="summary-row"><span>Subtotal</span><span id="cartSubtotal">₹0.00</span></div>
+        <div class="summary-row"><span>Shipping</span><span id="cartShipping">—</span></div>
+        <div class="summary-row summary-total"><span>Total</span><span id="cartTotal">₹0.00</span></div>
+        <button type="button" class="btn-pill btn-pill-dark w-100 justify-content-center mt-3" id="checkoutBtn">
+          Checkout
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <a href="cart.html" class="back-link justify-content-center w-100 mt-2">View full bag</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast for cart feedback -->
+  <div class="toast-container position-fixed bottom-0 end-0 p-3">
+    <div id="cartToast" class="toast align-items-center border-0" role="status" aria-live="polite" aria-atomic="true">
+      <div class="d-flex">
+        <div class="toast-body" id="cartToastBody">Added to bag.</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="main.js?v=12"></script>
+</body>
+</html>

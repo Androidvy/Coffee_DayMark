@@ -1,0 +1,6 @@
+{
+  "name": "DAYMARK — Specialty Coffee",
+  "description": "Small-batch specialty coffee for better mornings. Free shipping on orders ₹1,500+.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

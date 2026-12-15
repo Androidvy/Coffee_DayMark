@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 326" width="600" height="326">
+  <defs>
+    <linearGradient id="brewBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6B4729"/>
+      <stop offset="60%" stop-color="#4A301B"/>
+      <stop offset="100%" stop-color="#2D1D10"/>
+    </linearGradient>
+    <linearGradient id="sunBeam" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FDC244" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#FDC244" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="600" height="326" fill="url(#brewBg)"/>
+  <polygon points="80,0 380,0 560,326 220,326" fill="url(#sunBeam)"/>
+  <rect x="0" y="268" width="600" height="58" fill="#3B2514"/>
+
+  <!-- Glass Server & Dripper -->
+  <g transform="translate(205, 118)">
+    <ellipse cx="64" cy="158" rx="68" ry="12" fill="#1F130A" opacity="0.45"/>
+    <path d="M22,76 L106,76 L116,144 Q116,156 64,156 Q12,156 12,144 Z" fill="#FBF8EF" fill-opacity="0.22" stroke="#FBF8EF" stroke-opacity="0.65" stroke-width="2"/>
+    <path d="M18,118 L110,118 L114,144 Q114,154 64,154 Q14,154 14,144 Z" fill="#5D2F12" opacity="0.88"/>
+    <path d="M106,90 C134,90 134,132 112,134" fill="none" stroke="#FBF8EF" stroke-opacity="0.65" stroke-width="6" stroke-linecap="round"/>
+    <!-- Cone Dripper -->
+    <polygon points="10,10 118,10 82,74 46,74" fill="#FBF8EF" fill-opacity="0.92" stroke="#DFD5C1" stroke-width="1.5"/>
+    <ellipse cx="64" cy="10" rx="54" ry="8" fill="#DFD5C1"/>
+    <ellipse cx="64" cy="14" rx="44" ry="6" fill="#4E2B14"/>
+  </g>
+
+  <!-- Gooseneck Kettle -->
+  <g transform="translate(340, 26)">
+    <path d="M70,48 L154,48 L166,142 Q166,152 112,152 Q58,152 58,142 Z" fill="#25231B"/>
+    <ellipse cx="112" cy="48" rx="42" ry="7" fill="#363228"/>
+    <ellipse cx="112" cy="44" rx="14" ry="4" fill="#4A4538"/>
+    <path d="M154,66 C188,66 190,126 162,128" fill="none" stroke="#25231B" stroke-width="10" stroke-linecap="round"/>
+    <!-- Gooseneck spout -->
+    <path d="M62,126 C26,120 26,64 0,66" fill="none" stroke="#25231B" stroke-width="8" stroke-linecap="round"/>
+    <!-- Pouring Water Stream -->
+    <path d="M-2,68 Q-30,86 -72,108" fill="none" stroke="#FBF8EF" stroke-opacity="0.72" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>
