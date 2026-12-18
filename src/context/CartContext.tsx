@@ -1,8 +1,34 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { isFreeShipping, PRODUCT_MAP, Product } from "../data/products";
+import {
+  DEFAULT_SHIPPING_SETTINGS,
+  type PublicShippingConfig,
+  type StoredOrderRecord,
+} from "../../shared/shippingTypes";
+import { FREE_SHIPPING_THRESHOLD, isFreeShipping } from "../data/products";
+import { fetchPublicShippingConfig } from "../services/shippingApi";
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_ORIGINS,
+  DEFAULT_REVIEWS,
+  DEFAULT_SITE_CONTENT,
+  fetchCategoriesFromFirestore,
+  fetchOriginsFromFirestore,
+  fetchReviewsFromFirestore,
+  fetchSiteContentFromFirestore,
+  mergeGuestCartToFirestore,
+  subscribeCatalogProducts,
+  syncCartItemToFirestore,
+  type CatalogProduct,
+  type CategoryRecord,
+  type OriginRecord,
+  type ReviewRecord,
+  type SiteContentRecord,
+} from "../services/firebaseStore";
+import { useAuth } from "./AuthContext";
 
 const CART_KEY = "daymark-cart";
 const LAST_ORDER_KEY = "daymark-last-order";
+const SAVED_PIN_KEY = "daymark-dest-pincode";
 
 export type RoutePath =
   | "/"
@@ -12,40 +38,65 @@ export type RoutePath =
   | "/cart"
   | "/checkout"
   | "/order-confirmation"
-  | "/pages/shipping";
+  | "/pages/shipping"
+  | "/login"
+  | "/signup"
+  | "/forgot-password"
+  | "/reset-password"
+  | "/account"
+  | "/admin"
+  | "/admin/shipping";
 
 export interface CartLine {
-  product: Product;
+  product: CatalogProduct;
   qty: number;
 }
 
-export interface OrderAddress {
-  firstName: string;
-  lastName: string;
-  address: string;
-  apartment?: string;
-  city: string;
-  state: string;
-  postal: string;
-}
+export type OrderRecord = StoredOrderRecord;
 
-export interface OrderRecord {
-  orderNumber: string;
-  email: string;
-  phone?: string;
-  address: OrderAddress;
-  items: { id: string; qty: number }[];
-  createdAt: string;
-}
+const INITIAL_PUBLIC_CONFIG: PublicShippingConfig = {
+  freeShippingThreshold: DEFAULT_SHIPPING_SETTINGS.freeShippingThreshold,
+  freeShippingEvaluatesAfterDiscount: DEFAULT_SHIPPING_SETTINGS.freeShippingEvaluatesAfterDiscount,
+  pickupPincode: DEFAULT_SHIPPING_SETTINGS.pickupPincode,
+  pickupCity: DEFAULT_SHIPPING_SETTINGS.pickupCity,
+  pickupState: DEFAULT_SHIPPING_SETTINGS.pickupState,
+  volumetricDivisor: DEFAULT_SHIPPING_SETTINGS.volumetricDivisor,
+  defaultPackagingWeightGrams: DEFAULT_SHIPPING_SETTINGS.defaultPackagingWeightGrams,
+  productWeights: DEFAULT_SHIPPING_SETTINGS.productWeights,
+  codEnabled: DEFAULT_SHIPPING_SETTINGS.codEnabled,
+  codMaxOrderAmount: DEFAULT_SHIPPING_SETTINGS.codMaxOrderAmount,
+  promoCodes: DEFAULT_SHIPPING_SETTINGS.promoCodes.filter((p) => p.active),
+  courierMode: DEFAULT_SHIPPING_SETTINGS.courierMode,
+  liveApiConfigured: false,
+  liveApiVerified: false,
+};
 
 interface CartContextValue {
   route: RoutePath;
   search: string;
   navigate: (to: string) => void;
+  products: CatalogProduct[];
+  productMap: Map<string, CatalogProduct>;
+  categories: CategoryRecord[];
+  origins: OriginRecord[];
+  siteContent: SiteContentRecord;
+  reviews: ReviewRecord[];
+  catalogLoaded: boolean;
+  catalogError: string | null;
+  hasFirestoreCatalog: boolean;
+  refreshStorefront: () => Promise<void>;
   cart: Record<string, number>;
   cartLines: CartLine[];
   itemCount: number;
   subtotal: number;
+  netWeightGrams: number;
+  grossProductWeightGrams: number;
+  freeShippingThreshold: number;
+  freeShippingLabel: string;
+  shippingConfig: PublicShippingConfig;
+  refreshShippingConfig: () => Promise<void>;
+  savedPincode: string;
+  setSavedPincode: (pin: string) => void;
   shippingLabel: string;
   drawerOpen: boolean;
   openDrawer: () => void;
@@ -57,7 +108,7 @@ interface CartContextValue {
   showToast: (msg: string) => void;
   bumpKey: number;
   lastOrder: OrderRecord | null;
-  placeDemoOrder: (details: Omit<OrderRecord, "orderNumber" | "items" | "createdAt">) => void;
+  completeOrder: (record: OrderRecord) => void;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -93,12 +144,27 @@ function normalizeRoute(pathname: string): RoutePath {
     case "/pages/shipping":
     case "/pages/shipping.html":
       return "/pages/shipping";
+    case "/login":
+      return "/login";
+    case "/signup":
+      return "/signup";
+    case "/forgot-password":
+      return "/forgot-password";
+    case "/reset-password":
+      return "/reset-password";
+    case "/account":
+      return "/account";
+    case "/admin":
+      return "/admin";
+    case "/admin/shipping":
+    case "/admin/shipping.html":
+      return "/admin/shipping";
     default:
       return "/";
   }
 }
 
-function loadCart(): Record<string, number> {
+function loadLocalCart(): Record<string, number> {
   try {
     const raw = window.localStorage.getItem(CART_KEY);
     const data = raw ? JSON.parse(raw) : {};
@@ -106,9 +172,7 @@ function loadCart(): Record<string, number> {
     if (data && typeof data === "object") {
       Object.entries(data).forEach(([id, qty]) => {
         const n = Math.floor(Number(qty));
-        if (PRODUCT_MAP.has(id) && n > 0) {
-          clean[id] = Math.min(n, 99);
-        }
+        if (n > 0) clean[id] = Math.min(n, 99);
       });
     }
     return clean;
@@ -126,15 +190,142 @@ function loadLastOrder(): OrderRecord | null {
   }
 }
 
+function loadSavedPincode(): string {
+  try {
+    const raw = window.localStorage.getItem(SAVED_PIN_KEY) || "";
+    return /^[1-9][0-9]{5}$/.test(raw) ? raw : "";
+  } catch {
+    return "";
+  }
+}
+
 export function CartProvider({ children }: { children: React.ReactNode }) {
+  const { user, authReady, isVerified } = useAuth();
   const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname));
   const [search, setSearch] = useState<string>(() => window.location.search);
-  const [cart, setCart] = useState<Record<string, number>>(loadCart);
+
+  const [products, setProducts] = useState<CatalogProduct[]>([]);
+  const [categories, setCategories] = useState<CategoryRecord[]>(DEFAULT_CATEGORIES);
+  const [origins, setOrigins] = useState<OriginRecord[]>(DEFAULT_ORIGINS);
+  const [siteContent, setSiteContent] = useState<SiteContentRecord>(DEFAULT_SITE_CONTENT);
+  const [reviews, setReviews] = useState<ReviewRecord[]>(DEFAULT_REVIEWS);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [hasFirestoreCatalog, setHasFirestoreCatalog] = useState(false);
+
+  const [cart, setCart] = useState<Record<string, number>>(loadLocalCart);
   const [lastOrder, setLastOrder] = useState<OrderRecord | null>(loadLastOrder);
+  const [savedPincode, setSavedPincodeState] = useState<string>(loadSavedPincode);
+  const [shippingConfig, setShippingConfig] = useState<PublicShippingConfig>(INITIAL_PUBLIC_CONFIG);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [bumpKey, setBumpKey] = useState(0);
   const toastTimer = useRef<number | null>(null);
+  const syncedUidRef = useRef<string | null>(null);
+
+  const productMap = useMemo(
+    () => new Map<string, CatalogProduct>(products.map((p) => [p.id, p])),
+    [products]
+  );
+
+  const refreshShippingConfig = useCallback(async () => {
+    try {
+      const cfg = await fetchPublicShippingConfig();
+      setShippingConfig(cfg);
+    } catch {
+      /* keep defaults when offline */
+    }
+  }, []);
+
+  const refreshStorefront = useCallback(async () => {
+    try {
+      const [remoteCats, remoteOrigins, remoteContent, remoteReviews] = await Promise.all([
+        fetchCategoriesFromFirestore().catch(() => []),
+        fetchOriginsFromFirestore().catch(() => []),
+        fetchSiteContentFromFirestore().catch(() => null),
+        fetchReviewsFromFirestore().catch(() => []),
+      ]);
+
+      if (remoteCats.length > 0) {
+        setCategories(remoteCats);
+      } else {
+        setCategories(DEFAULT_CATEGORIES);
+      }
+      if (remoteOrigins.length > 0) {
+        setOrigins(remoteOrigins);
+      } else {
+        setOrigins(DEFAULT_ORIGINS);
+      }
+      if (remoteContent) {
+        setSiteContent(remoteContent);
+      } else {
+        setSiteContent(DEFAULT_SITE_CONTENT);
+      }
+      if (remoteReviews.length > 0) {
+        setReviews(remoteReviews);
+      } else {
+        setReviews(DEFAULT_REVIEWS);
+      }
+    } catch (err) {
+      setCatalogError(err instanceof Error ? err.message : "Could not load storefront metadata.");
+    }
+  }, []);
+
+  useEffect(() => {
+    setCatalogError(null);
+    const unsub = subscribeCatalogProducts(
+      (remoteProducts) => {
+        setProducts(remoteProducts);
+        setHasFirestoreCatalog(remoteProducts.length > 0);
+        setCatalogLoaded(true);
+        setCatalogError(null);
+      },
+      (err) => {
+        setCatalogError(err.message || "Unable to fetch coffee catalog from Firestore.");
+        setCatalogLoaded(true);
+      }
+    );
+    void refreshStorefront();
+    void refreshShippingConfig();
+    return () => unsub();
+  }, [refreshStorefront, refreshShippingConfig]);
+
+  // Sync guest cart with Firestore user cart when verified customer logs in
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user || !isVerified) {
+      syncedUidRef.current = null;
+      return;
+    }
+    if (syncedUidRef.current === user.uid) return;
+    syncedUidRef.current = user.uid;
+
+    const guestCart = loadLocalCart();
+    void mergeGuestCartToFirestore(user.uid, guestCart)
+      .then((merged) => {
+        setCart(merged);
+        try {
+          window.localStorage.setItem(CART_KEY, JSON.stringify(merged));
+        } catch {
+          /* storage unavailable */
+        }
+      })
+      .catch(() => undefined);
+  }, [authReady, user, isVerified]);
+
+  const setSavedPincode = useCallback((pin: string) => {
+    const clean = pin.replace(/\D/g, "").slice(0, 6);
+    setSavedPincodeState(clean);
+    try {
+      if (clean) {
+        window.localStorage.setItem(SAVED_PIN_KEY, clean);
+      } else {
+        window.localStorage.removeItem(SAVED_PIN_KEY);
+      }
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -181,8 +372,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       setDrawerOpen(false);
     };
     const onStorage = (e: StorageEvent) => {
-      if (e.key === CART_KEY) setCart(loadCart());
+      if (e.key === CART_KEY) setCart(loadLocalCart());
       if (e.key === LAST_ORDER_KEY) setLastOrder(loadLastOrder());
+      if (e.key === SAVED_PIN_KEY) setSavedPincodeState(loadSavedPincode());
     };
     window.addEventListener("popstate", onPopState);
     window.addEventListener("storage", onStorage);
@@ -194,57 +386,76 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const setQty = useCallback(
     (id: string, qty: number) => {
-      if (!PRODUCT_MAP.has(id)) return;
+      const product = productMap.get(id);
+      if (!product) return;
+      const maxAllowed = product.isAvailable ? Math.min(99, Math.max(0, product.stock)) : 0;
+      const clampedQty = qty <= 0 ? 0 : Math.min(Math.floor(qty), maxAllowed || 99);
+
       setCart((prev) => {
         const next = { ...prev };
-        if (qty <= 0) {
+        if (clampedQty <= 0) {
           delete next[id];
         } else {
-          next[id] = Math.min(Math.floor(qty), 99);
+          next[id] = clampedQty;
         }
         persistCart(next);
         return next;
       });
       setBumpKey((k) => k + 1);
+      if (user && isVerified) {
+        void syncCartItemToFirestore(user.uid, id, clampedQty).catch(() => undefined);
+      }
     },
-    [persistCart]
+    [productMap, persistCart, user, isVerified]
   );
 
   const addToCart = useCallback(
     (id: string, qty = 1, toastText?: string) => {
-      const product = PRODUCT_MAP.get(id);
+      const product = productMap.get(id);
       if (!product) return;
+      if (!product.isAvailable || product.stock <= 0) {
+        showToast(`${product.name} is currently sold out.`);
+        return;
+      }
+
+      let finalQty = 1;
       setCart((prev) => {
+        const currentQty = prev[id] || 0;
+        const maxStock = Math.min(99, product.stock);
+        finalQty = Math.min(currentQty + qty, maxStock);
         const next = {
           ...prev,
-          [id]: Math.min((prev[id] || 0) + qty, 99),
+          [id]: finalQty,
         };
         persistCart(next);
         return next;
       });
       setBumpKey((k) => k + 1);
       showToast(toastText || `${product.name} added to bag.`);
+      if (user && isVerified) {
+        void syncCartItemToFirestore(user.uid, id, finalQty).catch(() => undefined);
+      }
     },
-    [persistCart, showToast]
+    [productMap, persistCart, showToast, user, isVerified]
   );
 
   const removeItem = useCallback(
     (id: string) => {
-      const product = PRODUCT_MAP.get(id);
+      const product = productMap.get(id);
       setQty(id, 0);
       if (product) showToast(`${product.name} removed from bag.`);
     },
-    [setQty, showToast]
+    [productMap, setQty, showToast]
   );
 
   const cartLines = useMemo<CartLine[]>(() => {
     const lines: CartLine[] = [];
     Object.entries(cart).forEach(([id, qty]) => {
-      const product = PRODUCT_MAP.get(id);
+      const product = productMap.get(id);
       if (product && qty > 0) lines.push({ product, qty });
     });
     return lines;
-  }, [cart]);
+  }, [cart, productMap]);
 
   const itemCount = useMemo(
     () => cartLines.reduce((sum, line) => sum + line.qty, 0),
@@ -256,20 +467,38 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     [cartLines]
   );
 
+  const netWeightGrams = useMemo(
+    () =>
+      cartLines.reduce((sum, line) => {
+        const spec = shippingConfig.productWeights[line.product.id];
+        return sum + (spec?.netWeightGrams ?? line.product.weightGrams) * line.qty;
+      }, 0),
+    [cartLines, shippingConfig.productWeights]
+  );
+
+  const grossProductWeightGrams = useMemo(
+    () =>
+      cartLines.reduce((sum, line) => {
+        const spec = shippingConfig.productWeights[line.product.id];
+        return sum + (spec?.grossWeightGrams ?? line.product.grossWeightGrams) * line.qty;
+      }, 0),
+    [cartLines, shippingConfig.productWeights]
+  );
+
+  const freeShippingThreshold =
+    shippingConfig.freeShippingThreshold ?? FREE_SHIPPING_THRESHOLD;
+
+  const freeShippingLabel = `₹${freeShippingThreshold.toLocaleString("en-IN")}+`;
+
   const shippingLabel = useMemo(() => {
     if (cartLines.length === 0) return "—";
-    return isFreeShipping(subtotal) ? "Free" : "Calculated at checkout";
-  }, [cartLines.length, subtotal]);
+    return isFreeShipping(subtotal, freeShippingThreshold)
+      ? "FREE SHIPPING"
+      : "Calculated by PIN & weight";
+  }, [cartLines.length, subtotal, freeShippingThreshold]);
 
-  const placeDemoOrder = useCallback(
-    (details: Omit<OrderRecord, "orderNumber" | "items" | "createdAt">) => {
-      const orderNum = `#DM-${Math.floor(1000 + Math.random() * 9000)}`;
-      const record: OrderRecord = {
-        ...details,
-        orderNumber: orderNum,
-        items: cartLines.map((l) => ({ id: l.product.id, qty: l.qty })),
-        createdAt: new Date().toISOString(),
-      };
+  const completeOrder = useCallback(
+    (record: OrderRecord) => {
       try {
         window.localStorage.setItem(LAST_ORDER_KEY, JSON.stringify(record));
         window.localStorage.setItem(CART_KEY, JSON.stringify({}));
@@ -279,19 +508,38 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       setLastOrder(record);
       setCart({});
       setBumpKey((k) => k + 1);
+      void refreshStorefront();
       navigate("/order-confirmation");
     },
-    [cartLines, navigate]
+    [navigate, refreshStorefront]
   );
 
   const value: CartContextValue = {
     route,
     search,
     navigate,
+    products,
+    productMap,
+    categories,
+    origins,
+    siteContent,
+    reviews,
+    catalogLoaded,
+    catalogError,
+    hasFirestoreCatalog,
+    refreshStorefront,
     cart,
     cartLines,
     itemCount,
     subtotal,
+    netWeightGrams,
+    grossProductWeightGrams,
+    freeShippingThreshold,
+    freeShippingLabel,
+    shippingConfig,
+    refreshShippingConfig,
+    savedPincode,
+    setSavedPincode,
     shippingLabel,
     drawerOpen,
     openDrawer: () => setDrawerOpen(true),
@@ -303,7 +551,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     showToast,
     bumpKey,
     lastOrder,
-    placeDemoOrder,
+    completeOrder,
   };
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;

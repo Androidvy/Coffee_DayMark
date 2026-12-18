@@ -1,0 +1,39 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdminEmail() {
+      return isSignedIn() && (
+        request.auth.token.admin == true
+        || request.auth.token.email == 'sivaprakashpalraj@gmail.com'
+      );
+    }
+
+    // Storefront product and editorial images are publicly readable
+    match /products/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminEmail()
+        && request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if isAdminEmail();
+    }
+
+    match /site/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminEmail()
+        && request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if isAdminEmail();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

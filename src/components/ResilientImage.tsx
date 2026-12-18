@@ -5,7 +5,13 @@ interface ResilientImageProps extends Omit<ImgHTMLAttributes<HTMLImageElement>, 
   fallbackSrc: string;
 }
 
-export function ResilientImage({ src, fallbackSrc, onError, ...rest }: ResilientImageProps) {
+export function ResilientImage({
+  src,
+  fallbackSrc,
+  onError,
+  decoding = "async",
+  ...rest
+}: ResilientImageProps) {
   const [currentSrc, setCurrentSrc] = useState(src);
 
   useEffect(() => {
@@ -15,6 +21,7 @@ export function ResilientImage({ src, fallbackSrc, onError, ...rest }: Resilient
   return (
     <img
       {...rest}
+      decoding={decoding}
       src={currentSrc}
       onError={(e) => {
         if (currentSrc !== fallbackSrc) {

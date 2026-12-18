@@ -1,0 +1,1545 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type QueryConstraint,
+} from "firebase/firestore";
+import { deleteObject, getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
+import type { User } from "firebase/auth";
+import {
+  DEFAULT_SHIPPING_SETTINGS,
+  isValidIndianPincode,
+  type DeliveryStatus,
+  type PublicShippingConfig,
+  type ShippingSettings,
+  type StoredOrderRecord,
+} from "../../shared/shippingTypes";
+import {
+  CUSTOMER_REVIEWS,
+  PRODUCTS,
+  type CustomerReview,
+  type Product,
+  type RoastType,
+} from "../data/products";
+import {
+  ADMIN_BOOTSTRAP_EMAIL,
+  clampStr,
+  db,
+  handleFirestoreError,
+  OperationType,
+  storage,
+  toSlugId,
+} from "../lib/firebase";
+
+export interface CatalogProduct extends Product {
+  categoryId: string;
+  origin: string;
+  storagePath?: string;
+  additionalImages: string[];
+  additionalStoragePaths?: string[];
+  stock: number;
+  isAvailable: boolean;
+  sortOrder: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CategoryRecord {
+  id: string;
+  name: string;
+  description: string;
+  active: boolean;
+  sortOrder: number;
+}
+
+export interface OriginRecord {
+  id: string;
+  name: string;
+  description: string;
+  active: boolean;
+  sortOrder: number;
+}
+
+export interface SiteContentRecord {
+  id: string;
+  announcementText: string;
+  heroEyebrow: string;
+  heroTitleLine1: string;
+  heroTitleLine2: string;
+  heroLead: string;
+  heroImage: string;
+  approachEyebrow: string;
+  approachTitleLine1: string;
+  approachTitleLine2: string;
+  approachText: string;
+  approachImage: string;
+  roastScheduleNote: string;
+  footerTagline: string;
+}
+
+export interface ReviewRecord extends CustomerReview {
+  userId: string;
+  approved: boolean;
+  createdAt?: string;
+}
+
+export interface CustomerProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  phone: string;
+  defaultPincode: string;
+  coffeePreference?: "whole-bean" | "ground";
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CustomerAddress {
+  id: string;
+  userId: string;
+  label: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+  address: string;
+  apartment: string;
+  city: string;
+  state: string;
+  postal: string;
+  isDefault: boolean;
+}
+
+export interface AdminOrderRecord extends StoredOrderRecord {
+  id: string;
+  userId: string;
+  trackingNumber: string;
+  updatedAt?: string;
+}
+
+export interface AdminMemberRecord {
+  uid: string;
+  email: string;
+  addedBy: string;
+  createdAt?: string;
+}
+
+export const DEFAULT_SITE_CONTENT: SiteContentRecord = {
+  id: "storefront",
+  announcementText: "FREE SHIPPING ON ORDERS ₹1,500+ · ROASTED MONDAY–THURSDAY",
+  heroEyebrow: "01 / The Morning Collection",
+  heroTitleLine1: "Better days",
+  heroTitleLine2: "start here.",
+  heroLead: "Specialty coffee for the small ritual that makes a big difference.",
+  heroImage: "/assets/aistudio/Morning_coffee_campaign_55f4ca95.png",
+  approachEyebrow: "Our Approach",
+  approachTitleLine1: "Good coffee,",
+  approachTitleLine2: "no guesswork.",
+  approachText:
+    "We source for sweetness, roast in small batches, and put everything you need to know right on the bag.",
+  approachImage: "/assets/aistudio/Slow_morning_pour-over_e76b8985.png",
+  roastScheduleNote: "We roast Monday–Thursday and ship at peak freshness.",
+  footerTagline:
+    "Small-batch coffee for better mornings. Roasted Monday–Thursday in 12 oz (340 g) whole bean bags.",
+};
+
+export const DEFAULT_CATEGORIES: CategoryRecord[] = [
+  {
+    id: "house-blend",
+    name: "House Blend",
+    description: "Approachable everyday blends roasted for balanced sweetness.",
+    active: true,
+    sortOrder: 1,
+  },
+  {
+    id: "single-origin",
+    name: "Single Origin",
+    description: "Traceable micro-lots celebrating regional terroir and clarity.",
+    active: true,
+    sortOrder: 2,
+  },
+  {
+    id: "decaf-blend",
+    name: "Decaf Blend",
+    description: "Full-bodied decaf crafted for evening cups without caffeine.",
+    active: true,
+    sortOrder: 3,
+  },
+];
+
+export const DEFAULT_ORIGINS: OriginRecord[] = [
+  {
+    id: "house-blend",
+    name: "House Blend",
+    description: "Signature DAYMARK everyday balanced blends.",
+    active: true,
+    sortOrder: 1,
+  },
+  {
+    id: "colombia",
+    name: "Colombia",
+    description: "Washed & honey-processed Andean harvests with stone-fruit sweetness.",
+    active: true,
+    sortOrder: 2,
+  },
+  {
+    id: "ethiopia",
+    name: "Ethiopia",
+    description: "High-elevation floral and bergamot heirloom lots.",
+    active: true,
+    sortOrder: 3,
+  },
+  {
+    id: "decaf-blend",
+    name: "Decaf Blend",
+    description: "Naturally decaffeinated roasts for calm evening rituals.",
+    active: true,
+    sortOrder: 4,
+  },
+];
+
+export const DEFAULT_CATALOG_PRODUCTS: CatalogProduct[] = PRODUCTS.map((p, index) => ({
+  ...p,
+  categoryId: toSlugId(p.category, "cat"),
+  origin: p.origin || p.category,
+  additionalImages: Array.isArray(p.additionalImages) ? p.additionalImages : [],
+  additionalStoragePaths: [],
+  stock: 42,
+  isAvailable: true,
+  sortOrder: index + 1,
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+}));
+
+export const DEFAULT_REVIEWS: ReviewRecord[] = CUSTOMER_REVIEWS.map((r) => ({
+  ...r,
+  userId: "daymark-curated",
+  approved: true,
+}));
+
+function timestampToIso(val: unknown): string {
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (val && typeof val === "object" && "toDate" in val && typeof (val as { toDate: () => Date }).toDate === "function") {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === "string") return val;
+  return new Date().toISOString();
+}
+
+function normalizeProductDoc(id: string, data: Record<string, unknown>, idx: number): CatalogProduct {
+  const roastVal = data.roast === "light" || data.roast === "medium" || data.roast === "decaf"
+    ? (data.roast as RoastType)
+    : "medium";
+  const dims = (data.dimensionsCm && typeof data.dimensionsCm === "object"
+    ? data.dimensionsCm
+    : {}) as Record<string, unknown>;
+  const stockNum = typeof data.stock === "number" ? Math.max(0, Math.floor(data.stock)) : 25;
+  const categoryName = String(data.category || "House Blend");
+  const originName = String(data.origin || categoryName);
+  const additionalImages = Array.isArray(data.additionalImages)
+    ? data.additionalImages.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 8)
+    : [];
+  const additionalStoragePaths = Array.isArray(data.additionalStoragePaths)
+    ? data.additionalStoragePaths.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 8)
+    : [];
+
+  return {
+    id,
+    name: String(data.name || "Untitled Coffee"),
+    category: categoryName,
+    categoryId: String(data.categoryId || toSlugId(categoryName)),
+    origin: originName,
+    notes: String(data.notes || "Balanced · sweet"),
+    price: typeof data.price === "number" ? data.price : 450,
+    roast: roastVal,
+    bg: String(data.bg || "#F9CB55"),
+    image: String(data.image || "/images/first-light.svg"),
+    storagePath: typeof data.storagePath === "string" ? data.storagePath : undefined,
+    additionalImages,
+    additionalStoragePaths,
+    fallbackImage: String(data.fallbackImage || "/images/first-light.svg"),
+    description: String(data.description || ""),
+    brewTip: String(data.brewTip || "18 g coffee to 290 ml water at 93°C."),
+    weight: String(data.weight || "12 oz (340 g)"),
+    weightGrams: typeof data.weightGrams === "number" ? data.weightGrams : 340,
+    grossWeightGrams: typeof data.grossWeightGrams === "number" ? data.grossWeightGrams : 365,
+    dimensionsCm: {
+      length: typeof dims.length === "number" ? dims.length : 22,
+      width: typeof dims.width === "number" ? dims.width : 13,
+      height: typeof dims.height === "number" ? dims.height : 9,
+    },
+    stock: stockNum,
+    isAvailable: typeof data.isAvailable === "boolean" ? data.isAvailable : stockNum > 0,
+    sortOrder: typeof data.sortOrder === "number" ? data.sortOrder : idx + 1,
+    createdAt: data.createdAt ? timestampToIso(data.createdAt) : undefined,
+    updatedAt: data.updatedAt ? timestampToIso(data.updatedAt) : undefined,
+  };
+}
+
+// ---------- Public Storefront Fetches & Live Subscriptions ----------
+
+export async function fetchProductsFromFirestore(): Promise<CatalogProduct[]> {
+  const path = "products";
+  try {
+    const q = query(collection(db, path), orderBy("sortOrder", "asc"), limit(200));
+    const snap = await getDocs(q);
+    if (snap.empty) return [];
+    return snap.docs.map((d, i) => normalizeProductDoc(d.id, d.data() as Record<string, unknown>, i));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export function subscribeCatalogProducts(
+  onData: (products: CatalogProduct[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, "products"), orderBy("sortOrder", "asc"), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d, i) =>
+        normalizeProductDoc(d.id, d.data() as Record<string, unknown>, i)
+      );
+      onData(list);
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
+}
+
+export function subscribeFilteredShopProducts(
+  filters: { roast: "all" | RoastType; origin: string; category: string },
+  onData: (products: CatalogProduct[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const constraints: QueryConstraint[] = [];
+  if (filters.roast !== "all") {
+    constraints.push(where("roast", "==", filters.roast));
+  } else if (filters.origin !== "all") {
+    constraints.push(where("origin", "==", filters.origin));
+  } else if (filters.category !== "all") {
+    constraints.push(where("category", "==", filters.category));
+  } else {
+    constraints.push(orderBy("sortOrder", "asc"));
+  }
+  constraints.push(limit(200));
+
+  const q = query(collection(db, "products"), ...constraints);
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d, i) => normalizeProductDoc(d.id, d.data() as Record<string, unknown>, i))
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+      onData(list);
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
+}
+
+export async function fetchCategoriesFromFirestore(): Promise<CategoryRecord[]> {
+  const path = "categories";
+  try {
+    const q = query(collection(db, path), orderBy("sortOrder", "asc"), limit(50));
+    const snap = await getDocs(q);
+    if (snap.empty) return [];
+    return snap.docs.map((d, i) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        name: String(data.name || d.id),
+        description: String(data.description || ""),
+        active: typeof data.active === "boolean" ? data.active : true,
+        sortOrder: typeof data.sortOrder === "number" ? data.sortOrder : i + 1,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchOriginsFromFirestore(): Promise<OriginRecord[]> {
+  const path = "origins";
+  try {
+    const q = query(collection(db, path), orderBy("sortOrder", "asc"), limit(50));
+    const snap = await getDocs(q);
+    if (snap.empty) return [];
+    return snap.docs.map((d, i) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        name: String(data.name || d.id),
+        description: String(data.description || ""),
+        active: typeof data.active === "boolean" ? data.active : true,
+        sortOrder: typeof data.sortOrder === "number" ? data.sortOrder : i + 1,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchSiteContentFromFirestore(): Promise<SiteContentRecord | null> {
+  const path = "siteContent/storefront";
+  try {
+    const snap = await getDoc(doc(db, "siteContent", "storefront"));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      id: snap.id,
+      announcementText: String(data.announcementText || DEFAULT_SITE_CONTENT.announcementText),
+      heroEyebrow: String(data.heroEyebrow || DEFAULT_SITE_CONTENT.heroEyebrow),
+      heroTitleLine1: String(data.heroTitleLine1 || DEFAULT_SITE_CONTENT.heroTitleLine1),
+      heroTitleLine2: String(data.heroTitleLine2 ?? DEFAULT_SITE_CONTENT.heroTitleLine2),
+      heroLead: String(data.heroLead || DEFAULT_SITE_CONTENT.heroLead),
+      heroImage: String(data.heroImage || DEFAULT_SITE_CONTENT.heroImage),
+      approachEyebrow: String(data.approachEyebrow || DEFAULT_SITE_CONTENT.approachEyebrow),
+      approachTitleLine1: String(data.approachTitleLine1 || DEFAULT_SITE_CONTENT.approachTitleLine1),
+      approachTitleLine2: String(data.approachTitleLine2 ?? DEFAULT_SITE_CONTENT.approachTitleLine2),
+      approachText: String(data.approachText || DEFAULT_SITE_CONTENT.approachText),
+      approachImage: String(data.approachImage || DEFAULT_SITE_CONTENT.approachImage),
+      roastScheduleNote: String(data.roastScheduleNote || DEFAULT_SITE_CONTENT.roastScheduleNote),
+      footerTagline: String(data.footerTagline || DEFAULT_SITE_CONTENT.footerTagline),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchReviewsFromFirestore(): Promise<ReviewRecord[]> {
+  const path = "reviews";
+  try {
+    const q = query(collection(db, path), where("approved", "==", true), limit(50));
+    const snap = await getDocs(q);
+    if (snap.empty) return [];
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        userId: String(data.userId || "customer"),
+        author: String(data.author || "Customer"),
+        city: String(data.city || "India"),
+        productId: String(data.productId || "first-light"),
+        productName: String(data.productName || "First Light"),
+        rating: typeof data.rating === "number" ? data.rating : 5,
+        title: String(data.title || ""),
+        quote: String(data.quote || ""),
+        brewMethod: String(data.brewMethod || "Pour-over"),
+        approved: Boolean(data.approved),
+        createdAt: timestampToIso(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchShippingConfigFromFirestore(): Promise<ShippingSettings | null> {
+  const path = "shippingConfig/default";
+  try {
+    const snap = await getDoc(doc(db, "shippingConfig", "default"));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Partial<ShippingSettings>;
+    return {
+      ...DEFAULT_SHIPPING_SETTINGS,
+      ...data,
+      zoneRules: {
+        ...DEFAULT_SHIPPING_SETTINGS.zoneRules,
+        ...(data.zoneRules || {}),
+      },
+      productWeights: {
+        ...DEFAULT_SHIPPING_SETTINGS.productWeights,
+        ...(data.productWeights || {}),
+      },
+      boxPresets: Array.isArray(data.boxPresets) ? data.boxPresets : DEFAULT_SHIPPING_SETTINGS.boxPresets,
+      promoCodes: Array.isArray(data.promoCodes) ? data.promoCodes : DEFAULT_SHIPPING_SETTINGS.promoCodes,
+      blockedPincodes: Array.isArray(data.blockedPincodes) ? data.blockedPincodes : [],
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export function toPublicShippingConfig(settings: ShippingSettings): PublicShippingConfig {
+  return {
+    freeShippingThreshold: settings.freeShippingThreshold,
+    freeShippingEvaluatesAfterDiscount: settings.freeShippingEvaluatesAfterDiscount,
+    pickupPincode: settings.pickupPincode,
+    pickupCity: settings.pickupCity,
+    pickupState: settings.pickupState,
+    volumetricDivisor: settings.volumetricDivisor,
+    defaultPackagingWeightGrams: settings.defaultPackagingWeightGrams,
+    productWeights: settings.productWeights,
+    codEnabled: settings.codEnabled,
+    codMaxOrderAmount: settings.codMaxOrderAmount,
+    promoCodes: settings.promoCodes
+      .filter((p) => p.active)
+      .map((p) => ({
+        code: p.code,
+        type: p.type,
+        value: p.value,
+        minOrderAmount: p.minOrderAmount,
+        description: p.description,
+      })),
+    courierMode: settings.courierMode,
+    liveApiConfigured: false,
+    liveApiVerified: false,
+  };
+}
+
+// ---------- User Profile, Addresses & Cart ----------
+
+export async function ensureUserProfile(user: User): Promise<CustomerProfile | null> {
+  if (!user.emailVerified) return null;
+  const path = `users/${user.uid}`;
+  const docRef = doc(db, "users", user.uid);
+  try {
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      const data = snap.data() as Record<string, unknown>;
+      return {
+        uid: user.uid,
+        email: String(data.email || user.email || ""),
+        displayName: String(data.displayName || user.displayName || ""),
+        phone: String(data.phone || ""),
+        defaultPincode: String(data.defaultPincode || ""),
+        coffeePreference: data.coffeePreference === "ground" ? "ground" : "whole-bean",
+        createdAt: timestampToIso(data.createdAt),
+        updatedAt: timestampToIso(data.updatedAt),
+      };
+    }
+
+    let savedPref: "whole-bean" | "ground" = "whole-bean";
+    try {
+      const storedPref = window.localStorage.getItem("daymark-coffee-pref");
+      if (storedPref === "ground") savedPref = "ground";
+    } catch {
+      /* storage unavailable */
+    }
+
+    const payload = {
+      uid: user.uid,
+      email: clampStr(user.email || "customer@daymark.in", 160),
+      displayName: clampStr(user.displayName || "", 100),
+      phone: "",
+      defaultPincode: "",
+      coffeePreference: savedPref,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(docRef, payload);
+    return {
+      uid: user.uid,
+      email: payload.email,
+      displayName: payload.displayName,
+      phone: "",
+      defaultPincode: "",
+      coffeePreference: savedPref,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateCustomerProfile(
+  uid: string,
+  patch: {
+    displayName: string;
+    phone: string;
+    defaultPincode: string;
+    email: string;
+    coffeePreference?: "whole-bean" | "ground";
+  }
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    const updateBody: Record<string, unknown> = {
+      displayName: clampStr(patch.displayName, 100),
+      phone: clampStr(patch.phone, 20),
+      defaultPincode: clampStr(patch.defaultPincode, 10),
+      email: clampStr(patch.email, 160),
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.coffeePreference) {
+      updateBody.coffeePreference = patch.coffeePreference;
+    }
+    await updateDoc(doc(db, "users", uid), updateBody);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchUserAddresses(uid: string): Promise<CustomerAddress[]> {
+  const path = `users/${uid}/addresses`;
+  try {
+    const q = query(collection(db, "users", uid, "addresses"), limit(20));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        userId: String(data.userId || uid),
+        label: String(data.label || "Home"),
+        firstName: String(data.firstName || ""),
+        lastName: String(data.lastName || ""),
+        phone: String(data.phone || ""),
+        address: String(data.address || ""),
+        apartment: String(data.apartment || ""),
+        city: String(data.city || ""),
+        state: String(data.state || ""),
+        postal: String(data.postal || ""),
+        isDefault: Boolean(data.isDefault),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveUserAddress(
+  uid: string,
+  input: Omit<CustomerAddress, "id" | "userId"> & { id?: string }
+): Promise<CustomerAddress> {
+  const id = input.id && input.id.length >= 2 ? toSlugId(input.id, "addr") : `addr-${Date.now().toString(36)}`;
+  const path = `users/${uid}/addresses/${id}`;
+  const docRef = doc(db, "users", uid, "addresses", id);
+  const cleanPostal = input.postal.replace(/\D/g, "").slice(0, 6);
+  if (!isValidIndianPincode(cleanPostal)) {
+    throw new Error("Enter a valid 6-digit Indian PIN code.");
+  }
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    const record = {
+      id,
+      userId: uid,
+      label: clampStr(input.label || "Home", 40),
+      firstName: clampStr(input.firstName, 60),
+      lastName: clampStr(input.lastName, 60),
+      phone: clampStr(input.phone, 20),
+      address: clampStr(input.address, 200),
+      apartment: clampStr(input.apartment, 120),
+      city: clampStr(input.city, 80),
+      state: clampStr(input.state, 80),
+      postal: cleanPostal,
+      isDefault: Boolean(input.isDefault),
+      createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(docRef, record);
+    return {
+      id,
+      userId: uid,
+      label: record.label,
+      firstName: record.firstName,
+      lastName: record.lastName,
+      phone: record.phone,
+      address: record.address,
+      apartment: record.apartment,
+      city: record.city,
+      state: record.state,
+      postal: record.postal,
+      isDefault: record.isDefault,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteUserAddress(uid: string, addressId: string): Promise<void> {
+  const path = `users/${uid}/addresses/${addressId}`;
+  try {
+    await deleteDoc(doc(db, "users", uid, "addresses", addressId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchUserCart(uid: string): Promise<Record<string, number>> {
+  const path = `users/${uid}/cart`;
+  try {
+    const snap = await getDocs(query(collection(db, "users", uid, "cart"), limit(50)));
+    const next: Record<string, number> = {};
+    snap.docs.forEach((d) => {
+      const qty = Math.floor(Number(d.data().qty) || 0);
+      if (qty > 0) next[d.id] = Math.min(qty, 99);
+    });
+    return next;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function syncCartItemToFirestore(
+  uid: string,
+  productId: string,
+  qty: number
+): Promise<void> {
+  const path = `users/${uid}/cart/${productId}`;
+  const docRef = doc(db, "users", uid, "cart", productId);
+  try {
+    if (qty <= 0) {
+      await deleteDoc(docRef);
+      return;
+    }
+    await setDoc(docRef, {
+      productId,
+      userId: uid,
+      qty: Math.max(1, Math.min(99, Math.floor(qty))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function mergeGuestCartToFirestore(
+  uid: string,
+  guestCart: Record<string, number>
+): Promise<Record<string, number>> {
+  const remote = await fetchUserCart(uid);
+  const merged: Record<string, number> = { ...remote };
+  const batch = writeBatch(db);
+  let hasWrites = false;
+
+  Object.entries(guestCart).forEach(([productId, qty]) => {
+    const q = Math.floor(Number(qty) || 0);
+    if (q > 0) {
+      const nextQty = Math.min(99, (merged[productId] || 0) + q);
+      merged[productId] = nextQty;
+      batch.set(doc(db, "users", uid, "cart", productId), {
+        productId,
+        userId: uid,
+        qty: nextQty,
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    }
+  });
+
+  if (hasWrites) {
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/cart`);
+    }
+  }
+  return merged;
+}
+
+export async function clearUserCartFirestore(uid: string, productIds: string[]): Promise<void> {
+  if (productIds.length === 0) return;
+  const batch = writeBatch(db);
+  productIds.forEach((pid) => {
+    batch.delete(doc(db, "users", uid, "cart", pid));
+  });
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${uid}/cart`);
+  }
+}
+
+// ---------- Orders & Customer Reviews & Newsletter ----------
+
+export async function placeFirestoreOrder(params: {
+  uid: string;
+  order: StoredOrderRecord;
+}): Promise<AdminOrderRecord> {
+  const orderId = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const path = `orders/${orderId}`;
+  const { uid, order } = params;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      // Check and decrement stock for any product that exists in Firestore `products`
+      const productSnaps = await Promise.all(
+        order.items.map(async (item) => {
+          const pRef = doc(db, "products", item.id);
+          const pSnap = await tx.get(pRef);
+          return { item, pRef, pSnap };
+        })
+      );
+
+      for (const { item, pRef, pSnap } of productSnaps) {
+        if (pSnap.exists()) {
+          const currentStock = Math.max(0, Math.floor(Number(pSnap.data().stock) || 0));
+          const isAvail = Boolean(pSnap.data().isAvailable);
+          if (!isAvail || currentStock < item.qty) {
+            throw new Error(
+              `${item.name} only has ${currentStock} bag${currentStock === 1 ? "" : "s"} left in stock.`
+            );
+          }
+          const nextStock = currentStock - item.qty;
+          tx.update(pRef, {
+            stock: nextStock,
+            isAvailable: nextStock > 0,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      const orderDocPayload = {
+        id: orderId,
+        orderNumber: clampStr(order.orderNumber, 24),
+        userId: uid,
+        email: clampStr(order.email, 160),
+        phone: clampStr(order.phone || "", 20),
+        address: {
+          firstName: clampStr(order.address.firstName, 60),
+          lastName: clampStr(order.address.lastName, 60),
+          address: clampStr(order.address.address, 200),
+          apartment: clampStr(order.address.apartment || "", 120),
+          city: clampStr(order.address.city, 80),
+          state: clampStr(order.address.state, 80),
+          postal: clampStr(order.address.postal, 6),
+        },
+        items: order.items.slice(0, 30),
+        paymentMethod: order.paymentMethod,
+        courierId: clampStr(order.courierId, 64),
+        courierName: clampStr(order.courierName, 120),
+        rateSource: order.rateSource,
+        zone: order.zone,
+        zoneLabel: clampStr(order.zoneLabel, 120),
+        weightBreakdown: order.weightBreakdown,
+        productSubtotal: order.productSubtotal,
+        discountCode: clampStr(order.discountCode || "", 40),
+        discountAmount: order.discountAmount,
+        shippingCharge: order.shippingCharge,
+        codFee: order.codFee,
+        finalTotal: order.finalTotal,
+        estimatedDeliveryLabel: clampStr(order.estimatedDeliveryLabel, 80),
+        deliveryStatus: "Order Placed" as DeliveryStatus,
+        trackingNumber: "",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      tx.set(doc(db, "orders", orderId), orderDocPayload);
+    });
+
+    await clearUserCartFirestore(
+      uid,
+      order.items.map((i) => i.id)
+    );
+
+    return {
+      ...order,
+      id: orderId,
+      userId: uid,
+      trackingNumber: "",
+      deliveryStatus: "Order Placed",
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("left in stock")) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchCustomerOrders(uid: string): Promise<AdminOrderRecord[]> {
+  const path = "orders";
+  try {
+    const q = query(collection(db, path), where("userId", "==", uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+function mapOrderDoc(id: string, data: Record<string, unknown>): AdminOrderRecord {
+  const addr = (data.address && typeof data.address === "object"
+    ? data.address
+    : {}) as Record<string, unknown>;
+  return {
+    id,
+    userId: String(data.userId || ""),
+    orderNumber: String(data.orderNumber || id),
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+    email: String(data.email || ""),
+    phone: typeof data.phone === "string" && data.phone ? data.phone : undefined,
+    address: {
+      firstName: String(addr.firstName || ""),
+      lastName: String(addr.lastName || ""),
+      address: String(addr.address || ""),
+      apartment: typeof addr.apartment === "string" && addr.apartment ? addr.apartment : undefined,
+      city: String(addr.city || ""),
+      state: String(addr.state || ""),
+      postal: String(addr.postal || ""),
+    },
+    items: Array.isArray(data.items) ? (data.items as StoredOrderRecord["items"]) : [],
+    paymentMethod: data.paymentMethod === "cod" ? "cod" : "prepaid",
+    courierId: String(data.courierId || ""),
+    courierName: String(data.courierName || ""),
+    rateSource: (data.rateSource as StoredOrderRecord["rateSource"]) || "rule_estimate",
+    zone: (data.zone as StoredOrderRecord["zone"]) || "national",
+    zoneLabel: String(data.zoneLabel || ""),
+    weightBreakdown: data.weightBreakdown as StoredOrderRecord["weightBreakdown"],
+    productSubtotal: Number(data.productSubtotal) || 0,
+    discountCode: typeof data.discountCode === "string" && data.discountCode ? data.discountCode : undefined,
+    discountAmount: Number(data.discountAmount) || 0,
+    shippingCharge: Number(data.shippingCharge) || 0,
+    codFee: Number(data.codFee) || 0,
+    finalTotal: Number(data.finalTotal) || 0,
+    estimatedDeliveryLabel: String(data.estimatedDeliveryLabel || ""),
+    deliveryStatus: (data.deliveryStatus as DeliveryStatus) || "Order Placed",
+    trackingNumber: String(data.trackingNumber || ""),
+  };
+}
+
+export async function subscribeNewsletterFirestore(uid: string, email: string): Promise<void> {
+  const id = `sub-${uid}`;
+  const path = `newsletterSubscribers/${id}`;
+  try {
+    await setDoc(doc(db, "newsletterSubscribers", id), {
+      id,
+      userId: uid,
+      email: clampStr(email, 160),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function submitCustomerReview(input: {
+  userId: string;
+  author: string;
+  city: string;
+  productId: string;
+  productName: string;
+  rating: number;
+  title: string;
+  quote: string;
+  brewMethod: string;
+}): Promise<ReviewRecord> {
+  const id = `rev-${Date.now().toString(36)}`;
+  const path = `reviews/${id}`;
+  const payload = {
+    id,
+    userId: input.userId,
+    author: clampStr(input.author, 80),
+    city: clampStr(input.city, 60),
+    productId: toSlugId(input.productId, "prod"),
+    productName: clampStr(input.productName, 80),
+    rating: Math.max(1, Math.min(5, Math.round(input.rating))),
+    title: clampStr(input.title, 120),
+    quote: clampStr(input.quote, 500),
+    brewMethod: clampStr(input.brewMethod, 60),
+    approved: true,
+    createdAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, "reviews", id), payload);
+    return {
+      ...payload,
+      createdAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// ---------- Admin RBAC & Management ----------
+
+export async function checkAdminAccess(user: User | null): Promise<boolean> {
+  if (!user || !user.emailVerified) return false;
+  try {
+    const tokenResult = await user.getIdTokenResult();
+    if (tokenResult.claims.email_verified !== true) return false;
+    if (tokenResult.claims.admin === true) {
+      return true;
+    }
+    if (user.email?.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL.toLowerCase()) {
+      return true;
+    }
+    const snap = await getDoc(doc(db, "admins", user.uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+async function uploadStarterAssetToStorage(localUrl: string, productId: string): Promise<{ url: string; storagePath?: string }> {
+  try {
+    const response = await fetch(localUrl);
+    if (!response.ok) return { url: localUrl };
+    const blob = await response.blob();
+    const ext = localUrl.endsWith(".jpg") || localUrl.endsWith(".jpeg") ? "jpg" : "png";
+    const file = new File([blob], `${productId}-bag.${ext}`, {
+      type: blob.type || (ext === "jpg" ? "image/jpeg" : "image/png"),
+    });
+    const uploaded = await uploadImageToStorage(file, "products");
+    return { url: uploaded.url, storagePath: uploaded.storagePath };
+  } catch {
+    return { url: localUrl };
+  }
+}
+
+export async function seedInitialCatalogToFirestore(options?: {
+  uploadImagesToStorage?: boolean;
+  onStep?: (message: string) => void;
+}): Promise<{ productsSeeded: number; storageUploaded: number }> {
+  const uploadImages = options?.uploadImagesToStorage !== false;
+  let storageUploaded = 0;
+
+  // Read existing products so we don't wipe out custom admin-created items
+  const existingProductsSnap = await getDocs(query(collection(db, "products"), limit(200)));
+  const existingProductIds = new Set(existingProductsSnap.docs.map((d) => d.id));
+  const existingProductDataMap = new Map(existingProductsSnap.docs.map((d) => [d.id, d.data()]));
+
+  // Batch 1: Up to 8 starter products (keeps writeBatch <= 10 docs)
+  const productBatch = writeBatch(db);
+  for (let i = 0; i < DEFAULT_CATALOG_PRODUCTS.length; i++) {
+    const prod = DEFAULT_CATALOG_PRODUCTS[i];
+    const prev = existingProductDataMap.get(prod.id) as Record<string, unknown> | undefined;
+    let imageUrl = typeof prev?.image === "string" && prev.image.startsWith("https://") ? prev.image : prod.image;
+    let storagePath = typeof prev?.storagePath === "string" ? prev.storagePath : undefined;
+
+    if (uploadImages && !imageUrl.startsWith("https://")) {
+      options?.onStep?.(`Uploading ${prod.name} image to Firebase Storage (${i + 1}/${DEFAULT_CATALOG_PRODUCTS.length})…`);
+      const uploaded = await uploadStarterAssetToStorage(prod.image, prod.id);
+      imageUrl = uploaded.url;
+      if (uploaded.storagePath) {
+        storagePath = uploaded.storagePath;
+        storageUploaded += 1;
+      }
+    }
+
+    const docPayload: Record<string, unknown> = {
+      id: prod.id,
+      name: prod.name,
+      category: prod.category,
+      categoryId: prod.categoryId,
+      origin: prod.origin,
+      notes: prod.notes,
+      price: typeof prev?.price === "number" ? prev.price : prod.price,
+      roast: prod.roast,
+      bg: prod.bg,
+      image: imageUrl,
+      additionalImages: Array.isArray(prev?.additionalImages) ? prev.additionalImages : [],
+      fallbackImage: prod.fallbackImage,
+      description: prod.description,
+      brewTip: prod.brewTip,
+      weight: prod.weight,
+      weightGrams: prod.weightGrams,
+      grossWeightGrams: prod.grossWeightGrams,
+      dimensionsCm: prod.dimensionsCm,
+      stock: typeof prev?.stock === "number" ? prev.stock : prod.stock,
+      isAvailable: typeof prev?.isAvailable === "boolean" ? prev.isAvailable : prod.isAvailable,
+      sortOrder: prod.sortOrder,
+      createdAt: existingProductIds.has(prod.id) && prev?.createdAt ? prev.createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (storagePath) docPayload.storagePath = storagePath;
+    if (Array.isArray(prev?.additionalStoragePaths)) {
+      docPayload.additionalStoragePaths = prev.additionalStoragePaths;
+    }
+
+    productBatch.set(doc(db, "products", prod.id), docPayload);
+  }
+
+  // Batch 2: Categories (3) + Origins (4) + siteContent (1) + shippingConfig (1) = 9 docs (<= 10)
+  const metaBatch = writeBatch(db);
+
+  DEFAULT_CATEGORIES.forEach((cat) => {
+    metaBatch.set(doc(db, "categories", cat.id), {
+      ...cat,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  DEFAULT_ORIGINS.forEach((origin) => {
+    metaBatch.set(doc(db, "origins", origin.id), {
+      ...origin,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  metaBatch.set(doc(db, "siteContent", "storefront"), {
+    ...DEFAULT_SITE_CONTENT,
+    updatedAt: serverTimestamp(),
+  });
+
+  metaBatch.set(doc(db, "shippingConfig", "default"), {
+    ...DEFAULT_SHIPPING_SETTINGS,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    options?.onStep?.("Saving catalog, categories & origins to Firestore…");
+    await productBatch.commit();
+    await metaBatch.commit();
+    return {
+      productsSeeded: DEFAULT_CATALOG_PRODUCTS.length,
+      storageUploaded,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, "seedInitialCatalog");
+  }
+}
+
+export async function seedStarterReviewsToFirestore(): Promise<void> {
+  const batch = writeBatch(db);
+  DEFAULT_REVIEWS.forEach((rev) => {
+    batch.set(doc(db, "reviews", rev.id), {
+      id: rev.id,
+      userId: rev.userId,
+      author: rev.author,
+      city: rev.city,
+      productId: rev.productId,
+      productName: rev.productName,
+      rating: rev.rating,
+      title: rev.title,
+      quote: rev.quote,
+      brewMethod: rev.brewMethod,
+      approved: true,
+      createdAt: serverTimestamp(),
+    });
+  });
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, "reviews");
+  }
+}
+
+export async function saveProductAdmin(product: CatalogProduct): Promise<CatalogProduct> {
+  const id = toSlugId(product.id || product.name, "coffee");
+  const path = `products/${id}`;
+  const docRef = doc(db, "products", id);
+
+  try {
+    const existing = await getDoc(docRef);
+    const cleanStock = Math.max(0, Math.floor(Number(product.stock) || 0));
+    const cleanAdditionalImages = Array.isArray(product.additionalImages)
+      ? product.additionalImages.map((u) => clampStr(u, 1000)).filter(Boolean).slice(0, 8)
+      : [];
+    const cleanAdditionalPaths = Array.isArray(product.additionalStoragePaths)
+      ? product.additionalStoragePaths.map((p) => clampStr(p, 300)).filter(Boolean).slice(0, 8)
+      : [];
+
+    const payload: Record<string, unknown> = {
+      id,
+      name: clampStr(product.name, 80),
+      category: clampStr(product.category, 60),
+      categoryId: toSlugId(product.categoryId || product.category, "cat"),
+      origin: clampStr(product.origin || product.category || "House Blend", 60),
+      notes: clampStr(product.notes, 140),
+      price: Math.max(1, Math.min(100000, Number(product.price) || 1)),
+      roast: product.roast,
+      bg: clampStr(product.bg || "#F9CB55", 24),
+      image: clampStr(product.image, 1000),
+      additionalImages: cleanAdditionalImages,
+      fallbackImage: clampStr(product.fallbackImage || "/images/first-light.svg", 500),
+      description: clampStr(product.description, 1000),
+      brewTip: clampStr(product.brewTip, 400),
+      weight: clampStr(product.weight || "12 oz (340 g)", 60),
+      weightGrams: Math.max(50, Math.min(10000, Number(product.weightGrams) || 340)),
+      grossWeightGrams: Math.max(50, Math.min(12000, Number(product.grossWeightGrams) || 365)),
+      dimensionsCm: {
+        length: Math.max(1, Math.min(200, Number(product.dimensionsCm?.length) || 22)),
+        width: Math.max(1, Math.min(200, Number(product.dimensionsCm?.width) || 13)),
+        height: Math.max(1, Math.min(200, Number(product.dimensionsCm?.height) || 9)),
+      },
+      stock: cleanStock,
+      isAvailable: cleanStock > 0 ? Boolean(product.isAvailable) : false,
+      sortOrder: Math.max(0, Math.min(10000, Number(product.sortOrder) || 1)),
+      createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (product.storagePath) {
+      payload.storagePath = clampStr(product.storagePath, 300);
+    }
+    if (cleanAdditionalPaths.length > 0) {
+      payload.additionalStoragePaths = cleanAdditionalPaths;
+    }
+
+    await setDoc(docRef, payload);
+    return {
+      ...product,
+      id,
+      origin: String(payload.origin),
+      additionalImages: cleanAdditionalImages,
+      additionalStoragePaths: cleanAdditionalPaths,
+      stock: cleanStock,
+      isAvailable: Boolean(payload.isAvailable),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteProductAdmin(
+  productId: string,
+  storagePath?: string,
+  additionalStoragePaths?: string[]
+): Promise<void> {
+  const path = `products/${productId}`;
+  try {
+    await deleteDoc(doc(db, "products", productId));
+    if (storagePath) {
+      await deleteImageFromStorage(storagePath).catch(() => undefined);
+    }
+    if (additionalStoragePaths && additionalStoragePaths.length > 0) {
+      await Promise.all(
+        additionalStoragePaths.map((p) => deleteImageFromStorage(p).catch(() => undefined))
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveCategoryAdmin(category: CategoryRecord): Promise<CategoryRecord> {
+  const id = toSlugId(category.id || category.name, "cat");
+  const path = `categories/${id}`;
+  const docRef = doc(db, "categories", id);
+  try {
+    const existing = await getDoc(docRef);
+    const payload = {
+      id,
+      name: clampStr(category.name, 60),
+      description: clampStr(category.description, 300),
+      active: Boolean(category.active),
+      sortOrder: Math.max(0, Math.min(1000, Number(category.sortOrder) || 1)),
+      createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(docRef, payload);
+    return {
+      id,
+      name: payload.name,
+      description: payload.description,
+      active: payload.active,
+      sortOrder: payload.sortOrder,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCategoryAdmin(categoryId: string): Promise<void> {
+  const path = `categories/${categoryId}`;
+  try {
+    await deleteDoc(doc(db, "categories", categoryId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveOriginAdmin(origin: OriginRecord): Promise<OriginRecord> {
+  const id = toSlugId(origin.id || origin.name, "origin");
+  const path = `origins/${id}`;
+  const docRef = doc(db, "origins", id);
+  try {
+    const existing = await getDoc(docRef);
+    const payload = {
+      id,
+      name: clampStr(origin.name, 60),
+      description: clampStr(origin.description, 300),
+      active: Boolean(origin.active),
+      sortOrder: Math.max(0, Math.min(1000, Number(origin.sortOrder) || 1)),
+      createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(docRef, payload);
+    return {
+      id,
+      name: payload.name,
+      description: payload.description,
+      active: payload.active,
+      sortOrder: payload.sortOrder,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteOriginAdmin(originId: string): Promise<void> {
+  const path = `origins/${originId}`;
+  try {
+    await deleteDoc(doc(db, "origins", originId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveSiteContentAdmin(content: SiteContentRecord): Promise<SiteContentRecord> {
+  const path = "siteContent/storefront";
+  const payload = {
+    id: "storefront",
+    announcementText: clampStr(content.announcementText, 180),
+    heroEyebrow: clampStr(content.heroEyebrow, 80),
+    heroTitleLine1: clampStr(content.heroTitleLine1, 60),
+    heroTitleLine2: clampStr(content.heroTitleLine2, 60),
+    heroLead: clampStr(content.heroLead, 240),
+    heroImage: clampStr(content.heroImage, 1000),
+    approachEyebrow: clampStr(content.approachEyebrow, 80),
+    approachTitleLine1: clampStr(content.approachTitleLine1, 60),
+    approachTitleLine2: clampStr(content.approachTitleLine2, 60),
+    approachText: clampStr(content.approachText, 400),
+    approachImage: clampStr(content.approachImage, 1000),
+    roastScheduleNote: clampStr(content.roastScheduleNote, 200),
+    footerTagline: clampStr(content.footerTagline, 240),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, "siteContent", "storefront"), payload);
+    return {
+      ...content,
+      id: "storefront",
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveShippingConfigAdmin(settings: ShippingSettings): Promise<ShippingSettings> {
+  const path = "shippingConfig/default";
+  const cleanBlocked = Array.isArray(settings.blockedPincodes)
+    ? Array.from(
+        new Set(
+          settings.blockedPincodes
+            .map((p) => String(p).replace(/\D/g, "").slice(0, 6))
+            .filter((p) => p.length >= 2)
+        )
+      ).slice(0, 200)
+    : [];
+
+  const sanitized: ShippingSettings = {
+    ...settings,
+    freeShippingThreshold: Math.max(0, Math.min(100000, Math.round(Number(settings.freeShippingThreshold) || 0))),
+    pickupPincode: isValidIndianPincode(settings.pickupPincode) ? settings.pickupPincode : "560001",
+    pickupCity: clampStr(settings.pickupCity || "Bengaluru", 60),
+    pickupState: clampStr(settings.pickupState || "Karnataka", 60),
+    volumetricDivisor: Math.max(1000, Math.min(10000, Math.round(Number(settings.volumetricDivisor) || 5000))),
+    defaultPackagingWeightGrams: Math.max(0, Math.min(5000, Math.round(Number(settings.defaultPackagingWeightGrams) || 0))),
+    codMaxOrderAmount: Math.max(0, Math.min(200000, Math.round(Number(settings.codMaxOrderAmount) || 0))),
+    blockedPincodes: cleanBlocked,
+    boxPresets: settings.boxPresets.slice(0, 20),
+    promoCodes: settings.promoCodes.slice(0, 50),
+    shiprocketChannelId: clampStr(settings.shiprocketChannelId || "", 80),
+  };
+
+  try {
+    await setDoc(doc(db, "shippingConfig", "default"), {
+      ...sanitized,
+      updatedAt: serverTimestamp(),
+    });
+    return sanitized;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchAllOrdersAdmin(): Promise<AdminOrderRecord[]> {
+  const path = "orders";
+  try {
+    const q = query(collection(db, path), orderBy("createdAt", "desc"), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateOrderStatusAdmin(
+  orderId: string,
+  deliveryStatus: DeliveryStatus,
+  trackingNumber?: string
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    const patch: Record<string, unknown> = {
+      deliveryStatus,
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof trackingNumber === "string") {
+      patch.trackingNumber = clampStr(trackingNumber, 64);
+    }
+    await updateDoc(doc(db, "orders", orderId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchAllCustomersAdmin(): Promise<CustomerProfile[]> {
+  const path = "users";
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        uid: d.id,
+        email: String(data.email || ""),
+        displayName: String(data.displayName || ""),
+        phone: String(data.phone || ""),
+        defaultPincode: String(data.defaultPincode || ""),
+        createdAt: timestampToIso(data.createdAt),
+        updatedAt: timestampToIso(data.updatedAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAllReviewsAdmin(): Promise<ReviewRecord[]> {
+  const path = "reviews";
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        id: d.id,
+        userId: String(data.userId || "customer"),
+        author: String(data.author || ""),
+        city: String(data.city || ""),
+        productId: String(data.productId || ""),
+        productName: String(data.productName || ""),
+        rating: Number(data.rating) || 5,
+        title: String(data.title || ""),
+        quote: String(data.quote || ""),
+        brewMethod: String(data.brewMethod || ""),
+        approved: Boolean(data.approved),
+        createdAt: timestampToIso(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteReviewAdmin(reviewId: string): Promise<void> {
+  const path = `reviews/${reviewId}`;
+  try {
+    await deleteDoc(doc(db, "reviews", reviewId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchAdminsList(): Promise<AdminMemberRecord[]> {
+  const path = "admins";
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(50)));
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return {
+        uid: d.id,
+        email: String(data.email || ""),
+        addedBy: String(data.addedBy || ""),
+        createdAt: timestampToIso(data.createdAt),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function addAdminMember(uid: string, email: string, addedBy: string): Promise<void> {
+  const cleanUid = clampStr(uid, 128);
+  const path = `admins/${cleanUid}`;
+  try {
+    await setDoc(doc(db, "admins", cleanUid), {
+      uid: cleanUid,
+      email: clampStr(email, 160),
+      addedBy,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeAdminMember(uid: string): Promise<void> {
+  const path = `admins/${uid}`;
+  try {
+    await deleteDoc(doc(db, "admins", uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------- Firebase Storage Image Management ----------
+
+export async function uploadImageToStorage(
+  file: File,
+  folder: "products" | "site",
+  onProgress?: (percent: number) => void
+): Promise<{ url: string; storagePath: string }> {
+  if (!file.type.startsWith("image/")) {
+    throw new Error("Please select an image file (PNG, JPG, WebP, or SVG).");
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error("Image file size must be 5 MB or less.");
+  }
+
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 60);
+  const storagePath = `${folder}/${Date.now()}-${safeName}`;
+  const storageRef = ref(storage, storagePath);
+
+  return new Promise((resolve, reject) => {
+    const uploadTask = uploadBytesResumable(storageRef, file, {
+      contentType: file.type,
+    });
+    uploadTask.on(
+      "state_changed",
+      (snapshot) => {
+        if (onProgress && snapshot.totalBytes > 0) {
+          onProgress(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+        }
+      },
+      (error) => {
+        reject(
+          new Error(
+            error.code === "storage/unauthorized"
+              ? "Storage upload denied. Deploy storage.rules and verify you are signed in with an admin account."
+              : error.message || "Failed to upload image to Firebase Storage."
+          )
+        );
+      },
+      async () => {
+        try {
+          const url = await getDownloadURL(uploadTask.snapshot.ref);
+          resolve({ url, storagePath });
+        } catch (err) {
+          reject(err);
+        }
+      }
+    );
+  });
+}
+
+export async function deleteImageFromStorage(storagePath: string): Promise<void> {
+  if (!storagePath) return;
+  const storageRef = ref(storage, storagePath);
+  await deleteObject(storageRef);
+}

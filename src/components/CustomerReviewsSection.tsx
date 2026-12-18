@@ -1,17 +1,79 @@
-import { useMemo, useState } from "react";
-import { Star } from "lucide-react";
-import { CUSTOMER_REVIEWS, PRODUCTS } from "../data/products";
+import { FormEvent, useMemo, useState } from "react";
+import { MessageSquarePlus, Star } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
+import { submitCustomerReview } from "../services/firebaseStore";
 import { ArrowRightIcon } from "./Icons";
 
 export function CustomerReviewsSection() {
-  const { navigate } = useCart();
+  const { navigate, products, reviews, refreshStorefront, showToast } = useCart();
+  const { user, isVerified, profile } = useAuth();
   const [selectedProduct, setSelectedProduct] = useState<string>("all");
+  const [showForm, setShowForm] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [reviewForm, setReviewForm] = useState({
+    productId: "",
+    rating: 5,
+    city: "",
+    brewMethod: "V60 Pour-over",
+    title: "",
+    quote: "",
+  });
 
   const visibleReviews = useMemo(() => {
-    if (selectedProduct === "all") return CUSTOMER_REVIEWS;
-    return CUSTOMER_REVIEWS.filter((r) => r.productId === selectedProduct);
-  }, [selectedProduct]);
+    if (selectedProduct === "all") return reviews;
+    return reviews.filter((r) => r.productId === selectedProduct);
+  }, [reviews, selectedProduct]);
+
+  const avgRating = useMemo(() => {
+    if (reviews.length === 0) return "5.0";
+    const sum = reviews.reduce((acc, r) => acc + r.rating, 0);
+    return (sum / reviews.length).toFixed(1);
+  }, [reviews]);
+
+  const handleReviewSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || !isVerified) {
+      navigate("/login");
+      return;
+    }
+    const chosenId = reviewForm.productId || products[0]?.id || "first-light";
+    const chosenProduct = products.find((p) => p.id === chosenId) || products[0];
+    if (!reviewForm.title.trim() || !reviewForm.quote.trim() || !reviewForm.city.trim()) {
+      showToast("Please complete city, headline, and tasting review.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await submitCustomerReview({
+        userId: user.uid,
+        author: profile?.displayName || user.displayName || user.email?.split("@")[0] || "DAYMARK Customer",
+        city: reviewForm.city.trim(),
+        productId: chosenId,
+        productName: chosenProduct?.name || "DAYMARK Coffee",
+        rating: reviewForm.rating,
+        title: reviewForm.title.trim(),
+        quote: reviewForm.quote.trim(),
+        brewMethod: reviewForm.brewMethod.trim() || "Pour-over",
+      });
+      await refreshStorefront();
+      setReviewForm({
+        productId: "",
+        rating: 5,
+        city: "",
+        brewMethod: "V60 Pour-over",
+        title: "",
+        quote: "",
+      });
+      setShowForm(false);
+      showToast("Thank you — your roast review is live.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not submit review.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <section className="reviews-section" id="reviews" aria-labelledby="reviewsTitle">
@@ -25,13 +87,14 @@ export function CustomerReviewsSection() {
           </div>
 
           <div className="reviews-summary-meta">
-            <div className="reviews-stars" aria-label="Rated 5 out of 5 across customer reviews">
+            <div className="reviews-stars" aria-label={`Rated ${avgRating} out of 5 across customer reviews`}>
               {Array.from({ length: 5 }).map((_, i) => (
                 <Star key={i} size={16} fill="#FDC244" color="#26231B" strokeWidth={1.6} />
               ))}
             </div>
             <span className="reviews-avg tabular-nums">
-              5.0 / 5 average · {CUSTOMER_REVIEWS.length} verified roast reviews
+              {avgRating} / 5 average · {reviews.length} verified roast review
+              {reviews.length === 1 ? "" : "s"}
             </span>
           </div>
         </div>
@@ -45,7 +108,7 @@ export function CustomerReviewsSection() {
           >
             All coffees
           </button>
-          {PRODUCTS.map((product) => {
+          {products.map((product) => {
             const active = selectedProduct === product.id;
             return (
               <button
@@ -59,7 +122,109 @@ export function CustomerReviewsSection() {
               </button>
             );
           })}
+          <button
+            type="button"
+            className="filter-chip whitespace-nowrap shrink-0"
+            onClick={() => {
+              if (!user || !isVerified) {
+                showToast("Sign in with a verified account to share a review.");
+                navigate("/login");
+                return;
+              }
+              setShowForm((s) => !s);
+            }}
+          >
+            <MessageSquarePlus size={14} className="inline mr-1" aria-hidden="true" />
+            {showForm ? "Cancel review" : "Write a review"}
+          </button>
         </div>
+
+        {showForm && user && isVerified && (
+          <form className="admin-card mb-6 reveal" onSubmit={handleReviewSubmit}>
+            <h3 className="admin-card-title">Share your morning brew notes</h3>
+            <div className="ck-fields ck-fields-2">
+              <div>
+                <label className="ck-label" htmlFor="revProduct">Coffee</label>
+                <select
+                  id="revProduct"
+                  className="ck-input"
+                  value={reviewForm.productId || products[0]?.id || ""}
+                  onChange={(e) => setReviewForm((f) => ({ ...f, productId: e.target.value }))}
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="ck-label" htmlFor="revRating">Rating</label>
+                <select
+                  id="revRating"
+                  className="ck-input"
+                  value={reviewForm.rating}
+                  onChange={(e) => setReviewForm((f) => ({ ...f, rating: Number(e.target.value) }))}
+                >
+                  <option value={5}>5 Stars</option>
+                  <option value={4}>4 Stars</option>
+                  <option value={3}>3 Stars</option>
+                </select>
+              </div>
+              <div>
+                <label className="ck-label" htmlFor="revCity">City</label>
+                <input
+                  id="revCity"
+                  type="text"
+                  className="ck-input"
+                  placeholder="e.g. Bengaluru"
+                  value={reviewForm.city}
+                  onChange={(e) => setReviewForm((f) => ({ ...f, city: e.target.value }))}
+                  required
+                />
+              </div>
+              <div>
+                <label className="ck-label" htmlFor="revMethod">Brew method</label>
+                <input
+                  id="revMethod"
+                  type="text"
+                  className="ck-input"
+                  placeholder="V60 Pour-over / AeroPress"
+                  value={reviewForm.brewMethod}
+                  onChange={(e) => setReviewForm((f) => ({ ...f, brewMethod: e.target.value }))}
+                />
+              </div>
+            </div>
+            <div className="mt-3">
+              <label className="ck-label" htmlFor="revTitle">Headline</label>
+              <input
+                id="revTitle"
+                type="text"
+                className="ck-input"
+                placeholder="Summarize your cup"
+                value={reviewForm.title}
+                onChange={(e) => setReviewForm((f) => ({ ...f, title: e.target.value }))}
+                required
+              />
+            </div>
+            <div className="mt-3">
+              <label className="ck-label" htmlFor="revQuote">Your review</label>
+              <textarea
+                id="revQuote"
+                rows={3}
+                className="ck-input"
+                placeholder="Tell others how it brewed and tasted..."
+                value={reviewForm.quote}
+                onChange={(e) => setReviewForm((f) => ({ ...f, quote: e.target.value }))}
+                required
+              />
+            </div>
+            <div className="mt-3">
+              <button type="submit" className="btn-pill btn-pill-dark" disabled={submitting}>
+                {submitting ? "Publishing…" : "Publish review"}
+                <ArrowRightIcon />
+              </button>
+            </div>
+          </form>
+        )}
 
         <div className="reviews-grid">
           {visibleReviews.map((review, idx) => (

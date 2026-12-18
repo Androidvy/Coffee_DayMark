@@ -1,0 +1,623 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Specialty coffee product in the DAYMARK catalog with stock and shipping dimensions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "price": {
+          "type": "number"
+        },
+        "roast": {
+          "type": "string",
+          "enum": ["light", "medium", "decaf"]
+        },
+        "bg": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "storagePath": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "additionalImages": {
+          "type": "array"
+        },
+        "additionalStoragePaths": {
+          "type": "array"
+        },
+        "fallbackImage": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "brewTip": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "weight": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "weightGrams": {
+          "type": "number"
+        },
+        "grossWeightGrams": {
+          "type": "number"
+        },
+        "dimensionsCm": {
+          "type": "object"
+        },
+        "stock": {
+          "type": "number"
+        },
+        "isAvailable": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "categoryId",
+        "notes",
+        "price",
+        "roast",
+        "bg",
+        "image",
+        "fallbackImage",
+        "description",
+        "brewTip",
+        "weight",
+        "weightGrams",
+        "grossWeightGrams",
+        "dimensionsCm",
+        "stock",
+        "isAvailable",
+        "sortOrder",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Coffee origin or collection category managed by admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "description", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Origin": {
+      "title": "Origin",
+      "description": "Coffee origin filter managed by admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "description", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "SiteContent": {
+      "title": "SiteContent",
+      "description": "Storefront editable content for announcement bar, hero, approach, and footer.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "announcementText": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "heroEyebrow": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "heroTitleLine1": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "heroTitleLine2": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "heroLead": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "heroImage": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "approachEyebrow": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "approachTitleLine1": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "approachTitleLine2": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "approachText": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "approachImage": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "roastScheduleNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "footerTagline": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "announcementText",
+        "heroEyebrow",
+        "heroTitleLine1",
+        "heroTitleLine2",
+        "heroLead",
+        "heroImage",
+        "approachEyebrow",
+        "approachTitleLine1",
+        "approachTitleLine2",
+        "approachText",
+        "approachImage",
+        "roastScheduleNote",
+        "footerTagline",
+        "updatedAt"
+      ]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Verified customer roast review displayed on the storefront.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "rating": {
+          "type": "number"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "brewMethod": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "approved": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "author",
+        "city",
+        "productId",
+        "productName",
+        "rating",
+        "title",
+        "quote",
+        "brewMethod",
+        "approved",
+        "createdAt"
+      ]
+    },
+    "ShippingConfig": {
+      "title": "ShippingConfig",
+      "description": "Dynamic shipping rules, free shipping threshold, pickup PIN, box presets, zone tariffs, and promo codes.",
+      "type": "object",
+      "properties": {
+        "freeShippingThreshold": { "type": "number" },
+        "freeShippingEvaluatesAfterDiscount": { "type": "boolean" },
+        "pickupPincode": { "type": "string", "pattern": "^[1-9][0-9]{5}$", "maxLength": 6 },
+        "pickupCity": { "type": "string", "maxLength": 60 },
+        "pickupState": { "type": "string", "maxLength": 60 },
+        "volumetricDivisor": { "type": "number" },
+        "defaultPackagingWeightGrams": { "type": "number" },
+        "boxPresets": { "type": "array" },
+        "productWeights": { "type": "object" },
+        "zoneRules": { "type": "object" },
+        "codEnabled": { "type": "boolean" },
+        "codMaxOrderAmount": { "type": "number" },
+        "blockedPincodes": { "type": "array" },
+        "promoCodes": { "type": "array" },
+        "courierMode": { "type": "string", "enum": ["rule_engine", "shiprocket"] },
+        "fallbackToRulesOnApiError": { "type": "boolean" },
+        "shiprocketChannelId": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "freeShippingThreshold",
+        "freeShippingEvaluatesAfterDiscount",
+        "pickupPincode",
+        "pickupCity",
+        "pickupState",
+        "volumetricDivisor",
+        "defaultPackagingWeightGrams",
+        "boxPresets",
+        "productWeights",
+        "zoneRules",
+        "codEnabled",
+        "codMaxOrderAmount",
+        "blockedPincodes",
+        "promoCodes",
+        "courierMode",
+        "fallbackToRulesOnApiError",
+        "shiprocketChannelId",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Customer profile PII isolated to the owning user and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "defaultPincode": { "type": "string", "maxLength": 10 },
+        "coffeePreference": { "type": "string", "enum": ["whole-bean", "ground"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "phone", "defaultPincode", "createdAt", "updatedAt"]
+    },
+    "CustomerAddress": {
+      "title": "CustomerAddress",
+      "description": "Saved delivery address under a customer account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "lastName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "apartment": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "state": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "postal": { "type": "string", "pattern": "^[1-9][0-9]{5}$", "maxLength": 6 },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "label",
+        "firstName",
+        "lastName",
+        "phone",
+        "address",
+        "apartment",
+        "city",
+        "state",
+        "postal",
+        "isDefault",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "description": "Persisted bag item synced for an authenticated customer.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qty": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "userId", "qty", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order record with dynamic shipping quote, weight breakdown, and fulfillment status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "address": { "type": "object" },
+        "items": { "type": "array" },
+        "paymentMethod": { "type": "string", "enum": ["prepaid", "cod"] },
+        "courierId": { "type": "string", "maxLength": 64 },
+        "courierName": { "type": "string", "maxLength": 120 },
+        "rateSource": { "type": "string", "enum": ["free_shipping", "shiprocket_live", "rule_estimate", "unavailable"] },
+        "zone": { "type": "string", "enum": ["local", "regional", "metro", "national", "special"] },
+        "zoneLabel": { "type": "string", "maxLength": 120 },
+        "weightBreakdown": { "type": "object" },
+        "productSubtotal": { "type": "number" },
+        "discountCode": { "type": "string", "maxLength": 40 },
+        "discountAmount": { "type": "number" },
+        "shippingCharge": { "type": "number" },
+        "codFee": { "type": "number" },
+        "finalTotal": { "type": "number" },
+        "estimatedDeliveryLabel": { "type": "string", "maxLength": 80 },
+        "deliveryStatus": {
+          "type": "string",
+          "enum": ["Order Placed", "Roasted & Packed", "Dispatched", "Out for Delivery", "Delivered"]
+        },
+        "trackingNumber": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "orderNumber",
+        "userId",
+        "email",
+        "phone",
+        "address",
+        "items",
+        "paymentMethod",
+        "courierId",
+        "courierName",
+        "rateSource",
+        "zone",
+        "zoneLabel",
+        "weightBreakdown",
+        "productSubtotal",
+        "discountCode",
+        "discountAmount",
+        "shippingCharge",
+        "codFee",
+        "finalTotal",
+        "estimatedDeliveryLabel",
+        "deliveryStatus",
+        "trackingNumber",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NewsletterSubscriber": {
+      "title": "NewsletterSubscriber",
+      "description": "Newsletter subscription record isolated from public reads.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "userId", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin RBAC membership record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "addedBy": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "addedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly readable coffee catalog; admin-managed writes and authenticated stock decrement."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Publicly readable coffee categories; admin-managed writes."
+    },
+    "/origins/{originId}": {
+      "schema": { "$ref": "#/entities/Origin" },
+      "description": "Publicly readable coffee origins for Shop filtering; admin-managed writes."
+    },
+    "/siteContent/{docId}": {
+      "schema": { "$ref": "#/entities/SiteContent" },
+      "description": "Publicly readable storefront copy and imagery; admin-managed updates."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Publicly readable approved customer reviews; verified customer creation and admin moderation."
+    },
+    "/shippingConfig/{configId}": {
+      "schema": { "$ref": "#/entities/ShippingConfig" },
+      "description": "Publicly readable shipping thresholds, zone rules, and box presets; admin-managed updates."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Customer profile PII strictly isolated to owner and admins."
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/CustomerAddress" },
+      "description": "Customer saved delivery addresses isolated to owner and admins."
+    },
+    "/users/{userId}/cart/{productId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "Authenticated customer shopping bag items isolated to owner and admins."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders readable by owner or admin; status updates restricted to admins."
+    },
+    "/newsletterSubscribers/{subscriberId}": {
+      "schema": { "$ref": "#/entities/NewsletterSubscriber" },
+      "description": "Newsletter subscription records; writable by verified owners, readable only by admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin RBAC registry managed strictly by admins."
+    }
+  }
+}

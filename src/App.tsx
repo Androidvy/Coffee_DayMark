@@ -1,22 +1,74 @@
-import { useEffect, useState } from "react";
-import { FREE_SHIPPING_LABEL, PRODUCT_MAP } from "./data/products";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { AuthProvider } from "./context/AuthContext";
 import { CartProvider, useCart } from "./context/CartContext";
 import { Header } from "./components/Header";
 import { Footer } from "./components/Footer";
 import { CartDrawer } from "./components/CartDrawer";
 import { SplashScreen } from "./components/SplashScreen";
 import { HomePage } from "./pages/HomePage";
-import { ShopPage } from "./pages/ShopPage";
-import { ProductPage } from "./pages/ProductPage";
-import { ApproachPage } from "./pages/ApproachPage";
-import { CartPage } from "./pages/CartPage";
-import { CheckoutPage } from "./pages/CheckoutPage";
-import { OrderConfirmationPage } from "./pages/OrderConfirmationPage";
-import { ShippingPage } from "./pages/ShippingPage";
+
+const ShopPage = lazy(() => import("./pages/ShopPage").then((m) => ({ default: m.ShopPage })));
+const ProductPage = lazy(() =>
+  import("./pages/ProductPage").then((m) => ({ default: m.ProductPage }))
+);
+const ApproachPage = lazy(() =>
+  import("./pages/ApproachPage").then((m) => ({ default: m.ApproachPage }))
+);
+const CartPage = lazy(() => import("./pages/CartPage").then((m) => ({ default: m.CartPage })));
+const CheckoutPage = lazy(() =>
+  import("./pages/CheckoutPage").then((m) => ({ default: m.CheckoutPage }))
+);
+const OrderConfirmationPage = lazy(() =>
+  import("./pages/OrderConfirmationPage").then((m) => ({ default: m.OrderConfirmationPage }))
+);
+const ShippingPage = lazy(() =>
+  import("./pages/ShippingPage").then((m) => ({ default: m.ShippingPage }))
+);
+const AdminDashboardPage = lazy(() =>
+  import("./pages/AdminDashboardPage").then((m) => ({ default: m.AdminDashboardPage }))
+);
+const AdminShippingPage = lazy(() =>
+  import("./pages/AdminShippingPage").then((m) => ({ default: m.AdminShippingPage }))
+);
+const LoginPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.LoginPage }))
+);
+const SignupPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.SignupPage }))
+);
+const ForgotPasswordPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.ForgotPasswordPage }))
+);
+const ResetPasswordPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.ResetPasswordPage }))
+);
+const AccountPage = lazy(() =>
+  import("./pages/AccountPage").then((m) => ({ default: m.AccountPage }))
+);
+
+const SPLASH_SESSION_KEY = "daymark-splash-seen";
+
+function RouteFallback() {
+  return (
+    <main className="route-fallback" aria-busy="true" aria-label="Loading page">
+      <div className="dm-container">
+        <div className="route-fallback-bar" />
+      </div>
+    </main>
+  );
+}
 
 function DaymarkShell() {
-  const { route, search, navigate } = useCart();
-  const [showSplash, setShowSplash] = useState(() => route === "/");
+  const { route, search, navigate, freeShippingLabel, productMap, toastMessage } = useCart();
+  const [showSplash, setShowSplash] = useState(() => {
+    if (route !== "/") return false;
+    try {
+      return window.sessionStorage.getItem(SPLASH_SESSION_KEY) !== "1";
+    } catch {
+      return true;
+    }
+  });
 
   useEffect(() => {
     switch (route) {
@@ -25,7 +77,7 @@ function DaymarkShell() {
         break;
       case "/product": {
         const id = new URLSearchParams(search).get("id") || "";
-        const product = PRODUCT_MAP.get(id);
+        const product = productMap.get(id);
         document.title = product ? `${product.name} | DAYMARK` : "Product not found | DAYMARK";
         break;
       }
@@ -42,43 +94,95 @@ function DaymarkShell() {
         document.title = "Order Confirmation | DAYMARK";
         break;
       case "/pages/shipping":
-        document.title = `Free Shipping ${FREE_SHIPPING_LABEL} | DAYMARK`;
+        document.title = `Free Shipping ${freeShippingLabel} | DAYMARK`;
+        break;
+      case "/login":
+        document.title = "Sign In | DAYMARK";
+        break;
+      case "/signup":
+        document.title = "Create Account | DAYMARK";
+        break;
+      case "/forgot-password":
+        document.title = "Forgot Password | DAYMARK";
+        break;
+      case "/reset-password":
+        document.title = "Reset Password | DAYMARK";
+        break;
+      case "/account":
+        document.title = "My Account | DAYMARK";
+        break;
+      case "/admin":
+        document.title = "Admin Dashboard | DAYMARK";
+        break;
+      case "/admin/shipping":
+        document.title = "Shipping Admin | DAYMARK";
         break;
       default:
         document.title = "DAYMARK | Specialty Coffee for Better Mornings";
         break;
     }
-  }, [route, search]);
+  }, [route, search, productMap, freeShippingLabel]);
 
   const handleSplashComplete = () => {
+    try {
+      window.sessionStorage.setItem(SPLASH_SESSION_KEY, "1");
+    } catch {
+      /* storage unavailable */
+    }
     setShowSplash(false);
     if (route !== "/") {
       navigate("/");
     }
   };
 
+  const isStandaloneAuthRoute =
+    route === "/login" ||
+    route === "/signup" ||
+    route === "/forgot-password" ||
+    route === "/reset-password";
+  const isAdminRoute = route === "/admin" || route === "/admin/shipping";
+  const showStoreChrome = !isStandaloneAuthRoute && !isAdminRoute;
+
   return (
     <>
       {showSplash && <SplashScreen onComplete={handleSplashComplete} />}
-      <Header />
-      {route === "/" && <HomePage />}
-      {route === "/shop" && <ShopPage />}
-      {route === "/product" && <ProductPage />}
-      {route === "/approach" && <ApproachPage />}
-      {route === "/cart" && <CartPage />}
-      {route === "/checkout" && <CheckoutPage />}
-      {route === "/order-confirmation" && <OrderConfirmationPage />}
-      {route === "/pages/shipping" && <ShippingPage />}
-      <Footer />
-      <CartDrawer />
+      {showStoreChrome && <Header />}
+      <Suspense fallback={<RouteFallback />}>
+        {route === "/" && <HomePage />}
+        {route === "/shop" && <ShopPage />}
+        {route === "/product" && <ProductPage />}
+        {route === "/approach" && <ApproachPage />}
+        {route === "/cart" && <CartPage />}
+        {route === "/checkout" && <CheckoutPage />}
+        {route === "/order-confirmation" && <OrderConfirmationPage />}
+        {route === "/pages/shipping" && <ShippingPage />}
+        {route === "/login" && <LoginPage />}
+        {route === "/signup" && <SignupPage />}
+        {route === "/forgot-password" && <ForgotPasswordPage />}
+        {route === "/reset-password" && <ResetPasswordPage />}
+        {route === "/account" && <AccountPage />}
+        {route === "/admin" && <AdminDashboardPage />}
+        {route === "/admin/shipping" && <AdminShippingPage />}
+      </Suspense>
+      {showStoreChrome && <Footer />}
+      {showStoreChrome && <CartDrawer />}
+      {toastMessage && (
+        <div className="dm-toast-wrap" role="status" aria-live="polite" aria-atomic="true">
+          <div className="dm-toast">{toastMessage}</div>
+        </div>
+      )}
     </>
   );
 }
 
 export default function App() {
   return (
-    <CartProvider>
-      <DaymarkShell />
-    </CartProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <CartProvider>
+          <DaymarkShell />
+        </CartProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

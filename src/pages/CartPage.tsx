@@ -1,22 +1,32 @@
-import {
-  formatPrice,
-  FREE_SHIPPING_LABEL,
-  FREE_SHIPPING_THRESHOLD,
-  isFreeShipping,
-} from "../data/products";
+import { formatPrice, formatWeightGrams, isFreeShipping } from "../data/products";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import { ArrowLeftIcon, ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
+import { PincodeChecker } from "../components/PincodeChecker";
 
 export function CartPage() {
-  const { cartLines, itemCount, subtotal, shippingLabel, setQty, removeItem, navigate } = useCart();
+  const {
+    cartLines,
+    itemCount,
+    subtotal,
+    grossProductWeightGrams,
+    freeShippingThreshold,
+    freeShippingLabel,
+    shippingLabel,
+    setQty,
+    removeItem,
+    navigate,
+  } = useCart();
   const empty = cartLines.length === 0;
   useRevealObserver(`cart-${cartLines.length}`);
 
-  const remainingForFreeShipping = Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal);
-  const freeShippingUnlocked = isFreeShipping(subtotal);
-  const progressPercent = Math.min(100, Math.round((subtotal / FREE_SHIPPING_THRESHOLD) * 100));
+  const remainingForFreeShipping = Math.max(0, freeShippingThreshold - subtotal);
+  const freeShippingUnlocked = isFreeShipping(subtotal, freeShippingThreshold);
+  const progressPercent =
+    freeShippingThreshold > 0
+      ? Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100))
+      : 100;
 
   return (
     <main id="bagPage">
@@ -169,7 +179,7 @@ export function CartPage() {
                     <p className="cart-shipping-text">
                       {freeShippingUnlocked ? (
                         <>
-                          <strong>Free shipping unlocked</strong> ({FREE_SHIPPING_LABEL})
+                          <strong>Free shipping unlocked</strong> ({freeShippingLabel})
                         </>
                       ) : (
                         <>
@@ -194,16 +204,25 @@ export function CartPage() {
                     <span className="tabular-nums">{formatPrice(subtotal)}</span>
                   </div>
                   <div className="summary-row">
+                    <span>Product weight</span>
+                    <span className="tabular-nums">{formatWeightGrams(grossProductWeightGrams)}</span>
+                  </div>
+                  <div className="summary-row">
                     <span>Shipping</span>
                     <span>{shippingLabel}</span>
                   </div>
                   <div className="summary-row summary-total">
-                    <span>Total</span>
+                    <span>Estimated subtotal</span>
                     <span className="tabular-nums">{formatPrice(subtotal)}</span>
                   </div>
                   <p className="bag-summary-note">
-                    Free shipping on orders {FREE_SHIPPING_LABEL}. Taxes are calculated at checkout.
+                    Free shipping on orders {freeShippingLabel}. Exact zone, volumetric weight, and
+                    courier rates calculate with your 6-digit PIN below or at checkout.
                   </p>
+
+                  <div className="mt-3">
+                    <PincodeChecker compact heading="Estimate delivery & shipping" />
+                  </div>
                   <button
                     type="button"
                     className="btn-pill btn-pill-dark w-full justify-center mt-3"

@@ -1,11 +1,6 @@
 import { useEffect } from "react";
 import { X } from "lucide-react";
-import {
-  formatPrice,
-  FREE_SHIPPING_LABEL,
-  FREE_SHIPPING_THRESHOLD,
-  isFreeShipping,
-} from "../data/products";
+import { formatPrice, formatWeightGrams, isFreeShipping } from "../data/products";
 import { useCart } from "../context/CartContext";
 import { ArrowRightIcon } from "./Icons";
 import { ResilientImage } from "./ResilientImage";
@@ -17,11 +12,13 @@ export function CartDrawer() {
     closeDrawer,
     cartLines,
     subtotal,
+    grossProductWeightGrams,
+    freeShippingThreshold,
+    freeShippingLabel,
     shippingLabel,
     setQty,
     removeItem,
     navigate,
-    toastMessage,
   } = useCart();
 
   useEffect(() => {
@@ -39,9 +36,12 @@ export function CartDrawer() {
   }, [drawerOpen, closeDrawer]);
 
   const empty = cartLines.length === 0;
-  const remainingForFreeShipping = Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal);
-  const freeShippingUnlocked = isFreeShipping(subtotal);
-  const progressPercent = Math.min(100, Math.round((subtotal / FREE_SHIPPING_THRESHOLD) * 100));
+  const remainingForFreeShipping = Math.max(0, freeShippingThreshold - subtotal);
+  const freeShippingUnlocked = isFreeShipping(subtotal, freeShippingThreshold);
+  const progressPercent =
+    freeShippingThreshold > 0
+      ? Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100))
+      : 100;
 
   return (
     <>
@@ -77,7 +77,7 @@ export function CartDrawer() {
             <p className="cart-shipping-text">
               {freeShippingUnlocked ? (
                 <>
-                  <strong>Free shipping unlocked</strong> ({FREE_SHIPPING_LABEL})
+                  <strong>Free shipping unlocked</strong> ({freeShippingLabel})
                 </>
               ) : (
                 <>
@@ -194,12 +194,18 @@ export function CartDrawer() {
               <span>Subtotal</span>
               <span className="tabular-nums">{formatPrice(subtotal)}</span>
             </div>
+            {!empty && (
+              <div className="summary-row">
+                <span>Product weight</span>
+                <span className="tabular-nums">{formatWeightGrams(grossProductWeightGrams)}</span>
+              </div>
+            )}
             <div className="summary-row">
               <span>Shipping</span>
               <span>{shippingLabel}</span>
             </div>
             <div className="summary-row summary-total">
-              <span>Total</span>
+              <span>Estimated subtotal</span>
               <span className="tabular-nums">{formatPrice(subtotal)}</span>
             </div>
 
@@ -226,12 +232,6 @@ export function CartDrawer() {
           </div>
         </div>
       </aside>
-
-      {toastMessage && (
-        <div className="dm-toast-wrap" role="status" aria-live="polite" aria-atomic="true">
-          <div className="dm-toast">{toastMessage}</div>
-        </div>
-      )}
     </>
   );
 }

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { Menu, X } from "lucide-react";
-import { FREE_SHIPPING_LABEL } from "../data/products";
+import { Menu, ShieldCheck, UserRound, X } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
-import { BagIcon, BrandSunIcon } from "./Icons";
+import { ArrowRightIcon, BagIcon, BrandSunIcon } from "./Icons";
 
 export function Header() {
-  const { route, navigate, itemCount, openDrawer, bumpKey } = useCart();
+  const { route, navigate, itemCount, openDrawer, bumpKey, siteContent } = useCart();
+  const { user, isAdmin, profile } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
@@ -18,16 +19,41 @@ export function Header() {
 
   useEffect(() => {
     if (!menuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    if (window.innerWidth < 992) {
+      document.body.style.overflow = "hidden";
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMenuOpen(false);
     };
+    const onResize = () => {
+      if (window.innerWidth >= 992) {
+        setMenuOpen(false);
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onResize);
+    };
   }, [menuOpen]);
 
   const isShopActive = route === "/shop" || route === "/product";
   const isApproachActive = route === "/approach";
   const isBagActive = route === "/cart";
+  const isAccountActive =
+    route === "/account" ||
+    route === "/login" ||
+    route === "/signup" ||
+    route === "/forgot-password" ||
+    route === "/reset-password";
+  const isAdminActive = route === "/admin" || route === "/admin/shipping";
+
+  const accountLabel = user
+    ? profile?.displayName?.split(" ")[0] || user.displayName?.split(" ")[0] || "Account"
+    : "Sign in";
 
   const go = (to: string) => {
     setMenuOpen(false);
@@ -45,9 +71,17 @@ export function Header() {
             go("/pages/shipping");
           }}
         >
-          FREE SHIPPING ON ORDERS {FREE_SHIPPING_LABEL} · ROASTED MONDAY–THURSDAY
+          {siteContent.announcementText}
         </a>
       </div>
+
+      {menuOpen && (
+        <div
+          className="dm-nav-backdrop"
+          aria-hidden="true"
+          onClick={() => setMenuOpen(false)}
+        />
+      )}
 
       <header className={`site-header${scrolled ? " is-scrolled" : ""}`}>
         <nav className="dm-container dm-nav" aria-label="Main navigation">
@@ -65,6 +99,18 @@ export function Header() {
           </a>
 
           <div className="dm-nav-mobile-actions">
+            <a
+              href={user ? "/account" : "/login"}
+              className={`bag-link whitespace-nowrap shrink-0${isAccountActive ? " is-current" : ""}`}
+              aria-label={user ? "Customer account" : "Sign in"}
+              onClick={(e) => {
+                e.preventDefault();
+                go(user ? "/account" : "/login");
+              }}
+            >
+              <UserRound size={17} strokeWidth={1.9} aria-hidden="true" />
+            </a>
+
             <button
               key={`mobile-${bumpKey}`}
               className={`bag-link bag-link-mobile${bumpKey > 0 ? " bump" : ""}${isBagActive ? " is-current" : ""}`}
@@ -103,7 +149,10 @@ export function Header() {
                     go("/shop");
                   }}
                 >
-                  Shop coffee
+                  <span>Shop coffee</span>
+                  <span className="nav-mobile-chevron" aria-hidden="true">
+                    <ArrowRightIcon />
+                  </span>
                 </a>
               </li>
               <li>
@@ -116,25 +165,98 @@ export function Header() {
                     go("/approach");
                   }}
                 >
-                  Our approach
+                  <span>Our approach</span>
+                  <span className="nav-mobile-chevron" aria-hidden="true">
+                    <ArrowRightIcon />
+                  </span>
                 </a>
               </li>
             </ul>
 
-            <button
-              key={bumpKey}
-              className={`bag-link bag-link-desktop whitespace-nowrap shrink-0${bumpKey > 0 ? " bump" : ""}${isBagActive ? " is-current" : ""}`}
-              type="button"
-              aria-label="Open shopping bag"
-              aria-current={isBagActive ? "page" : undefined}
-              onClick={() => {
-                setMenuOpen(false);
-                openDrawer();
-              }}
-            >
-              <BagIcon />
-              <span className="tabular-nums">Bag ({itemCount})</span>
-            </button>
+            <div className="dm-nav-mobile-footer">
+              <div className="dm-mobile-account-actions">
+                <a
+                  href={user ? "/account" : "/login"}
+                  className="btn-pill btn-pill-outline w-full justify-center"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    go(user ? "/account" : "/login");
+                  }}
+                >
+                  <UserRound size={16} aria-hidden="true" />
+                  <span>{user ? "My account" : "Sign in"}</span>
+                </a>
+                {isAdmin && (
+                  <a
+                    href="/admin"
+                    className="btn-pill btn-pill-outline w-full justify-center"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      go("/admin");
+                    }}
+                  >
+                    <ShieldCheck size={16} aria-hidden="true" />
+                    <span>Admin dashboard</span>
+                  </a>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn-pill btn-pill-dark w-full justify-center mt-2"
+                onClick={() => {
+                  setMenuOpen(false);
+                  openDrawer();
+                }}
+              >
+                <BagIcon />
+                <span className="tabular-nums">Open bag ({itemCount})</span>
+              </button>
+            </div>
+
+            <div className="dm-nav-desktop-actions">
+              {isAdmin && (
+                <a
+                  href="/admin"
+                  className={`bag-link whitespace-nowrap shrink-0${isAdminActive ? " is-current" : ""}`}
+                  aria-current={isAdminActive ? "page" : undefined}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    go("/admin");
+                  }}
+                >
+                  <ShieldCheck size={16} strokeWidth={1.9} aria-hidden="true" />
+                  <span>Admin</span>
+                </a>
+              )}
+
+              <a
+                href={user ? "/account" : "/login"}
+                className={`bag-link whitespace-nowrap shrink-0${isAccountActive ? " is-current" : ""}`}
+                aria-current={isAccountActive ? "page" : undefined}
+                onClick={(e) => {
+                  e.preventDefault();
+                  go(user ? "/account" : "/login");
+                }}
+              >
+                <UserRound size={16} strokeWidth={1.9} aria-hidden="true" />
+                <span>{accountLabel}</span>
+              </a>
+
+              <button
+                key={bumpKey}
+                className={`bag-link bag-link-desktop whitespace-nowrap shrink-0${bumpKey > 0 ? " bump" : ""}${isBagActive ? " is-current" : ""}`}
+                type="button"
+                aria-label="Open shopping bag"
+                aria-current={isBagActive ? "page" : undefined}
+                onClick={() => {
+                  setMenuOpen(false);
+                  openDrawer();
+                }}
+              >
+                <BagIcon />
+                <span className="tabular-nums">Bag ({itemCount})</span>
+              </button>
+            </div>
           </div>
         </nav>
       </header>

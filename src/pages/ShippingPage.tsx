@@ -1,38 +1,50 @@
-import { formatPrice, FREE_SHIPPING_LABEL, FREE_SHIPPING_THRESHOLD } from "../data/products";
+import { formatPrice } from "../data/products";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import { ArrowRightIcon } from "../components/Icons";
+import shippingHeroImg from "../assets/images/daymark_shipping_hero_1797301106847.jpg";
 import { ResilientImage } from "../components/ResilientImage";
-
-const SHIPPING_POINTS = [
-  {
-    num: "01",
-    title: `Free shipping ${FREE_SHIPPING_LABEL}`,
-    text: `Orders totaling ${formatPrice(FREE_SHIPPING_THRESHOLD)} or more qualify for free standard shipping automatically.`,
-  },
-  {
-    num: "02",
-    title: "Roasted Monday–Thursday",
-    text: "We roast Monday–Thursday and ship at peak freshness, so your coffee is roasted for your order.",
-  },
-  {
-    num: "03",
-    title: "Orders below ₹1,500",
-    text: "For orders under the free shipping threshold, shipping is calculated at checkout before you place your order.",
-  },
-  {
-    num: "04",
-    title: "Delivery across India",
-    text: "Checkout supports delivery across Indian states and union territories with 6-digit PIN code validation.",
-  },
-];
+import { PincodeChecker } from "../components/PincodeChecker";
 
 export function ShippingPage() {
-  const { navigate, subtotal, itemCount, shippingLabel } = useCart();
+  const { isAdmin } = useAuth();
+  const {
+    navigate,
+    subtotal,
+    itemCount,
+    shippingLabel,
+    freeShippingThreshold,
+    freeShippingLabel,
+    shippingConfig,
+  } = useCart();
   useRevealObserver("shipping");
 
-  const remaining = Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal);
-  const qualifies = subtotal >= FREE_SHIPPING_THRESHOLD;
+  const shippingPoints = [
+    {
+      num: "01",
+      title: `Free shipping ${freeShippingLabel}`,
+      text: `Orders totaling ${formatPrice(freeShippingThreshold)} or more qualify for free standard shipping automatically.`,
+    },
+    {
+      num: "02",
+      title: "Roasted Monday–Thursday",
+      text: "We roast Monday–Thursday and ship at peak freshness, so your coffee is roasted for your order.",
+    },
+    {
+      num: "03",
+      title: `Orders below ${formatPrice(freeShippingThreshold)}`,
+      text: `Shipping is dynamically calculated from pickup PIN (${shippingConfig.pickupPincode}), destination PIN zone, actual & volumetric carton weight, and courier rates.`,
+    },
+    {
+      num: "04",
+      title: "Delivery across India",
+      text: "Verify delivery serviceability, estimated transit days, and prepaid or COD availability using any 6-digit Indian PIN code.",
+    },
+  ];
+
+  const remaining = Math.max(0, freeShippingThreshold - subtotal);
+  const qualifies = subtotal >= freeShippingThreshold;
 
   return (
     <main id="shippingPage">
@@ -52,10 +64,10 @@ export function ShippingPage() {
                   Home
                 </a>
                 <span aria-hidden="true">/</span>
-                <span aria-current="page">Free shipping {FREE_SHIPPING_LABEL}</span>
+                <span aria-current="page">Free shipping {freeShippingLabel}</span>
               </nav>
               <p className="eyebrow eyebrow-muted fade-up delay-1">
-                03 / Free Shipping {FREE_SHIPPING_LABEL}
+                03 / Free Shipping {freeShippingLabel}
               </p>
               <h1 className="approach-title fade-up delay-2">
                 Roasted fresh.
@@ -63,8 +75,8 @@ export function ShippingPage() {
                 Shipped simple.
               </h1>
               <p className="approach-text approach-text-lg fade-up delay-3">
-                Free standard shipping on orders {FREE_SHIPPING_LABEL}. We roast Monday–Thursday and
-                ship at peak freshness.
+                Free standard shipping on orders {freeShippingLabel}. We roast Monday–Thursday and
+                ship at peak freshness from {shippingConfig.pickupCity} ({shippingConfig.pickupPincode}).
               </p>
               <div className="benefit-hero-actions fade-up delay-3">
                 <a
@@ -95,10 +107,12 @@ export function ShippingPage() {
             <div>
               <div className="photo-frame photo-hero fade-in" style={{ aspectRatio: "4 / 3" }}>
                 <ResilientImage
-                  src="/src/assets/images/daymark_shipping_hero_1797301106847.jpg"
+                  src={shippingHeroImg}
                   fallbackSrc="/images/morning-ritual.svg"
                   width={800}
                   height={600}
+                  loading="eager"
+                  fetchPriority="high"
                   alt="DAYMARK coffee bags packed inside a natural kraft shipping box on a sunlit wooden counter"
                   referrerPolicy="no-referrer"
                 />
@@ -121,7 +135,7 @@ export function ShippingPage() {
           </div>
 
           <ul className="dm-grid-4 principle-list">
-            {SHIPPING_POINTS.map((item, idx) => (
+            {shippingPoints.map((item, idx) => (
               <li
                 key={item.num}
                 className="reveal"
@@ -147,9 +161,12 @@ export function ShippingPage() {
               <h2 className="section-title">Check your order shipping.</h2>
               <p className="section-copy">
                 Combine any of our four small-batch coffees—First Light, Afterglow, Canopy, or
-                Night Shift—to reach {formatPrice(FREE_SHIPPING_THRESHOLD)} for free standard
+                Night Shift—to reach {formatPrice(freeShippingThreshold)} for free standard
                 shipping.
               </p>
+              <div className="mt-4">
+                <PincodeChecker heading="Check delivery PIN code, weight & shipping rate" />
+              </div>
             </div>
 
             <div className="reveal" style={{ "--reveal-delay": ".12s" } as React.CSSProperties}>
@@ -191,16 +208,16 @@ export function ShippingPage() {
                     {itemCount > 0 ? "Review bag" : "Shop all coffee"}
                     <ArrowRightIcon />
                   </a>
-                  {itemCount > 0 && !qualifies && (
+                  {isAdmin && (
                     <a
-                      href="/shop"
+                      href="/admin/shipping"
                       className="back-link"
                       onClick={(e) => {
                         e.preventDefault();
-                        navigate("/shop");
+                        navigate("/admin/shipping");
                       }}
                     >
-                      Add another coffee
+                      Shipping admin
                       <ArrowRightIcon />
                     </a>
                   )}
@@ -219,7 +236,7 @@ export function ShippingPage() {
               <p className="eyebrow eyebrow-muted">Roasted to order</p>
               <h2 className="invite-title">Start your morning ritual.</h2>
               <p className="invite-copy">
-                Free shipping on orders {FREE_SHIPPING_LABEL}, roasted Monday–Thursday.
+                Free shipping on orders {freeShippingLabel}, roasted Monday–Thursday.
               </p>
             </div>
             <div className="approach-invite-cta">

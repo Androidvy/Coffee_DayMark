@@ -1,4 +1,4 @@
-import { FREE_SHIPPING_LABEL, PRODUCTS } from "../data/products";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import { ArrowRightIcon } from "../components/Icons";
@@ -8,7 +8,8 @@ import { CustomerReviewsSection } from "../components/CustomerReviewsSection";
 import { NewsletterSection } from "../components/NewsletterSection";
 
 export function HomePage() {
-  const { navigate } = useCart();
+  const { isAdmin } = useAuth();
+  const { navigate, products, siteContent, freeShippingLabel, catalogLoaded } = useCart();
   useRevealObserver("home");
 
   return (
@@ -18,16 +19,17 @@ export function HomePage() {
         <div className="dm-container">
           <div className="dm-grid-2">
             <div className="hero-copy">
-              <p className="eyebrow fade-up">01 / The Morning Collection</p>
+              <p className="eyebrow fade-up">{siteContent.heroEyebrow}</p>
               <h1 className="display-hero fade-up delay-1">
-                Better days
-                <br />
-                start here.
+                {siteContent.heroTitleLine1}
+                {siteContent.heroTitleLine2 ? (
+                  <>
+                    <br />
+                    {siteContent.heroTitleLine2}
+                  </>
+                ) : null}
               </h1>
-              <p className="hero-lead fade-up delay-2">
-                Specialty coffee for the small ritual
-                <br className="hidden md:inline" /> that makes a big difference.
-              </p>
+              <p className="hero-lead fade-up delay-2">{siteContent.heroLead}</p>
               <div className="hero-actions fade-up delay-3">
                 <a
                   href="/shop"
@@ -57,10 +59,12 @@ export function HomePage() {
             <div>
               <div className="hero-image-wrap fade-in">
                 <ResilientImage
-                  src="/assets/aistudio/Morning_coffee_campaign_55f4ca95.png"
+                  src={siteContent.heroImage}
                   fallbackSrc="/images/hero-coffee.svg"
                   width={680}
                   height={492}
+                  loading="eager"
+                  fetchPriority="high"
                   alt="DAYMARK coffee bag beside a cup of espresso on a sunlit table"
                   className="hero-image"
                 />
@@ -107,7 +111,7 @@ export function HomePage() {
                   navigate("/pages/shipping");
                 }}
               >
-                <span className="feature-num">03</span> / Free shipping {FREE_SHIPPING_LABEL}
+                <span className="feature-num">03</span> / Free shipping {freeShippingLabel}
               </a>
             </li>
           </ul>
@@ -135,11 +139,62 @@ export function HomePage() {
             </a>
           </div>
 
-          <div className="dm-grid-4">
-            {PRODUCTS.map((product, index) => (
-              <ProductCard key={product.id} product={product} index={index} />
-            ))}
-          </div>
+          {!catalogLoaded ? (
+            <div className="dm-grid-4" aria-busy="true" aria-label="Loading featured coffees">
+              {[0, 1, 2, 3].map((slot) => (
+                <div className="shop-skeleton-card" key={slot}>
+                  <div className="shop-skeleton-visual" />
+                  <div className="shop-skeleton-line is-short" />
+                  <div className="shop-skeleton-line is-title" />
+                  <div className="shop-skeleton-line" />
+                </div>
+              ))}
+            </div>
+          ) : products.length > 0 ? (
+            <div className="dm-grid-4">
+              {products.slice(0, 4).map((product, index) => (
+                <ProductCard key={product.id} product={product} index={index} />
+              ))}
+            </div>
+          ) : (
+            <div className="shop-empty-state">
+              <p className="bag-empty-title">
+                {isAdmin
+                  ? "No coffees published in Firestore yet."
+                  : "Fresh coffees are being roasted."}
+              </p>
+              <p className="bag-empty-text">
+                {isAdmin
+                  ? "Open the Admin Dashboard to add coffees or seed the 8-product starter lineup."
+                  : "Our next small-batch Monday–Thursday roast lineup will appear here shortly."}
+              </p>
+              {isAdmin ? (
+                <a
+                  href="/admin"
+                  className="btn-pill btn-pill-outline"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate("/admin");
+                  }}
+                >
+                  Open Admin Dashboard
+                  <ArrowRightIcon />
+                </a>
+              ) : (
+                <a
+                  href="/shop"
+                  className="btn-pill btn-pill-outline"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate("/shop");
+                  }}
+                >
+                  Visit shop
+                  <ArrowRightIcon />
+                </a>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
@@ -150,7 +205,7 @@ export function HomePage() {
             <div className="reveal">
               <div className="approach-image-wrap">
                 <ResilientImage
-                  src="/assets/aistudio/Slow_morning_pour-over_e76b8985.png"
+                  src={siteContent.approachImage}
                   fallbackSrc="/images/brewing.svg"
                   width={600}
                   height={326}
@@ -162,16 +217,17 @@ export function HomePage() {
             </div>
 
             <div className="lg:pl-6 reveal" style={{ "--reveal-delay": ".12s" } as React.CSSProperties}>
-              <p className="eyebrow eyebrow-muted">Our Approach</p>
+              <p className="eyebrow eyebrow-muted">{siteContent.approachEyebrow}</p>
               <h2 className="section-title section-title-lg">
-                Good coffee,
-                <br />
-                no guesswork.
+                {siteContent.approachTitleLine1}
+                {siteContent.approachTitleLine2 ? (
+                  <>
+                    <br />
+                    {siteContent.approachTitleLine2}
+                  </>
+                ) : null}
               </h2>
-              <p className="approach-text">
-                We source for sweetness, roast in small batches, and put everything you need to know
-                right on the bag.
-              </p>
+              <p className="approach-text">{siteContent.approachText}</p>
               <div className="approach-cta-row">
                 <a
                   href="#products"

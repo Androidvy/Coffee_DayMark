@@ -1,37 +1,38 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { FREE_SHIPPING_LABEL, PRODUCTS } from "../data/products";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { BrandSunIcon } from "./Icons";
 
 type InfoModalKey = "contact" | "privacy" | "terms" | null;
 
-const INFO_CONTENT: Record<Exclude<InfoModalKey, null>, { title: string; paragraphs: string[] }> = {
-  contact: {
-    title: "Contact Daymark",
-    paragraphs: [
-      "We roast Monday–Thursday and ship at peak freshness.",
-      "For roast and order inquiries, please reach out through our storefront channels or reply to your order confirmation email.",
-    ],
-  },
-  privacy: {
-    title: "Privacy",
-    paragraphs: [
-      "Your shopping bag, newsletter preferences, and demo order confirmation are stored locally in your browser so your selections stay intact while browsing.",
-    ],
-  },
-  terms: {
-    title: "Terms",
-    paragraphs: [
-      "All coffees are sold as 12 oz (340 g) whole bean bags roasted to order in small batches.",
-      `Prices are listed in Indian Rupees (INR). Orders ${FREE_SHIPPING_LABEL} qualify for free standard shipping; applicable shipping and taxes are shown at checkout.`,
-    ],
-  },
-};
-
 export function Footer() {
-  const { route, navigate } = useCart();
+  const { route, navigate, products, siteContent, freeShippingLabel } = useCart();
+  const { user } = useAuth();
   const [modalKey, setModalKey] = useState<InfoModalKey>(null);
+
+  const infoContent: Record<Exclude<InfoModalKey, null>, { title: string; paragraphs: string[] }> = {
+    contact: {
+      title: "Contact Daymark",
+      paragraphs: [
+        siteContent.roastScheduleNote,
+        "For roast and order inquiries, please reach out through your DAYMARK account orders panel or reply to your order confirmation email.",
+      ],
+    },
+    privacy: {
+      title: "Privacy",
+      paragraphs: [
+        "Your customer profile, saved addresses, and orders are securely stored in Google Cloud Firestore and restricted strictly to your authenticated account.",
+      ],
+    },
+    terms: {
+      title: "Terms",
+      paragraphs: [
+        "All coffees are sold as small-batch whole bean bags roasted to order.",
+        `Prices are listed in Indian Rupees (INR). Orders ${freeShippingLabel} qualify for free standard shipping; dynamic zone and weight charges are shown at checkout.`,
+      ],
+    },
+  };
 
   useEffect(() => {
     if (!modalKey) return;
@@ -67,9 +68,7 @@ export function Footer() {
                 <BrandSunIcon />
                 DAYMARK
               </a>
-              <p className="footer-tagline">
-                Small-batch coffee for better mornings. Roasted Monday–Thursday in 12 oz (340 g) whole bean bags.
-              </p>
+              <p className="footer-tagline">{siteContent.footerTagline}</p>
             </div>
 
             <nav className="footer-nav-col" aria-label="Shop coffees">
@@ -86,7 +85,7 @@ export function Footer() {
                     Shop all coffee
                   </a>
                 </li>
-                {PRODUCTS.map((product) => (
+                {products.map((product) => (
                   <li key={product.id}>
                     <a
                       href={`/product?id=${product.id}`}
@@ -152,9 +151,20 @@ export function Footer() {
               </ul>
             </nav>
 
-            <nav className="footer-nav-col" aria-label="Support">
-              <p className="footer-col-heading">Support</p>
+            <nav className="footer-nav-col" aria-label="Account & Support">
+              <p className="footer-col-heading">Account &amp; Support</p>
               <ul className="footer-col-list">
+                <li>
+                  <a
+                    href={user ? "/account" : "/login"}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(user ? "/account" : "/login");
+                    }}
+                  >
+                    {user ? "My account & orders" : "Sign in / Register"}
+                  </a>
+                </li>
                 <li>
                   <a
                     href="/cart"
@@ -215,7 +225,7 @@ export function Footer() {
           <div className="dm-modal">
             <div className="dm-modal-head">
               <h2 className="dm-modal-title" id="infoModalTitle">
-                {INFO_CONTENT[modalKey].title}
+                {infoContent[modalKey].title}
               </h2>
               <button
                 type="button"
@@ -227,7 +237,7 @@ export function Footer() {
               </button>
             </div>
             <div className="dm-modal-body">
-              {INFO_CONTENT[modalKey].paragraphs.map((text, idx) => (
+              {infoContent[modalKey].paragraphs.map((text, idx) => (
                 <p key={idx}>{text}</p>
               ))}
             </div>

@@ -1,14 +1,24 @@
 import { FormEvent, useEffect, useState } from "react";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
+import { subscribeNewsletterFirestore } from "../services/firebaseStore";
 import { ArrowRightIcon } from "./Icons";
 
 const NEWSLETTER_KEY = "daymark-newsletter-email";
 
 export function NewsletterSection() {
-  const { showToast } = useCart();
+  const { showToast, navigate } = useCart();
+  const { user, isVerified, loginWithGoogle } = useAuth();
   const [email, setEmail] = useState("");
   const [savedEmail, setSavedEmail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (user?.email && !email) {
+      setEmail(user.email);
+    }
+  }, [user?.email, email]);
 
   useEffect(() => {
     try {
@@ -19,7 +29,7 @@ export function NewsletterSection() {
     }
   }, []);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const cleaned = email.trim();
     if (!cleaned || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
@@ -28,15 +38,45 @@ export function NewsletterSection() {
       return;
     }
 
-    setError(null);
-    try {
-      window.localStorage.setItem(NEWSLETTER_KEY, cleaned);
-    } catch {
-      /* storage unavailable */
+    if (!user || !isVerified) {
+      setError("Please sign in with Google or a verified DAYMARK account to save your roast list subscription.");
+      return;
     }
-    setSavedEmail(cleaned);
-    setEmail("");
-    showToast("You are subscribed to DAYMARK roast notes.");
+
+    setError(null);
+    setSubmitting(true);
+    try {
+      await subscribeNewsletterFirestore(user.uid, cleaned);
+      try {
+        window.localStorage.setItem(NEWSLETTER_KEY, cleaned);
+      } catch {
+        /* storage unavailable */
+      }
+      setSavedEmail(cleaned);
+      setEmail("");
+      showToast("You are subscribed to DAYMARK roast notes.");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not save subscription.";
+      setError(msg);
+      showToast(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSubscribe = async () => {
+    try {
+      const signedIn = await loginWithGoogle();
+      const targetEmail = (email.trim() || signedIn.email || "").trim();
+      if (signedIn.uid && targetEmail) {
+        await subscribeNewsletterFirestore(signedIn.uid, targetEmail);
+        setSavedEmail(targetEmail);
+        setError(null);
+        showToast("Subscribed to DAYMARK roast notes.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sign-in failed.");
+    }
   };
 
   const handleReset = () => {
@@ -98,15 +138,34 @@ export function NewsletterSection() {
                   <button
                     type="submit"
                     className="btn-pill btn-pill-dark newsletter-submit whitespace-nowrap shrink-0"
+                    disabled={submitting}
                   >
-                    Subscribe
+                    {submitting ? "Saving…" : "Subscribe"}
                     <ArrowRightIcon />
                   </button>
                 </div>
                 {error && (
-                  <span id="newsletterError" className="ck-error" role="alert">
-                    {error}
-                  </span>
+                  <div id="newsletterError" className="ck-error" role="alert">
+                    <p className="mb-1">{error}</p>
+                    {!user && (
+                      <div className="flex flex-wrap gap-3 mt-1">
+                        <button
+                          type="button"
+                          className="newsletter-change-btn"
+                          onClick={handleGoogleSubscribe}
+                        >
+                          Continue with Google &amp; subscribe
+                        </button>
+                        <button
+                          type="button"
+                          className="newsletter-change-btn"
+                          onClick={() => navigate("/login")}
+                        >
+                          Sign in
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
               </form>
             )}

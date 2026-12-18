@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import splashCoffeeImg from "../assets/images/daymark_splash_coffee_1797213762741.jpg";
 import { ResilientImage } from "./ResilientImage";
 
 interface SplashScreenProps {
@@ -15,19 +16,25 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
     setLeaving(true);
     window.setTimeout(() => {
       onComplete();
-    }, 480);
+    }, 420);
   }, [onComplete]);
 
   useEffect(() => {
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const duration = reduceMotion ? 900 : 2500;
+    const duration = reduceMotion ? 700 : 1700;
     const timer = window.setTimeout(dismiss, duration);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dismiss();
+    };
+    window.addEventListener("keydown", onKeyDown);
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
     return () => {
       window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = prevOverflow;
     };
   }, [dismiss]);
@@ -40,10 +47,12 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
       aria-label="DAYMARK welcome screen"
     >
       <ResilientImage
-        src="/src/assets/images/daymark_splash_coffee_1797213762741.jpg"
+        src={splashCoffeeImg}
         fallbackSrc="/images/hero-coffee.svg"
         alt="Freshly brewed specialty espresso in warm morning sunlight"
         className="splash-bg"
+        loading="eager"
+        fetchPriority="high"
         referrerPolicy="no-referrer"
       />
       <div className="splash-scrim" aria-hidden="true" />

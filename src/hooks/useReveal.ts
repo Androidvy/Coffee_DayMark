@@ -21,7 +21,7 @@ export function useRevealObserver(depKey?: string | number) {
           }
         });
       },
-      { threshold: 0.05, rootMargin: "0px" }
+      { threshold: 0.02, rootMargin: "80px 0px" }
     );
 
     targets.forEach((el) => observer.observe(el));

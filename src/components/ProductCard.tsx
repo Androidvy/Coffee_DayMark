@@ -1,19 +1,29 @@
 import { useRef, useState } from "react";
-import { formatPrice, Product, ROAST_LABELS } from "../data/products";
+import { formatPrice, ROAST_LABELS } from "../data/products";
 import { useCart } from "../context/CartContext";
+import type { CatalogProduct } from "../services/firebaseStore";
 import { ResilientImage } from "./ResilientImage";
 
 interface ProductCardProps {
-  product: Product;
+  product: CatalogProduct;
   index: number;
+  showDescription?: boolean;
 }
 
-export function ProductCard({ product, index }: ProductCardProps) {
+export function ProductCard({ product, index, showDescription = false }: ProductCardProps) {
   const { navigate, addToCart } = useCart();
   const [added, setAdded] = useState(false);
   const timerRef = useRef<number | null>(null);
 
+  const outOfStock = !product.isAvailable || product.stock <= 0;
+  const originLabel = product.origin || product.category;
+  const metaLine =
+    originLabel.toLowerCase() === product.category.toLowerCase()
+      ? `${product.category} · ${ROAST_LABELS[product.roast]}`
+      : `${product.category} · ${originLabel} · ${ROAST_LABELS[product.roast]}`;
+
   const handleAdd = () => {
+    if (outOfStock) return;
     addToCart(product.id);
     setAdded(true);
     if (timerRef.current) window.clearTimeout(timerRef.current);
@@ -23,7 +33,7 @@ export function ProductCard({ product, index }: ProductCardProps) {
   const productUrl = `/product?id=${product.id}`;
 
   return (
-    <div className="reveal" style={{ "--reveal-delay": `${index * 0.08}s` } as React.CSSProperties}>
+    <div className="reveal" style={{ "--reveal-delay": `${Math.min(index, 7) * 0.06}s` } as React.CSSProperties}>
       <article className="product-card" data-id={product.id}>
         <a
           className="product-visual"
@@ -41,12 +51,11 @@ export function ProductCard({ product, index }: ProductCardProps) {
             width={309}
             height={260}
             loading="lazy"
-            alt={`DAYMARK ${product.name} ${product.category} coffee bag`}
+            alt={`DAYMARK ${product.name} ${originLabel} coffee bag`}
           />
+          {outOfStock && <span className="product-stock-pill">Sold out</span>}
         </a>
-        <p className="product-meta">
-          {product.category} · {ROAST_LABELS[product.roast]}
-        </p>
+        <p className="product-meta">{metaLine}</p>
         <h3 className="product-name">
           <a
             href={productUrl}
@@ -59,18 +68,34 @@ export function ProductCard({ product, index }: ProductCardProps) {
           </a>
         </h3>
         <p className="product-notes">{product.notes}</p>
+        {showDescription && product.description && (
+          <p className="product-desc">{product.description}</p>
+        )}
         <div className="product-footer">
           <div className="product-price-wrap">
             <span className="product-price tabular-nums">{formatPrice(product.price)}</span>
-            <span className="product-weight">{product.weight}</span>
+            <span className="product-weight">
+              {outOfStock
+                ? "Out of stock"
+                : product.stock <= 5
+                  ? `${product.weight} · ${product.stock} left`
+                  : product.weight}
+            </span>
           </div>
           <button
             className={`add-btn${added ? " is-added" : ""}`}
             type="button"
-            aria-label={added ? `${product.name} added to bag` : `Add ${product.name} to bag`}
+            disabled={outOfStock}
+            aria-label={
+              outOfStock
+                ? `${product.name} is out of stock`
+                : added
+                  ? `${product.name} added to bag`
+                  : `Add ${product.name} to bag`
+            }
             onClick={handleAdd}
           >
-            {added ? "✓" : "+"}
+            {outOfStock ? "×" : added ? "✓" : "+"}
           </button>
         </div>
       </article>

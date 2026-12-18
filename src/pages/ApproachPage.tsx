@@ -1,4 +1,4 @@
-import { formatPrice, PRODUCTS, ROAST_LABELS } from "../data/products";
+import { formatPrice, ROAST_LABELS } from "../data/products";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import { ArrowRightIcon } from "../components/Icons";
@@ -115,7 +115,7 @@ const BREW_STEPS = [
 ];
 
 export function ApproachPage() {
-  const { navigate } = useCart();
+  const { navigate, products, siteContent } = useCart();
   useRevealObserver("approach");
 
   return (
@@ -192,6 +192,8 @@ export function ApproachPage() {
                   fallbackSrc="/images/morning-ritual.svg"
                   width={680}
                   height={485}
+                  loading="eager"
+                  fetchPriority="high"
                   alt="A cup of DAYMARK coffee held over a warm wooden table in morning light"
                 />
               </div>
@@ -243,7 +245,7 @@ export function ApproachPage() {
 
               <p className="origin-heading">The origin lineup</p>
               <div className="origin-grid">
-                {PRODUCTS.map((p, idx) => (
+                {products.map((p, idx) => (
                   <div
                     key={p.id}
                     className="reveal"
@@ -343,9 +345,7 @@ export function ApproachPage() {
 
               <div className="freshness">
                 <p className="freshness-label">Freshness</p>
-                <p className="freshness-text">
-                  We roast Monday–Thursday and ship at peak freshness.
-                </p>
+                <p className="freshness-text">{siteContent.roastScheduleNote}</p>
               </div>
 
               <div className="roast-panel">
@@ -402,7 +402,7 @@ export function ApproachPage() {
             </div>
 
             <div className="roast-cards-grid roast-cards-grid-4">
-              {PRODUCTS.map((product) => (
+              {products.map((product) => (
                 <a
                   key={product.id}
                   href={`/product?id=${product.id}`}
@@ -449,7 +449,7 @@ export function ApproachPage() {
                   width={600}
                   height={326}
                   alt="Pour-over coffee being brewed with a gooseneck kettle in warm sunlight"
-                  loading="lazy"
+                  loading="eager"
                 />
               </div>
             </div>
