@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { subscribeNewsletterFirestore } from "../services/firebaseStore";
+import { buildAuthRouteUrl } from "../utils/authRedirect";
 import { ArrowRightIcon } from "./Icons";
 
 const NEWSLETTER_KEY = "daymark-newsletter-email";
@@ -159,7 +160,14 @@ export function NewsletterSection() {
                         <button
                           type="button"
                           className="newsletter-change-btn"
-                          onClick={() => navigate("/login")}
+                          onClick={() =>
+                            navigate(
+                              buildAuthRouteUrl(
+                                "login",
+                                `${window.location.pathname}${window.location.search}#newsletter`
+                              )
+                            )
+                          }
                         >
                           Sign in
                         </button>

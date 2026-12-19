@@ -22,7 +22,15 @@ const ROAST_FILTERS: { label: string; value: FilterValue }[] = [
 ];
 
 export function ShopPage() {
-  const { navigate, origins, siteContent, products: allCatalogProducts, showToast } = useCart();
+  const {
+    navigate,
+    origins,
+    siteContent,
+    products: allCatalogProducts,
+    catalogLoaded,
+    catalogError,
+    showToast,
+  } = useCart();
   const { isAdmin } = useAuth();
 
   const [filter, setFilter] = useState<FilterValue>("all");
@@ -59,8 +67,18 @@ export function ShopPage() {
     return [...active, ...extras];
   }, [origins, allCatalogProducts]);
 
-  // Live Firestore query whenever Roast or Origin filter changes
+  // Reuse the shared CartContext catalog listener when unfiltered to avoid a duplicate Firestore onSnapshot.
+  // Only open a dedicated filtered query when the user chooses a roast or origin filter.
+  const isUnfiltered = filter === "all" && originFilter === "all";
+
   useEffect(() => {
+    if (isUnfiltered) {
+      setFirestoreProducts(allCatalogProducts);
+      setLoading(!catalogLoaded);
+      setErrorMsg(catalogError);
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
 
@@ -82,11 +100,11 @@ export function ShopPage() {
     );
 
     return () => unsubscribe();
-  }, [filter, originFilter, retryToken]);
+  }, [isUnfiltered, filter, originFilter, retryToken, allCatalogProducts, catalogLoaded, catalogError]);
 
   // Apply origin fallback for pre-migration docs missing `origin`, combine search & sort
   const visibleProducts = useMemo(() => {
-    let source = firestoreProducts;
+    let source = isUnfiltered ? allCatalogProducts : firestoreProducts;
 
     // If querying origin directly returned 0 only because legacy docs lacked `origin` field
     if (
@@ -128,7 +146,7 @@ export function ShopPage() {
           return (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
       }
     });
-  }, [firestoreProducts, allCatalogProducts, filter, originFilter, sort, queryText]);
+  }, [isUnfiltered, firestoreProducts, allCatalogProducts, filter, originFilter, sort, queryText]);
 
   useRevealObserver(
     `${filter}-${originFilter}-${sort}-${queryText}-${visibleProducts.length}-${loading}`

@@ -9,13 +9,12 @@ import { fetchPublicShippingConfig } from "../services/shippingApi";
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_ORIGINS,
-  DEFAULT_REVIEWS,
   DEFAULT_SITE_CONTENT,
   fetchCategoriesFromFirestore,
   fetchOriginsFromFirestore,
-  fetchReviewsFromFirestore,
   fetchSiteContentFromFirestore,
   mergeGuestCartToFirestore,
+  subscribeApprovedReviews,
   subscribeCatalogProducts,
   syncCartItemToFirestore,
   type CatalogProduct,
@@ -25,6 +24,11 @@ import {
   type SiteContentRecord,
 } from "../services/firebaseStore";
 import { useAuth } from "./AuthContext";
+import {
+  buildAuthRouteUrl,
+  consumePendingAuthAction,
+  savePendingAuthAction,
+} from "../utils/authRedirect";
 
 const CART_KEY = "daymark-cart";
 const LAST_ORDER_KEY = "daymark-last-order";
@@ -74,13 +78,15 @@ const INITIAL_PUBLIC_CONFIG: PublicShippingConfig = {
 interface CartContextValue {
   route: RoutePath;
   search: string;
-  navigate: (to: string) => void;
+  navigate: (to: string, options?: { replace?: boolean }) => void;
   products: CatalogProduct[];
   productMap: Map<string, CatalogProduct>;
   categories: CategoryRecord[];
   origins: OriginRecord[];
   siteContent: SiteContentRecord;
   reviews: ReviewRecord[];
+  reviewsLoaded: boolean;
+  reviewsError: string | null;
   catalogLoaded: boolean;
   catalogError: string | null;
   hasFirestoreCatalog: boolean;
@@ -101,7 +107,7 @@ interface CartContextValue {
   drawerOpen: boolean;
   openDrawer: () => void;
   closeDrawer: () => void;
-  addToCart: (id: string, qty?: number, toastText?: string) => void;
+  addToCart: (id: string, qty?: number, toastText?: string) => boolean;
   setQty: (id: string, qty: number) => void;
   removeItem: (id: string) => void;
   toastMessage: string | null;
@@ -208,12 +214,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [categories, setCategories] = useState<CategoryRecord[]>(DEFAULT_CATEGORIES);
   const [origins, setOrigins] = useState<OriginRecord[]>(DEFAULT_ORIGINS);
   const [siteContent, setSiteContent] = useState<SiteContentRecord>(DEFAULT_SITE_CONTENT);
-  const [reviews, setReviews] = useState<ReviewRecord[]>(DEFAULT_REVIEWS);
+  const [reviews, setReviews] = useState<ReviewRecord[]>([]);
+  const [reviewsLoaded, setReviewsLoaded] = useState(false);
+  const [reviewsError, setReviewsError] = useState<string | null>(null);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [hasFirestoreCatalog, setHasFirestoreCatalog] = useState(false);
 
-  const [cart, setCart] = useState<Record<string, number>>(loadLocalCart);
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const [cartSyncedUid, setCartSyncedUid] = useState<string | null>(null);
   const [lastOrder, setLastOrder] = useState<OrderRecord | null>(loadLastOrder);
   const [savedPincode, setSavedPincodeState] = useState<string>(loadSavedPincode);
   const [shippingConfig, setShippingConfig] = useState<PublicShippingConfig>(INITIAL_PUBLIC_CONFIG);
@@ -239,11 +248,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const refreshStorefront = useCallback(async () => {
     try {
-      const [remoteCats, remoteOrigins, remoteContent, remoteReviews] = await Promise.all([
+      const [remoteCats, remoteOrigins, remoteContent] = await Promise.all([
         fetchCategoriesFromFirestore().catch(() => []),
         fetchOriginsFromFirestore().catch(() => []),
         fetchSiteContentFromFirestore().catch(() => null),
-        fetchReviewsFromFirestore().catch(() => []),
       ]);
 
       if (remoteCats.length > 0) {
@@ -260,11 +268,6 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setSiteContent(remoteContent);
       } else {
         setSiteContent(DEFAULT_SITE_CONTENT);
-      }
-      if (remoteReviews.length > 0) {
-        setReviews(remoteReviews);
-      } else {
-        setReviews(DEFAULT_REVIEWS);
       }
     } catch (err) {
       setCatalogError(err instanceof Error ? err.message : "Could not load storefront metadata.");
@@ -285,16 +288,38 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         setCatalogLoaded(true);
       }
     );
+    const unsubReviews = subscribeApprovedReviews(
+      (remoteReviews) => {
+        setReviews(remoteReviews);
+        setReviewsLoaded(true);
+        setReviewsError(null);
+      },
+      (err) => {
+        setReviewsError(err.message || "Unable to load customer reviews from Firestore.");
+        setReviewsLoaded(true);
+      }
+    );
     void refreshStorefront();
     void refreshShippingConfig();
-    return () => unsub();
+    return () => {
+      unsub();
+      unsubReviews();
+    };
   }, [refreshStorefront, refreshShippingConfig]);
 
-  // Sync guest cart with Firestore user cart when verified customer logs in
+  // Sync user cart with Firestore when a verified customer logs in, and clear when signed out
   useEffect(() => {
     if (!authReady) return;
-    if (!user || !isVerified) {
+    if (!user) {
       syncedUidRef.current = null;
+      setCartSyncedUid(null);
+      setCart({});
+      setDrawerOpen(false);
+      return;
+    }
+    if (!isVerified) {
+      syncedUidRef.current = null;
+      setCartSyncedUid(null);
       return;
     }
     if (syncedUidRef.current === user.uid) return;
@@ -310,7 +335,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           /* storage unavailable */
         }
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        setCartSyncedUid(user.uid);
+      });
   }, [authReady, user, isVerified]);
 
   const setSavedPincode = useCallback((pin: string) => {
@@ -343,14 +371,18 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const navigate = useCallback((to: string) => {
+  const navigate = useCallback((to: string, options?: { replace?: boolean }) => {
     const [pathPart, hashPart] = to.split("#");
     const [rawPathname, rawQuery] = (pathPart || "/").split("?");
     const nextRoute = normalizeRoute(rawPathname || "/");
     const nextSearch = rawQuery ? `?${rawQuery}` : "";
     const fullUrl = `${nextRoute}${nextSearch}${hashPart ? `#${hashPart}` : ""}`;
 
-    window.history.pushState({}, "", fullUrl);
+    if (options?.replace) {
+      window.history.replaceState({}, "", fullUrl);
+    } else {
+      window.history.pushState({}, "", fullUrl);
+    }
     setRoute(nextRoute);
     setSearch(nextSearch);
     setDrawerOpen(false);
@@ -384,8 +416,23 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const getCurrentFullPath = useCallback(() => {
+    return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  }, []);
+
   const setQty = useCallback(
     (id: string, qty: number) => {
+      if (!authReady) return;
+      if (!user) {
+        showToast("Please sign in to manage your bag.");
+        navigate(buildAuthRouteUrl("login", getCurrentFullPath()));
+        return;
+      }
+      if (!isVerified) {
+        showToast("Verify your email in My Account to update your bag.");
+        navigate("/account");
+        return;
+      }
       const product = productMap.get(id);
       if (!product) return;
       const maxAllowed = product.isAvailable ? Math.min(99, Math.max(0, product.stock)) : 0;
@@ -402,20 +449,49 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       setBumpKey((k) => k + 1);
-      if (user && isVerified) {
-        void syncCartItemToFirestore(user.uid, id, clampedQty).catch(() => undefined);
-      }
+      void syncCartItemToFirestore(user.uid, id, clampedQty).catch(() => undefined);
     },
-    [productMap, persistCart, user, isVerified]
+    [authReady, user, isVerified, productMap, persistCart, showToast, navigate, getCurrentFullPath]
   );
 
   const addToCart = useCallback(
-    (id: string, qty = 1, toastText?: string) => {
+    (id: string, qty = 1, toastText?: string): boolean => {
+      if (!authReady) return false;
       const product = productMap.get(id);
-      if (!product) return;
+      if (!product) return false;
       if (!product.isAvailable || product.stock <= 0) {
         showToast(`${product.name} is currently sold out.`);
-        return;
+        return false;
+      }
+
+      if (!user) {
+        const returnTo = getCurrentFullPath();
+        savePendingAuthAction({
+          type: "add_to_cart",
+          productId: id,
+          productName: product.name,
+          qty,
+          toastText,
+          returnTo,
+        });
+        showToast("Sign in or create an account to add coffee to your bag.");
+        navigate(buildAuthRouteUrl("login", returnTo));
+        return false;
+      }
+
+      if (!isVerified) {
+        const returnTo = getCurrentFullPath();
+        savePendingAuthAction({
+          type: "add_to_cart",
+          productId: id,
+          productName: product.name,
+          qty,
+          toastText,
+          returnTo,
+        });
+        showToast("Verify your email in My Account to add items to your bag.");
+        navigate("/account");
+        return false;
       }
 
       let finalQty = 1;
@@ -432,20 +508,56 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       });
       setBumpKey((k) => k + 1);
       showToast(toastText || `${product.name} added to bag.`);
-      if (user && isVerified) {
-        void syncCartItemToFirestore(user.uid, id, finalQty).catch(() => undefined);
-      }
+      void syncCartItemToFirestore(user.uid, id, finalQty).catch(() => undefined);
+      return true;
     },
-    [productMap, persistCart, showToast, user, isVerified]
+    [authReady, user, isVerified, productMap, persistCart, showToast, navigate, getCurrentFullPath]
   );
+
+  // Replay a pending guest add-to-cart action once verified user & catalog & cart sync are ready
+  useEffect(() => {
+    if (!authReady || !user || !isVerified || !catalogLoaded || cartSyncedUid !== user.uid) {
+      return;
+    }
+    const isAuthRoute =
+      route === "/login" ||
+      route === "/signup" ||
+      route === "/forgot-password" ||
+      route === "/reset-password";
+    if (isAuthRoute) return;
+
+    const pending = consumePendingAuthAction();
+    if (!pending || pending.type !== "add_to_cart") return;
+
+    const product = productMap.get(pending.productId);
+    if (!product) return;
+    if (!product.isAvailable || product.stock <= 0) {
+      showToast(`${product.name} is currently sold out.`);
+      return;
+    }
+
+    let finalQty = 1;
+    setCart((prev) => {
+      const currentQty = prev[pending.productId] || 0;
+      const maxStock = Math.min(99, product.stock);
+      finalQty = Math.min(currentQty + pending.qty, maxStock);
+      const next = { ...prev, [pending.productId]: finalQty };
+      persistCart(next);
+      return next;
+    });
+    setBumpKey((k) => k + 1);
+    setDrawerOpen(true);
+    showToast(pending.toastText || `${pending.qty > 1 ? `${pending.qty} × ` : ""}${product.name} added to bag.`);
+    void syncCartItemToFirestore(user.uid, pending.productId, finalQty).catch(() => undefined);
+  }, [authReady, user, isVerified, catalogLoaded, cartSyncedUid, route, productMap, persistCart, showToast]);
 
   const removeItem = useCallback(
     (id: string) => {
       const product = productMap.get(id);
       setQty(id, 0);
-      if (product) showToast(`${product.name} removed from bag.`);
+      if (user && isVerified && product) showToast(`${product.name} removed from bag.`);
     },
-    [productMap, setQty, showToast]
+    [productMap, setQty, showToast, user, isVerified]
   );
 
   const cartLines = useMemo<CartLine[]>(() => {
@@ -514,45 +626,101 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     [navigate, refreshStorefront]
   );
 
-  const value: CartContextValue = {
-    route,
-    search,
-    navigate,
-    products,
-    productMap,
-    categories,
-    origins,
-    siteContent,
-    reviews,
-    catalogLoaded,
-    catalogError,
-    hasFirestoreCatalog,
-    refreshStorefront,
-    cart,
-    cartLines,
-    itemCount,
-    subtotal,
-    netWeightGrams,
-    grossProductWeightGrams,
-    freeShippingThreshold,
-    freeShippingLabel,
-    shippingConfig,
-    refreshShippingConfig,
-    savedPincode,
-    setSavedPincode,
-    shippingLabel,
-    drawerOpen,
-    openDrawer: () => setDrawerOpen(true),
-    closeDrawer: () => setDrawerOpen(false),
-    addToCart,
-    setQty,
-    removeItem,
-    toastMessage,
-    showToast,
-    bumpKey,
-    lastOrder,
-    completeOrder,
-  };
+  const openDrawer = useCallback(() => {
+    if (!authReady) return;
+    if (!user) {
+      showToast("Please sign in to access your bag.");
+      navigate(buildAuthRouteUrl("login", getCurrentFullPath()));
+      return;
+    }
+    setDrawerOpen(true);
+  }, [authReady, user, showToast, navigate, getCurrentFullPath]);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+
+  const value = useMemo<CartContextValue>(
+    () => ({
+      route,
+      search,
+      navigate,
+      products,
+      productMap,
+      categories,
+      origins,
+      siteContent,
+      reviews,
+      reviewsLoaded,
+      reviewsError,
+      catalogLoaded,
+      catalogError,
+      hasFirestoreCatalog,
+      refreshStorefront,
+      cart,
+      cartLines,
+      itemCount,
+      subtotal,
+      netWeightGrams,
+      grossProductWeightGrams,
+      freeShippingThreshold,
+      freeShippingLabel,
+      shippingConfig,
+      refreshShippingConfig,
+      savedPincode,
+      setSavedPincode,
+      shippingLabel,
+      drawerOpen,
+      openDrawer,
+      closeDrawer,
+      addToCart,
+      setQty,
+      removeItem,
+      toastMessage,
+      showToast,
+      bumpKey,
+      lastOrder,
+      completeOrder,
+    }),
+    [
+      route,
+      search,
+      navigate,
+      products,
+      productMap,
+      categories,
+      origins,
+      siteContent,
+      reviews,
+      reviewsLoaded,
+      reviewsError,
+      catalogLoaded,
+      catalogError,
+      hasFirestoreCatalog,
+      refreshStorefront,
+      cart,
+      cartLines,
+      itemCount,
+      subtotal,
+      netWeightGrams,
+      grossProductWeightGrams,
+      freeShippingThreshold,
+      freeShippingLabel,
+      shippingConfig,
+      refreshShippingConfig,
+      savedPincode,
+      setSavedPincode,
+      shippingLabel,
+      drawerOpen,
+      openDrawer,
+      closeDrawer,
+      addToCart,
+      setQty,
+      removeItem,
+      toastMessage,
+      showToast,
+      bumpKey,
+      lastOrder,
+      completeOrder,
+    ]
+  );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }

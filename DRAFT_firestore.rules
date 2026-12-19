@@ -26,21 +26,25 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && request.auth.token.get('email_verified', false) == true;
     }
 
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
 
+    function hasActiveUserProfile(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
     function isBootstrappedAdmin() {
       return isVerifiedUser()
-        && request.auth.token.email == 'sivaprakashpalraj@gmail.com';
+        && request.auth.token.get('email', '').lower() == 'sivaprakashpalraj@gmail.com';
     }
 
     function isAdmin() {
       return isBootstrappedAdmin()
-        || (isVerifiedUser() && request.auth.token.admin == true)
+        || (isVerifiedUser() && request.auth.token.get('admin', false) == true)
         || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
@@ -361,7 +365,8 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'isAvailable', 'updatedAt'])
+            hasActiveUserProfile(request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'isAvailable', 'updatedAt'])
             && incoming().stock < existing().stock
             && incoming().stock >= 0
             && (incoming().stock == 0 ? incoming().isAvailable == false : incoming().isAvailable == existing().isAvailable)
@@ -531,7 +536,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (incoming().userId == request.auth.uid && incoming().deliveryStatus == 'Order Placed')
+          (
+            incoming().userId == request.auth.uid
+            && incoming().deliveryStatus == 'Order Placed'
+            && hasActiveUserProfile(request.auth.uid)
+          )
         );
       allow update: if isAdmin()
         && isValidId(orderId)

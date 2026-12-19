@@ -9,6 +9,11 @@ import { fetchUserAddresses, type CustomerAddress } from "../services/firebaseSt
 import { ArrowLeftIcon, ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
 import { calculateShippingApi, submitOrderApi } from "../services/shippingApi";
+import {
+  AuthSessionError,
+  buildInvalidSessionLoginUrl,
+  classifyInvalidAuthError,
+} from "../utils/authSession";
 
 interface FormState {
   email: string;
@@ -46,6 +51,8 @@ export function CheckoutPage() {
     loginWithGoogle,
     resendVerificationEmail,
     refreshAuthUser,
+    verifyActiveAuthSession,
+    forceInvalidateSession,
   } = useAuth();
 
   const empty = cartLines.length === 0;
@@ -240,8 +247,18 @@ export function CheckoutPage() {
 
     setSubmitting(true);
     try {
+      // Live check against Firebase Auth servers right before creating the order
+      const authCheck = await verifyActiveAuthSession({ requireVerified: true });
+      if (!authCheck.ok) {
+        showToast(authCheck.message);
+        if (authCheck.code !== "AUTH_UNVERIFIED") {
+          navigate(buildInvalidSessionLoginUrl("/checkout", authCheck.code), { replace: true });
+        }
+        return;
+      }
+
       const orderRecord = await submitOrderApi({
-        uid: user.uid,
+        uid: authCheck.user.uid,
         email: form.email.trim(),
         phone: form.phone.trim() || undefined,
         address: {
@@ -261,6 +278,20 @@ export function CheckoutPage() {
       });
       completeOrder(orderRecord);
     } catch (err) {
+      const invalidAuth =
+        err instanceof AuthSessionError
+          ? err
+          : classifyInvalidAuthError(err);
+      if (invalidAuth) {
+        if (invalidAuth.code === "AUTH_UNVERIFIED") {
+          showToast(invalidAuth.message);
+        } else {
+          await forceInvalidateSession();
+          showToast(invalidAuth.message);
+          navigate(buildInvalidSessionLoginUrl("/checkout", invalidAuth.code), { replace: true });
+        }
+        return;
+      }
       showToast(err instanceof Error ? err.message : "Could not complete your order.");
     } finally {
       setSubmitting(false);

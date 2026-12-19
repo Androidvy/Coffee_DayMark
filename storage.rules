@@ -3,13 +3,13 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null && request.auth.token.get('email_verified', false) == true;
     }
 
     function isAdminEmail() {
       return isSignedIn() && (
-        request.auth.token.admin == true
-        || request.auth.token.email == 'sivaprakashpalraj@gmail.com'
+        request.auth.token.get('admin', false) == true
+        || request.auth.token.get('email', '').lower() == 'sivaprakashpalraj@gmail.com'
       );
     }
 

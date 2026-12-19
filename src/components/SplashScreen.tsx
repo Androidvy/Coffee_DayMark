@@ -16,12 +16,12 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
     setLeaving(true);
     window.setTimeout(() => {
       onComplete();
-    }, 420);
+    }, 280);
   }, [onComplete]);
 
   useEffect(() => {
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const duration = reduceMotion ? 700 : 1700;
+    const duration = reduceMotion ? 300 : 900;
     const timer = window.setTimeout(dismiss, duration);
 
     const onKeyDown = (e: KeyboardEvent) => {

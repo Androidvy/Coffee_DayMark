@@ -84,7 +84,8 @@ export function ProductPage() {
 
   const handleAdd = () => {
     if (outOfStock) return;
-    addToCart(product.id, qty, `${qty} × ${product.name} added to bag.`);
+    const didAdd = addToCart(product.id, qty, `${qty} × ${product.name} added to bag.`);
+    if (!didAdd) return;
     setAdded(true);
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => setAdded(false), 1400);

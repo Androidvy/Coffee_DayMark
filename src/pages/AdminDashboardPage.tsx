@@ -57,7 +57,6 @@ import {
   saveProductAdmin,
   saveSiteContentAdmin,
   seedInitialCatalogToFirestore,
-  seedStarterReviewsToFirestore,
   updateOrderStatusAdmin,
   uploadImageToStorage,
   type AdminMemberRecord,
@@ -1532,7 +1531,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                                 <div className="admin-multi-img-grid">
                                   {(editingProduct.additionalImages || []).map((imgUrl, idx) => (
                                     <div className="admin-multi-img-item" key={`${imgUrl}-${idx}`}>
-                                      <img src={imgUrl} alt={`Additional view ${idx + 1}`} />
+                                      <img src={imgUrl} alt={`Additional view ${idx + 1}`} loading="lazy" decoding="async" />
                                       <button
                                         type="button"
                                         className="admin-multi-img-del"
@@ -1633,7 +1632,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                           <div className="admin-order-row" key={prod.id}>
                             <div className="flex items-center gap-3 min-w-0">
                               <div className="admin-prod-thumb-wrap" style={{ background: prod.bg }}>
-                                <img src={prod.image} alt={prod.name} className="admin-prod-thumb" />
+                                <img src={prod.image} alt={prod.name} className="admin-prod-thumb" loading="lazy" decoding="async" />
                               </div>
                               <div className="min-w-0">
                                 <div className="admin-order-top">
@@ -2298,19 +2297,6 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                   <p className="admin-eyebrow">06 / Customer Feedback</p>
                   <h1 className="admin-hero-title">Reviews.</h1>
                 </div>
-                {adminReviews.length === 0 && (
-                  <button
-                    type="button"
-                    className="btn-pill btn-pill-dark"
-                    onClick={async () => {
-                      await seedStarterReviewsToFirestore();
-                      await Promise.all([refreshStorefront(), loadAdminWorkspace()]);
-                      showToast("Starter customer reviews seeded to Firestore.");
-                    }}
-                  >
-                    Seed starter reviews
-                  </button>
-                )}
               </div>
 
               <div className="admin-panel">

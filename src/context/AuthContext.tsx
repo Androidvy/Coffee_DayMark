@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   confirmPasswordReset,
   createUserWithEmailAndPassword,
@@ -20,6 +20,17 @@ import {
   updateCustomerProfile,
   type CustomerProfile,
 } from "../services/firebaseStore";
+import {
+  classifyInvalidAuthError,
+  clearLocalAuthSessionData,
+  getAuthSessionMessage,
+  isAuthNetworkError,
+  type AuthSessionErrorCode,
+} from "../utils/authSession";
+
+export type VerifySessionResult =
+  | { ok: true; user: User; isVerified: boolean }
+  | { ok: false; code: AuthSessionErrorCode; message: string };
 
 interface AuthContextValue {
   user: User | null;
@@ -40,6 +51,10 @@ interface AuthContextValue {
   confirmNewPassword: (oobCode: string, newPassword: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   refreshAuthUser: () => Promise<boolean>;
+  verifyActiveAuthSession: (options?: {
+    requireVerified?: boolean;
+  }) => Promise<VerifySessionResult>;
+  forceInvalidateSession: () => Promise<void>;
   logout: () => Promise<void>;
   updateProfileData: (patch: {
     displayName: string;
@@ -62,10 +77,20 @@ export function formatFirebaseAuthError(error: unknown): string {
       return "Please enter a valid email address.";
     case "auth/weak-password":
       return "Password must be at least 6 characters long.";
-    case "auth/invalid-credential":
+    case "auth/user-disabled":
+      return "This account has been disabled. Please contact support or sign in with another account.";
+    case "auth/user-token-expired":
+    case "auth/invalid-user-token":
+    case "auth/token-expired":
+    case "auth/user-token-revoked":
+    case "auth/id-token-revoked":
+      return "Your session has expired or is no longer valid. Please sign in again.";
     case "auth/user-not-found":
+      return "Your account no longer exists. Please create a new account to continue with DAYMARK.";
     case "auth/wrong-password":
-      return "Incorrect email or password. Please check your credentials and try again.";
+      return "Incorrect password. Please check your password and try again.";
+    case "auth/invalid-credential":
+      return "Incorrect email or password, or your account may no longer exist. Please check your credentials or create a new account.";
     case "auth/popup-closed-by-user":
       return "Sign-in popup was closed before completing authentication.";
     case "auth/popup-blocked":
@@ -75,26 +100,44 @@ export function formatFirebaseAuthError(error: unknown): string {
     case "auth/expired-action-code":
     case "auth/invalid-action-code":
       return "This password reset link is invalid or has expired. Please request a new reset email.";
+    case "auth/network-request-failed":
+      return "Unable to reach Firebase Authentication right now. Please check your internet connection or disable browser blockers/extensions, then try again.";
     default:
       return error instanceof Error ? error.message : "Authentication failed. Please try again.";
   }
 }
 
-async function ensureFreshVerifiedToken(currentUser: User, forceRefresh = false): Promise<boolean> {
-  if (!currentUser.emailVerified) return false;
+function createAuthError(error: unknown): Error & { code?: string } {
+  const formatted = new Error(formatFirebaseAuthError(error)) as Error & { code?: string };
+  const code = (error as { code?: unknown })?.code;
+  if (typeof code === "string" && code) {
+    formatted.code = code;
+  }
+  return formatted;
+}
+
+async function ensureFreshVerifiedToken(
+  currentUser: User,
+  forceRefresh = false
+): Promise<{ verified: boolean; invalidCode?: AuthSessionErrorCode }> {
+  if (!currentUser.emailVerified) return { verified: false };
   try {
     if (forceRefresh) {
       await currentUser.getIdToken(true);
     }
     const tokenRes = await currentUser.getIdTokenResult();
     if (tokenRes.claims.email_verified === true) {
-      return true;
+      return { verified: true };
     }
     await currentUser.getIdToken(true);
     const refreshedRes = await currentUser.getIdTokenResult();
-    return refreshedRes.claims.email_verified === true;
-  } catch {
-    return false;
+    return { verified: refreshedRes.claims.email_verified === true };
+  } catch (error) {
+    const classified = classifyInvalidAuthError(error);
+    if (classified) {
+      return { verified: false, invalidCode: classified.code };
+    }
+    return { verified: false };
   }
 }
 
@@ -104,59 +147,183 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isVerified, setIsVerified] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
+  const lastFocusCheckRef = useRef<number>(0);
+
+  const forceInvalidateSession = useCallback(async () => {
+    await signOut(auth).catch(() => undefined);
+    clearLocalAuthSessionData();
+    setUser(null);
+    setProfile(null);
+    setIsAdmin(false);
+    setIsVerified(false);
+  }, []);
 
   const hydrateUserState = useCallback(
-    async (currentUser: User | null, forceTokenRefresh = false): Promise<boolean> => {
+    async (
+      currentUser: User | null,
+      forceTokenRefresh = false,
+      verifyLiveAccount = false
+    ): Promise<{ verified: boolean; invalidated: boolean; invalidCode?: AuthSessionErrorCode }> => {
       if (!currentUser) {
         setProfile(null);
         setIsAdmin(false);
         setIsVerified(false);
-        return false;
+        return { verified: false, invalidated: false };
       }
 
-      const tokenVerified = await ensureFreshVerifiedToken(currentUser, forceTokenRefresh);
-      if (!tokenVerified) {
+      if (verifyLiveAccount) {
+        try {
+          await reload(currentUser);
+          await currentUser.getIdToken(true);
+        } catch (error) {
+          const classified = classifyInvalidAuthError(error);
+          if (classified) {
+            await forceInvalidateSession();
+            return { verified: false, invalidated: true, invalidCode: classified.code };
+          }
+          if (!isAuthNetworkError(error)) {
+            await forceInvalidateSession();
+            return {
+              verified: false,
+              invalidated: true,
+              invalidCode: "AUTH_SESSION_INVALID",
+            };
+          }
+        }
+      }
+
+      const tokenResult = await ensureFreshVerifiedToken(currentUser, forceTokenRefresh);
+      if (tokenResult.invalidCode) {
+        await forceInvalidateSession();
+        return { verified: false, invalidated: true, invalidCode: tokenResult.invalidCode };
+      }
+      if (!tokenResult.verified) {
         setProfile(null);
         setIsAdmin(false);
         setIsVerified(false);
-        return false;
+        return { verified: false, invalidated: false };
+      }
+
+      setIsVerified(true);
+
+      const [profResult, adminResult] = await Promise.allSettled([
+        ensureUserProfile(currentUser),
+        checkAdminAccess(currentUser),
+      ]);
+
+      setProfile(profResult.status === "fulfilled" ? profResult.value : null);
+      setIsAdmin(adminResult.status === "fulfilled" ? adminResult.value : false);
+      return { verified: true, invalidated: false };
+    },
+    [forceInvalidateSession]
+  );
+
+  const verifyActiveAuthSession = useCallback(
+    async (options?: { requireVerified?: boolean }): Promise<VerifySessionResult> => {
+      const requireVerified = options?.requireVerified ?? false;
+      const active = auth.currentUser;
+      if (!active) {
+        clearLocalAuthSessionData();
+        setUser(null);
+        setProfile(null);
+        setIsAdmin(false);
+        setIsVerified(false);
+        return {
+          ok: false,
+          code: "AUTH_LOGGED_OUT",
+          message: getAuthSessionMessage("AUTH_LOGGED_OUT"),
+        };
       }
 
       try {
-        const [prof, adminFlag] = await Promise.all([
-          ensureUserProfile(currentUser),
-          checkAdminAccess(currentUser),
-        ]);
-        setProfile(prof);
-        setIsAdmin(adminFlag);
-        setIsVerified(true);
-        return true;
-      } catch {
-        setIsAdmin(false);
-        setIsVerified(false);
-        return false;
+        await reload(active);
+        await active.getIdToken(true);
+        const tokenRes = await active.getIdTokenResult();
+        const verified = active.emailVerified && tokenRes.claims.email_verified === true;
+
+        setUser(auth.currentUser || active);
+        setIsVerified(verified);
+
+        if (requireVerified && !verified) {
+          return {
+            ok: false,
+            code: "AUTH_UNVERIFIED",
+            message: getAuthSessionMessage("AUTH_UNVERIFIED"),
+          };
+        }
+
+        return { ok: true, user: auth.currentUser || active, isVerified: verified };
+      } catch (error) {
+        const classified = classifyInvalidAuthError(error);
+        if (classified) {
+          await forceInvalidateSession();
+          return { ok: false, code: classified.code, message: classified.message };
+        }
+        if (isAuthNetworkError(error)) {
+          return {
+            ok: false,
+            code: "AUTH_SESSION_INVALID",
+            message: "Unable to verify your account right now. Please check your connection and try again.",
+          };
+        }
+        await forceInvalidateSession();
+        return {
+          ok: false,
+          code: "AUTH_SESSION_INVALID",
+          message: getAuthSessionMessage("AUTH_SESSION_INVALID"),
+        };
       }
     },
-    []
+    [forceInvalidateSession]
   );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      if (!nextUser) {
+        setUser(null);
+        setProfile(null);
+        setIsAdmin(false);
+        setIsVerified(false);
+        setAuthReady(true);
+        return;
+      }
+
       setUser(nextUser);
-      await hydrateUserState(nextUser, false);
+      const outcome = await hydrateUserState(nextUser, true, true);
+      if (outcome.invalidated) {
+        setUser(null);
+      }
       setAuthReady(true);
     });
     return unsubscribe;
   }, [hydrateUserState]);
 
+  // Re-verify active Firebase Auth status when returning to the tab (throttled)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const handleCheck = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastFocusCheckRef.current < 10_000) return;
+      lastFocusCheckRef.current = now;
+      void verifyActiveAuthSession({ requireVerified: false });
+    };
+    window.addEventListener("focus", handleCheck);
+    document.addEventListener("visibilitychange", handleCheck);
+    return () => {
+      window.removeEventListener("focus", handleCheck);
+      document.removeEventListener("visibilitychange", handleCheck);
+    };
+  }, [authReady, user, verifyActiveAuthSession]);
+
   const loginWithGoogle = useCallback(async () => {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       setUser(cred.user);
-      await hydrateUserState(cred.user, false);
+      await hydrateUserState(cred.user, false, false);
       return cred.user;
     } catch (error) {
-      throw new Error(formatFirebaseAuthError(error));
+      throw createAuthError(error);
     }
   }, [hydrateUserState]);
 
@@ -165,10 +332,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
         setUser(cred.user);
-        await hydrateUserState(cred.user, false);
+        await hydrateUserState(cred.user, false, false);
         return cred.user;
       } catch (error) {
-        throw new Error(formatFirebaseAuthError(error));
+        throw createAuthError(error);
       }
     },
     [hydrateUserState]
@@ -196,7 +363,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await hydrateUserState(cred.user, false);
         return cred.user;
       } catch (error) {
-        throw new Error(formatFirebaseAuthError(error));
+        throw createAuthError(error);
       }
     },
     [hydrateUserState]
@@ -208,7 +375,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         url: `${window.location.origin}/login`,
       });
     } catch (error) {
-      throw new Error(formatFirebaseAuthError(error));
+      throw createAuthError(error);
     }
   }, []);
 
@@ -240,19 +407,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshAuthUser = useCallback(async () => {
     const active = auth.currentUser;
     if (!active) return false;
-    await reload(active);
-    const verified = await hydrateUserState(active, true);
-    setUser(auth.currentUser);
-    return verified;
-  }, [hydrateUserState]);
+    try {
+      await reload(active);
+      const outcome = await hydrateUserState(active, true, false);
+      if (outcome.invalidated) return false;
+      setUser(auth.currentUser);
+      return outcome.verified;
+    } catch (error) {
+      const classified = classifyInvalidAuthError(error);
+      if (classified) {
+        await forceInvalidateSession();
+        return false;
+      }
+      throw new Error(formatFirebaseAuthError(error));
+    }
+  }, [hydrateUserState, forceInvalidateSession]);
 
   const logout = useCallback(async () => {
-    await signOut(auth);
-    setUser(null);
-    setProfile(null);
-    setIsAdmin(false);
-    setIsVerified(false);
-  }, []);
+    await forceInvalidateSession();
+  }, [forceInvalidateSession]);
 
   const updateProfileData = useCallback(
     async (patch: {
@@ -301,6 +474,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         confirmNewPassword,
         resendVerificationEmail,
         refreshAuthUser,
+        verifyActiveAuthSession,
+        forceInvalidateSession,
         logout,
         updateProfileData,
       }}

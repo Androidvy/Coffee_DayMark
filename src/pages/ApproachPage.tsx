@@ -188,7 +188,7 @@ export function ApproachPage() {
             <div>
               <div className="photo-frame photo-hero fade-in" style={{ aspectRatio: "680 / 485" }}>
                 <ResilientImage
-                  src="/assets/aistudio/Morning_ritual_photography_3a84bc89.png"
+                  src="/assets/aistudio/Morning_ritual_photography_3a84bc89.webp"
                   fallbackSrc="/images/morning-ritual.svg"
                   width={680}
                   height={485}
@@ -272,7 +272,7 @@ export function ApproachPage() {
               <div className="photo-pair">
                 <div className="photo-frame photo-farm" style={{ aspectRatio: "478 / 365" }}>
                   <ResilientImage
-                    src="/assets/aistudio/Coffee_farm_photography_3379d7b6.png"
+                    src="/assets/aistudio/Coffee_farm_photography_3379d7b6.webp"
                     fallbackSrc="/images/coffee-farm.svg"
                     width={478}
                     height={365}
@@ -282,7 +282,7 @@ export function ApproachPage() {
                 </div>
                 <div className="photo-frame photo-beans" style={{ aspectRatio: "230 / 365" }}>
                   <ResilientImage
-                    src="/assets/aistudio/Green_coffee_bean_photography_3900e8ad.png"
+                    src="/assets/aistudio/Green_coffee_bean_photography_3900e8ad.webp"
                     fallbackSrc="/images/green-coffee-beans.svg"
                     width={230}
                     height={365}
@@ -324,7 +324,7 @@ export function ApproachPage() {
             <div className="reveal">
               <div className="photo-frame" style={{ aspectRatio: "676 / 392" }}>
                 <ResilientImage
-                  src="/assets/aistudio/Small-batch_roaster_photography_1fb11278.png"
+                  src="/assets/aistudio/Small-batch_roaster_photography_1fb11278.webp"
                   fallbackSrc="/images/small-batch-roaster.svg"
                   width={676}
                   height={392}
@@ -449,7 +449,7 @@ export function ApproachPage() {
                   width={600}
                   height={326}
                   alt="Pour-over coffee being brewed with a gooseneck kettle in warm sunlight"
-                  loading="eager"
+                  loading="lazy"
                 />
               </div>
             </div>

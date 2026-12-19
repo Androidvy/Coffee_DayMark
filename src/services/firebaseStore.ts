@@ -18,7 +18,7 @@ import {
   type QueryConstraint,
 } from "firebase/firestore";
 import { deleteObject, getDownloadURL, ref, uploadBytesResumable } from "firebase/storage";
-import type { User } from "firebase/auth";
+import { reload, signOut, type User } from "firebase/auth";
 import {
   DEFAULT_SHIPPING_SETTINGS,
   isValidIndianPincode,
@@ -28,7 +28,6 @@ import {
   type StoredOrderRecord,
 } from "../../shared/shippingTypes";
 import {
-  CUSTOMER_REVIEWS,
   PRODUCTS,
   type CustomerReview,
   type Product,
@@ -36,6 +35,7 @@ import {
 } from "../data/products";
 import {
   ADMIN_BOOTSTRAP_EMAIL,
+  auth,
   clampStr,
   db,
   handleFirestoreError,
@@ -43,6 +43,65 @@ import {
   storage,
   toSlugId,
 } from "../lib/firebase";
+import {
+  AuthSessionError,
+  classifyInvalidAuthError,
+  clearLocalAuthSessionData,
+  isAuthNetworkError,
+} from "../utils/authSession";
+import { resolveOptimizedAssetUrl } from "../components/ResilientImage";
+
+let lastVerifiedAtMs = 0;
+
+/**
+ * Forces a live Firebase Auth check (`reload` + fresh ID token) before
+ * sensitive operations like order placement. Immediately clears local state
+ * and signs out if the user was deleted, disabled, or revoked.
+ */
+export async function requireActiveVerifiedAuthUser(
+  expectedUid?: string,
+  options?: { forceFresh?: boolean }
+): Promise<User> {
+  const forceFresh = options?.forceFresh ?? true;
+  const active = auth.currentUser;
+  if (!active) {
+    clearLocalAuthSessionData();
+    throw new AuthSessionError("AUTH_LOGGED_OUT");
+  }
+  if (expectedUid && active.uid !== expectedUid) {
+    throw new AuthSessionError("AUTH_UID_MISMATCH");
+  }
+
+  const shouldHitServer = forceFresh || Date.now() - lastVerifiedAtMs > 15_000;
+  if (shouldHitServer) {
+    try {
+      await reload(active);
+      await active.getIdToken(true);
+      lastVerifiedAtMs = Date.now();
+    } catch (error) {
+      const classified = classifyInvalidAuthError(error);
+      if (classified) {
+        await signOut(auth).catch(() => undefined);
+        clearLocalAuthSessionData();
+        throw classified;
+      }
+      if (isAuthNetworkError(error)) {
+        throw new Error(
+          "Unable to verify your account right now. Please check your internet connection and try again."
+        );
+      }
+      await signOut(auth).catch(() => undefined);
+      clearLocalAuthSessionData();
+      throw new AuthSessionError("AUTH_SESSION_INVALID");
+    }
+  }
+
+  const tokenRes = await active.getIdTokenResult();
+  if (!active.emailVerified || tokenRes.claims.email_verified !== true) {
+    throw new AuthSessionError("AUTH_UNVERIFIED");
+  }
+  return active;
+}
 
 export interface CatalogProduct extends Product {
   categoryId: string;
@@ -143,13 +202,13 @@ export const DEFAULT_SITE_CONTENT: SiteContentRecord = {
   heroTitleLine1: "Better days",
   heroTitleLine2: "start here.",
   heroLead: "Specialty coffee for the small ritual that makes a big difference.",
-  heroImage: "/assets/aistudio/Morning_coffee_campaign_55f4ca95.png",
+  heroImage: "/assets/aistudio/Morning_coffee_campaign_55f4ca95.webp",
   approachEyebrow: "Our Approach",
   approachTitleLine1: "Good coffee,",
   approachTitleLine2: "no guesswork.",
   approachText:
     "We source for sweetness, roast in small batches, and put everything you need to know right on the bag.",
-  approachImage: "/assets/aistudio/Slow_morning_pour-over_e76b8985.png",
+  approachImage: "/assets/aistudio/Slow_morning_pour-over_e76b8985.webp",
   roastScheduleNote: "We roast Monday–Thursday and ship at peak freshness.",
   footerTagline:
     "Small-batch coffee for better mornings. Roasted Monday–Thursday in 12 oz (340 g) whole bean bags.",
@@ -223,12 +282,6 @@ export const DEFAULT_CATALOG_PRODUCTS: CatalogProduct[] = PRODUCTS.map((p, index
   updatedAt: new Date().toISOString(),
 }));
 
-export const DEFAULT_REVIEWS: ReviewRecord[] = CUSTOMER_REVIEWS.map((r) => ({
-  ...r,
-  userId: "daymark-curated",
-  approved: true,
-}));
-
 function timestampToIso(val: unknown): string {
   if (val instanceof Timestamp) return val.toDate().toISOString();
   if (val && typeof val === "object" && "toDate" in val && typeof (val as { toDate: () => Date }).toDate === "function") {
@@ -249,7 +302,10 @@ function normalizeProductDoc(id: string, data: Record<string, unknown>, idx: num
   const categoryName = String(data.category || "House Blend");
   const originName = String(data.origin || categoryName);
   const additionalImages = Array.isArray(data.additionalImages)
-    ? data.additionalImages.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 8)
+    ? data.additionalImages
+        .filter((u): u is string => typeof u === "string" && u.trim().length > 0)
+        .map(resolveOptimizedAssetUrl)
+        .slice(0, 8)
     : [];
   const additionalStoragePaths = Array.isArray(data.additionalStoragePaths)
     ? data.additionalStoragePaths.filter((u): u is string => typeof u === "string" && u.trim().length > 0).slice(0, 8)
@@ -265,7 +321,7 @@ function normalizeProductDoc(id: string, data: Record<string, unknown>, idx: num
     price: typeof data.price === "number" ? data.price : 450,
     roast: roastVal,
     bg: String(data.bg || "#F9CB55"),
-    image: String(data.image || "/images/first-light.svg"),
+    image: resolveOptimizedAssetUrl(String(data.image || "/images/first-light.svg")),
     storagePath: typeof data.storagePath === "string" ? data.storagePath : undefined,
     additionalImages,
     additionalStoragePaths,
@@ -408,12 +464,12 @@ export async function fetchSiteContentFromFirestore(): Promise<SiteContentRecord
       heroTitleLine1: String(data.heroTitleLine1 || DEFAULT_SITE_CONTENT.heroTitleLine1),
       heroTitleLine2: String(data.heroTitleLine2 ?? DEFAULT_SITE_CONTENT.heroTitleLine2),
       heroLead: String(data.heroLead || DEFAULT_SITE_CONTENT.heroLead),
-      heroImage: String(data.heroImage || DEFAULT_SITE_CONTENT.heroImage),
+      heroImage: resolveOptimizedAssetUrl(String(data.heroImage || DEFAULT_SITE_CONTENT.heroImage)),
       approachEyebrow: String(data.approachEyebrow || DEFAULT_SITE_CONTENT.approachEyebrow),
       approachTitleLine1: String(data.approachTitleLine1 || DEFAULT_SITE_CONTENT.approachTitleLine1),
       approachTitleLine2: String(data.approachTitleLine2 ?? DEFAULT_SITE_CONTENT.approachTitleLine2),
       approachText: String(data.approachText || DEFAULT_SITE_CONTENT.approachText),
-      approachImage: String(data.approachImage || DEFAULT_SITE_CONTENT.approachImage),
+      approachImage: resolveOptimizedAssetUrl(String(data.approachImage || DEFAULT_SITE_CONTENT.approachImage)),
       roastScheduleNote: String(data.roastScheduleNote || DEFAULT_SITE_CONTENT.roastScheduleNote),
       footerTagline: String(data.footerTagline || DEFAULT_SITE_CONTENT.footerTagline),
     };
@@ -422,32 +478,57 @@ export async function fetchSiteContentFromFirestore(): Promise<SiteContentRecord
   }
 }
 
+function mapReviewDoc(id: string, data: Record<string, unknown>): ReviewRecord {
+  const ratingVal = Number(data.rating);
+  return {
+    id,
+    userId: String(data.userId || ""),
+    author: String(data.author || "Customer"),
+    city: String(data.city || ""),
+    productId: String(data.productId || ""),
+    productName: String(data.productName || "DAYMARK Coffee"),
+    rating: Number.isFinite(ratingVal) ? Math.max(1, Math.min(5, Math.round(ratingVal))) : 5,
+    title: String(data.title || ""),
+    quote: String(data.quote || ""),
+    brewMethod: String(data.brewMethod || "Pour-over"),
+    approved: Boolean(data.approved),
+    createdAt: timestampToIso(data.createdAt),
+  };
+}
+
 export async function fetchReviewsFromFirestore(): Promise<ReviewRecord[]> {
   const path = "reviews";
   try {
-    const q = query(collection(db, path), where("approved", "==", true), limit(50));
+    const q = query(collection(db, path), where("approved", "==", true), limit(100));
     const snap = await getDocs(q);
     if (snap.empty) return [];
-    return snap.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      return {
-        id: d.id,
-        userId: String(data.userId || "customer"),
-        author: String(data.author || "Customer"),
-        city: String(data.city || "India"),
-        productId: String(data.productId || "first-light"),
-        productName: String(data.productName || "First Light"),
-        rating: typeof data.rating === "number" ? data.rating : 5,
-        title: String(data.title || ""),
-        quote: String(data.quote || ""),
-        brewMethod: String(data.brewMethod || "Pour-over"),
-        approved: Boolean(data.approved),
-        createdAt: timestampToIso(data.createdAt),
-      };
-    });
+    return snap.docs
+      .map((d) => mapReviewDoc(d.id, d.data() as Record<string, unknown>))
+      .filter((r) => r.userId !== "daymark-curated")
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeApprovedReviews(
+  onData: (reviews: ReviewRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, "reviews"), where("approved", "==", true), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapReviewDoc(d.id, d.data() as Record<string, unknown>))
+        .filter((r) => r.userId !== "daymark-curated")
+        .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+      onData(list);
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
 }
 
 export async function fetchShippingConfigFromFirestore(): Promise<ShippingSettings | null> {
@@ -505,24 +586,36 @@ export function toPublicShippingConfig(settings: ShippingSettings): PublicShippi
 
 // ---------- User Profile, Addresses & Cart ----------
 
+const inFlightUserProfiles = new Map<string, Promise<CustomerProfile | null>>();
+
+function mapUserProfileDoc(uid: string, user: User, data: Record<string, unknown>): CustomerProfile {
+  return {
+    uid,
+    email: String(data.email || user.email || ""),
+    displayName: String(data.displayName || user.displayName || ""),
+    phone: String(data.phone || ""),
+    defaultPincode: String(data.defaultPincode || ""),
+    coffeePreference: data.coffeePreference === "ground" ? "ground" : "whole-bean",
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
+}
+
 export async function ensureUserProfile(user: User): Promise<CustomerProfile | null> {
   if (!user.emailVerified) return null;
-  const path = `users/${user.uid}`;
-  const docRef = doc(db, "users", user.uid);
-  try {
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      const data = snap.data() as Record<string, unknown>;
-      return {
-        uid: user.uid,
-        email: String(data.email || user.email || ""),
-        displayName: String(data.displayName || user.displayName || ""),
-        phone: String(data.phone || ""),
-        defaultPincode: String(data.defaultPincode || ""),
-        coffeePreference: data.coffeePreference === "ground" ? "ground" : "whole-bean",
-        createdAt: timestampToIso(data.createdAt),
-        updatedAt: timestampToIso(data.updatedAt),
-      };
+  const existingPromise = inFlightUserProfiles.get(user.uid);
+  if (existingPromise) return existingPromise;
+
+  const task = (async (): Promise<CustomerProfile | null> => {
+    const path = `users/${user.uid}`;
+    const docRef = doc(db, "users", user.uid);
+    try {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        return mapUserProfileDoc(user.uid, user, snap.data() as Record<string, unknown>);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
     }
 
     let savedPref: "whole-bean" | "ground" = "whole-bean";
@@ -533,29 +626,52 @@ export async function ensureUserProfile(user: User): Promise<CustomerProfile | n
       /* storage unavailable */
     }
 
-    const payload = {
-      uid: user.uid,
-      email: clampStr(user.email || "customer@daymark.in", 160),
-      displayName: clampStr(user.displayName || "", 100),
-      phone: "",
-      defaultPincode: "",
-      coffeePreference: savedPref,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(docRef, payload);
-    return {
-      uid: user.uid,
-      email: payload.email,
-      displayName: payload.displayName,
-      phone: "",
-      defaultPincode: "",
-      coffeePreference: savedPref,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    const cleanEmail = clampStr(user.email || "customer@daymark.in", 160);
+    const cleanName = clampStr(user.displayName || "", 100);
+
+    try {
+      return await runTransaction(db, async (tx) => {
+        const txSnap = await tx.get(docRef);
+        if (txSnap.exists()) {
+          return mapUserProfileDoc(user.uid, user, txSnap.data() as Record<string, unknown>);
+        }
+        const payload = {
+          uid: user.uid,
+          email: cleanEmail,
+          displayName: cleanName,
+          phone: "",
+          defaultPincode: "",
+          coffeePreference: savedPref,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        tx.set(docRef, payload);
+        return {
+          uid: user.uid,
+          email: cleanEmail,
+          displayName: cleanName,
+          phone: "",
+          defaultPincode: "",
+          coffeePreference: savedPref,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+      });
+    } catch (error) {
+      // If another tab created the document concurrently, read it once cleanly
+      const retrySnap = await getDoc(docRef).catch(() => null);
+      if (retrySnap && retrySnap.exists()) {
+        return mapUserProfileDoc(user.uid, user, retrySnap.data() as Record<string, unknown>);
+      }
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  })();
+
+  inFlightUserProfiles.set(user.uid, task);
+  try {
+    return await task;
+  } finally {
+    inFlightUserProfiles.delete(user.uid);
   }
 }
 
@@ -571,6 +687,7 @@ export async function updateCustomerProfile(
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
+    await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
     const updateBody: Record<string, unknown> = {
       displayName: clampStr(patch.displayName, 100),
       phone: clampStr(patch.phone, 20),
@@ -590,6 +707,7 @@ export async function updateCustomerProfile(
 export async function fetchUserAddresses(uid: string): Promise<CustomerAddress[]> {
   const path = `users/${uid}/addresses`;
   try {
+    await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
     const q = query(collection(db, "users", uid, "addresses"), limit(20));
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
@@ -627,6 +745,7 @@ export async function saveUserAddress(
   }
 
   try {
+    await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
     const existingSnap = await getDoc(docRef);
     const record = {
       id,
@@ -667,6 +786,7 @@ export async function saveUserAddress(
 export async function deleteUserAddress(uid: string, addressId: string): Promise<void> {
   const path = `users/${uid}/addresses/${addressId}`;
   try {
+    await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
     await deleteDoc(doc(db, "users", uid, "addresses", addressId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -696,6 +816,7 @@ export async function syncCartItemToFirestore(
   const path = `users/${uid}/cart/${productId}`;
   const docRef = doc(db, "users", uid, "cart", productId);
   try {
+    await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
     if (qty <= 0) {
       await deleteDoc(docRef);
       return;
@@ -768,8 +889,22 @@ export async function placeFirestoreOrder(params: {
   const path = `orders/${orderId}`;
   const { uid, order } = params;
 
+  // CRITICAL: Always force a live Firebase Auth check (reload + fresh ID token)
+  // right before creating any order so deleted, disabled, or revoked accounts are blocked immediately.
+  await requireActiveVerifiedAuthUser(uid, { forceFresh: true });
+
   try {
     await runTransaction(db, async (tx) => {
+      // Confirm customer profile still exists in Firestore (matches firestore.rules)
+      const userRef = doc(db, "users", uid);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) {
+        throw new AuthSessionError(
+          "AUTH_ACCOUNT_DELETED",
+          "Your customer profile is no longer active. Please sign in or create a new account."
+        );
+      }
+
       // Check and decrement stock for any product that exists in Firestore `products`
       const productSnaps = await Promise.all(
         order.items.map(async (item) => {
@@ -850,6 +985,11 @@ export async function placeFirestoreOrder(params: {
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
+    if (error instanceof AuthSessionError) {
+      await signOut(auth).catch(() => undefined);
+      clearLocalAuthSessionData();
+      throw error;
+    }
     if (error instanceof Error && error.message.includes("left in stock")) {
       throw error;
     }
@@ -860,6 +1000,7 @@ export async function placeFirestoreOrder(params: {
 export async function fetchCustomerOrders(uid: string): Promise<AdminOrderRecord[]> {
   const path = "orders";
   try {
+    await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
     const q = query(collection(db, path), where("userId", "==", uid), limit(50));
     const snap = await getDocs(q);
     return snap.docs
@@ -937,7 +1078,7 @@ export async function submitCustomerReview(input: {
   quote: string;
   brewMethod: string;
 }): Promise<ReviewRecord> {
-  const id = `rev-${Date.now().toString(36)}`;
+  const id = `rev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const path = `reviews/${id}`;
   const payload = {
     id,
@@ -954,12 +1095,14 @@ export async function submitCustomerReview(input: {
     createdAt: serverTimestamp(),
   };
   try {
+    await requireActiveVerifiedAuthUser(input.userId, { forceFresh: false });
     await setDoc(doc(db, "reviews", id), payload);
     return {
       ...payload,
       createdAt: new Date().toISOString(),
     };
   } catch (error) {
+    if (error instanceof AuthSessionError) throw error;
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
@@ -989,9 +1132,16 @@ async function uploadStarterAssetToStorage(localUrl: string, productId: string):
     const response = await fetch(localUrl);
     if (!response.ok) return { url: localUrl };
     const blob = await response.blob();
-    const ext = localUrl.endsWith(".jpg") || localUrl.endsWith(".jpeg") ? "jpg" : "png";
+    const ext =
+      localUrl.endsWith(".webp")
+        ? "webp"
+        : localUrl.endsWith(".jpg") || localUrl.endsWith(".jpeg")
+          ? "jpg"
+          : "png";
+    const mime =
+      ext === "webp" ? "image/webp" : ext === "jpg" ? "image/jpeg" : "image/png";
     const file = new File([blob], `${productId}-bag.${ext}`, {
-      type: blob.type || (ext === "jpg" ? "image/jpeg" : "image/png"),
+      type: blob.type || mime,
     });
     const uploaded = await uploadImageToStorage(file, "products");
     return { url: uploaded.url, storagePath: uploaded.storagePath };
@@ -1007,10 +1157,15 @@ export async function seedInitialCatalogToFirestore(options?: {
   const uploadImages = options?.uploadImagesToStorage !== false;
   let storageUploaded = 0;
 
-  // Read existing products so we don't wipe out custom admin-created items
-  const existingProductsSnap = await getDocs(query(collection(db, "products"), limit(200)));
-  const existingProductIds = new Set(existingProductsSnap.docs.map((d) => d.id));
+  // Read existing products, categories, and origins so we preserve createdAt and custom items
+  const [existingProductsSnap, existingCatsSnap, existingOriginsSnap] = await Promise.all([
+    getDocs(query(collection(db, "products"), limit(200))),
+    getDocs(query(collection(db, "categories"), limit(50))),
+    getDocs(query(collection(db, "origins"), limit(50))),
+  ]);
   const existingProductDataMap = new Map(existingProductsSnap.docs.map((d) => [d.id, d.data()]));
+  const existingCatDataMap = new Map(existingCatsSnap.docs.map((d) => [d.id, d.data()]));
+  const existingOriginDataMap = new Map(existingOriginsSnap.docs.map((d) => [d.id, d.data()]));
 
   // Batch 1: Up to 8 starter products (keeps writeBatch <= 10 docs)
   const productBatch = writeBatch(db);
@@ -1030,6 +1185,12 @@ export async function seedInitialCatalogToFirestore(options?: {
       }
     }
 
+    const prevStock =
+      typeof prev?.stock === "number" && Number.isFinite(prev.stock)
+        ? Math.max(0, Math.floor(prev.stock))
+        : prod.stock;
+    const prevCreatedAt = prev?.createdAt;
+
     const docPayload: Record<string, unknown> = {
       id: prod.id,
       name: prod.name,
@@ -1037,11 +1198,13 @@ export async function seedInitialCatalogToFirestore(options?: {
       categoryId: prod.categoryId,
       origin: prod.origin,
       notes: prod.notes,
-      price: typeof prev?.price === "number" ? prev.price : prod.price,
+      price: typeof prev?.price === "number" && prev.price >= 1 ? prev.price : prod.price,
       roast: prod.roast,
       bg: prod.bg,
       image: imageUrl,
-      additionalImages: Array.isArray(prev?.additionalImages) ? prev.additionalImages : [],
+      additionalImages: Array.isArray(prev?.additionalImages)
+        ? prev.additionalImages.filter((u): u is string => typeof u === "string").slice(0, 8)
+        : [],
       fallbackImage: prod.fallbackImage,
       description: prod.description,
       brewTip: prod.brewTip,
@@ -1049,15 +1212,22 @@ export async function seedInitialCatalogToFirestore(options?: {
       weightGrams: prod.weightGrams,
       grossWeightGrams: prod.grossWeightGrams,
       dimensionsCm: prod.dimensionsCm,
-      stock: typeof prev?.stock === "number" ? prev.stock : prod.stock,
-      isAvailable: typeof prev?.isAvailable === "boolean" ? prev.isAvailable : prod.isAvailable,
+      stock: prevStock,
+      isAvailable:
+        typeof prev?.isAvailable === "boolean"
+          ? prevStock > 0
+            ? prev.isAvailable
+            : false
+          : prevStock > 0,
       sortOrder: prod.sortOrder,
-      createdAt: existingProductIds.has(prod.id) && prev?.createdAt ? prev.createdAt : serverTimestamp(),
+      createdAt: prevCreatedAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
     if (storagePath) docPayload.storagePath = storagePath;
     if (Array.isArray(prev?.additionalStoragePaths)) {
-      docPayload.additionalStoragePaths = prev.additionalStoragePaths;
+      docPayload.additionalStoragePaths = prev.additionalStoragePaths
+        .filter((p): p is string => typeof p === "string")
+        .slice(0, 8);
     }
 
     productBatch.set(doc(db, "products", prod.id), docPayload);
@@ -1067,17 +1237,19 @@ export async function seedInitialCatalogToFirestore(options?: {
   const metaBatch = writeBatch(db);
 
   DEFAULT_CATEGORIES.forEach((cat) => {
+    const prev = existingCatDataMap.get(cat.id) as Record<string, unknown> | undefined;
     metaBatch.set(doc(db, "categories", cat.id), {
       ...cat,
-      createdAt: serverTimestamp(),
+      createdAt: prev?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   });
 
   DEFAULT_ORIGINS.forEach((origin) => {
+    const prev = existingOriginDataMap.get(origin.id) as Record<string, unknown> | undefined;
     metaBatch.set(doc(db, "origins", origin.id), {
       ...origin,
-      createdAt: serverTimestamp(),
+      createdAt: prev?.createdAt || serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   });
@@ -1092,42 +1264,23 @@ export async function seedInitialCatalogToFirestore(options?: {
     updatedAt: serverTimestamp(),
   });
 
+  options?.onStep?.("Saving catalog, categories & origins to Firestore…");
   try {
-    options?.onStep?.("Saving catalog, categories & origins to Firestore…");
     await productBatch.commit();
-    await metaBatch.commit();
-    return {
-      productsSeeded: DEFAULT_CATALOG_PRODUCTS.length,
-      storageUploaded,
-    };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, "seedInitialCatalog");
+    handleFirestoreError(error, OperationType.WRITE, "seedInitialCatalog/products");
   }
-}
 
-export async function seedStarterReviewsToFirestore(): Promise<void> {
-  const batch = writeBatch(db);
-  DEFAULT_REVIEWS.forEach((rev) => {
-    batch.set(doc(db, "reviews", rev.id), {
-      id: rev.id,
-      userId: rev.userId,
-      author: rev.author,
-      city: rev.city,
-      productId: rev.productId,
-      productName: rev.productName,
-      rating: rev.rating,
-      title: rev.title,
-      quote: rev.quote,
-      brewMethod: rev.brewMethod,
-      approved: true,
-      createdAt: serverTimestamp(),
-    });
-  });
   try {
-    await batch.commit();
+    await metaBatch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, "reviews");
+    handleFirestoreError(error, OperationType.WRITE, "seedInitialCatalog/meta");
   }
+
+  return {
+    productsSeeded: DEFAULT_CATALOG_PRODUCTS.length,
+    storageUploaded,
+  };
 }
 
 export async function saveProductAdmin(product: CatalogProduct): Promise<CatalogProduct> {

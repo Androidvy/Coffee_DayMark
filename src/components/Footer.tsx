@@ -7,7 +7,7 @@ import { BrandSunIcon } from "./Icons";
 type InfoModalKey = "contact" | "privacy" | "terms" | null;
 
 export function Footer() {
-  const { route, navigate, products, siteContent, freeShippingLabel } = useCart();
+  const { route, navigate, siteContent, freeShippingLabel } = useCart();
   const { user } = useAuth();
   const [modalKey, setModalKey] = useState<InfoModalKey>(null);
 
@@ -68,11 +68,11 @@ export function Footer() {
                 <BrandSunIcon />
                 DAYMARK
               </a>
-              <p className="footer-tagline">{siteContent.footerTagline}</p>
+              <p className="footer-tagline">Small-batch coffee for better mornings.</p>
             </div>
 
-            <nav className="footer-nav-col" aria-label="Shop coffees">
-              <p className="footer-col-heading">Shop</p>
+            <nav className="footer-nav-col" aria-label="Explore">
+              <p className="footer-col-heading">Explore</p>
               <ul className="footer-col-list">
                 <li>
                   <a
@@ -85,25 +85,6 @@ export function Footer() {
                     Shop all coffee
                   </a>
                 </li>
-                {products.map((product) => (
-                  <li key={product.id}>
-                    <a
-                      href={`/product?id=${product.id}`}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        navigate(`/product?id=${product.id}`);
-                      }}
-                    >
-                      {product.name}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </nav>
-
-            <nav className="footer-nav-col" aria-label="About Daymark">
-              <p className="footer-col-heading">Craft &amp; Care</p>
-              <ul className="footer-col-list">
                 <li>
                   <a
                     href="/approach"
@@ -116,26 +97,36 @@ export function Footer() {
                   </a>
                 </li>
                 <li>
+                  <button type="button" onClick={() => setModalKey("contact")}>
+                    Contact
+                  </button>
+                </li>
+              </ul>
+            </nav>
+
+            <nav className="footer-nav-col" aria-label="Support">
+              <p className="footer-col-heading">Support</p>
+              <ul className="footer-col-list">
+                <li>
                   <a
-                    href="/approach#roasting"
+                    href={user ? "/account" : "/login"}
                     onClick={(e) => {
                       e.preventDefault();
-                      navigate("/approach#roasting");
+                      navigate(user ? "/account" : "/login");
                     }}
                   >
-                    Small-batch roasting
+                    My account &amp; orders
                   </a>
                 </li>
                 <li>
-                  <a
-                    href="/approach#sourcing"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate("/approach#sourcing");
-                    }}
-                  >
-                    Responsibly sourced
-                  </a>
+                  <button type="button" onClick={() => setModalKey("privacy")}>
+                    Privacy policy
+                  </button>
+                </li>
+                <li>
+                  <button type="button" onClick={() => setModalKey("terms")}>
+                    Terms of use
+                  </button>
                 </li>
                 <li>
                   <a
@@ -150,60 +141,17 @@ export function Footer() {
                 </li>
               </ul>
             </nav>
-
-            <nav className="footer-nav-col" aria-label="Account & Support">
-              <p className="footer-col-heading">Account &amp; Support</p>
-              <ul className="footer-col-list">
-                <li>
-                  <a
-                    href={user ? "/account" : "/login"}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate(user ? "/account" : "/login");
-                    }}
-                  >
-                    {user ? "My account & orders" : "Sign in / Register"}
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="/cart"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate("/cart");
-                    }}
-                  >
-                    Shopping bag
-                  </a>
-                </li>
-                <li>
-                  <button type="button" onClick={() => setModalKey("contact")}>
-                    Contact
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => setModalKey("privacy")}>
-                    Privacy policy
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => setModalKey("terms")}>
-                    Terms of use
-                  </button>
-                </li>
-              </ul>
-            </nav>
           </div>
 
           <hr className="footer-divider" />
 
           <div className="footer-legal">
             <span>&copy; {currentYear} Daymark Coffee. All rights reserved.</span>
-            <span>
+            <span className="footer-legal-links">
               <button type="button" onClick={() => setModalKey("privacy")}>
                 Privacy
               </button>
-              <span className="mx-1"> / </span>
+              <span aria-hidden="true">/</span>
               <button type="button" onClick={() => setModalKey("terms")}>
                 Terms
               </button>

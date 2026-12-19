@@ -14,6 +14,13 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
+import {
+  buildAuthRouteUrl,
+  isAdminRoutePath,
+  peekPendingAuthAction,
+  sanitizeRedirectPath,
+} from "../utils/authRedirect";
+import { getLoginNoticeFromReason } from "../utils/authSession";
 
 export function GoogleGlyph() {
   return (
@@ -179,42 +186,70 @@ export function AuthSplitFrame({
 
 export function LoginPage() {
   const { search, navigate, showToast } = useCart();
-  const { user, authReady, isAdmin, loginWithEmail, loginWithGoogle } = useAuth();
+  const { user, authReady, isVerified, isAdmin, loginWithEmail, loginWithGoogle } = useAuth();
   useRevealObserver("login");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const requestedRedirect = new URLSearchParams(search).get("redirect") || "";
-  const safeAdminRedirect =
-    requestedRedirect === "/admin" || requestedRedirect === "/admin/shipping"
-      ? requestedRedirect
-      : "";
+  const queryParams = new URLSearchParams(search);
+  const safeRedirect = sanitizeRedirectPath(queryParams.get("redirect"));
+  const sessionReason = queryParams.get("reason");
+  const sessionNotice = getLoginNoticeFromReason(sessionReason);
+  const pendingAction = peekPendingAuthAction();
+  const hasPendingAction = Boolean(pendingAction);
+  const signupHref = buildAuthRouteUrl("signup", safeRedirect || undefined);
+  const createAccountHref = (() => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      return signupHref;
+    }
+    const separator = signupHref.includes("?") ? "&" : "?";
+    return `${signupHref}${separator}email=${encodeURIComponent(trimmedEmail)}`;
+  })();
+  const showCreateAccountCta =
+    errorCode === "auth/user-not-found" ||
+    errorCode === "auth/invalid-credential" ||
+    (!error && sessionReason === "deleted");
+  const backHref = safeRedirect && !isAdminRoutePath(safeRedirect) && safeRedirect !== "/account" ? safeRedirect : "/shop";
 
   useEffect(() => {
     if (!authReady || !user) return;
-    if (safeAdminRedirect && isAdmin) {
-      navigate(safeAdminRedirect);
+    if (safeRedirect) {
+      if (isAdminRoutePath(safeRedirect)) {
+        navigate(isAdmin ? safeRedirect : "/account", { replace: true });
+        return;
+      }
+      if (!isVerified && (hasPendingAction || safeRedirect === "/checkout" || safeRedirect === "/cart")) {
+        navigate("/account", { replace: true });
+        return;
+      }
+      navigate(safeRedirect, { replace: true });
       return;
     }
-    navigate("/account");
-  }, [authReady, user, isAdmin, safeAdminRedirect, navigate]);
+    navigate("/account", { replace: true });
+  }, [authReady, user, isVerified, isAdmin, safeRedirect, hasPendingAction, navigate]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !password) {
       setError("Enter both your email address and password.");
+      setErrorCode(null);
       return;
     }
     setError(null);
+    setErrorCode(null);
     setLoading(true);
     try {
       await loginWithEmail(email, password);
       showToast("Signed in to DAYMARK.");
     } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      setErrorCode(typeof code === "string" ? code : null);
       setError(err instanceof Error ? err.message : "Could not sign in.");
     } finally {
       setLoading(false);
@@ -223,11 +258,14 @@ export function LoginPage() {
 
   const handleGoogle = async () => {
     setError(null);
+    setErrorCode(null);
     setLoading(true);
     try {
       await loginWithGoogle();
       showToast("Signed in with Google.");
     } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      setErrorCode(typeof code === "string" ? code : null);
       setError(err instanceof Error ? err.message : "Google sign-in failed.");
     } finally {
       setLoading(false);
@@ -237,8 +275,8 @@ export function LoginPage() {
   return (
     <AuthSplitFrame
       id="loginPage"
-      topActionLabel="Back to shop"
-      topActionHref="/shop"
+      topActionLabel={backHref === "/shop" ? "Back to shop" : "Back"}
+      topActionHref={backHref}
       eyebrow="01 / Account Access"
       headline="Welcome back."
       description="Sign in to manage your morning ritual, track orders, and update your coffee schedule."
@@ -252,12 +290,31 @@ export function LoginPage() {
       footerMode="links"
     >
       <h2 className="auth-card-title">Sign in</h2>
-      <p className="auth-card-sub">Enter your details below to access your account.</p>
+      <p className="auth-card-sub">
+        {pendingAction?.productName
+          ? `Sign in to add ${pendingAction.productName} to your bag and continue.`
+          : "Enter your details below to access your account."}
+      </p>
 
-      {error && (
-        <div className="ck-alert is-error mb-4" role="alert">
-          <AlertCircle size={18} aria-hidden="true" />
-          <span>{error}</span>
+      {(error || sessionNotice) && (
+        <div className="ck-alert is-error mb-4 items-start" role="alert">
+          <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="flex flex-col gap-2.5">
+            <span>{error || sessionNotice}</span>
+            {showCreateAccountCta && (
+              <a
+                href={createAccountHref}
+                className="inline-flex items-center gap-1.5 w-fit rounded-md border border-[#8c281a]/30 bg-white/90 px-3 py-1.5 text-sm font-semibold text-[#8c281a] hover:bg-white transition-colors"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate(createAccountHref);
+                }}
+              >
+                <span>Create Account</span>
+                <ArrowRight size={14} className="!mt-0" aria-hidden="true" />
+              </a>
+            )}
+          </div>
         </div>
       )}
 
@@ -341,10 +398,10 @@ export function LoginPage() {
       <p className="auth-switch">
         New to DAYMARK?{" "}
         <a
-          href="/signup"
+          href={signupHref}
           onClick={(e) => {
             e.preventDefault();
-            navigate("/signup");
+            navigate(signupHref);
           }}
         >
           Create an account
@@ -355,12 +412,16 @@ export function LoginPage() {
 }
 
 export function SignupPage() {
-  const { navigate, showToast, freeShippingLabel } = useCart();
-  const { user, signupWithEmail, loginWithGoogle } = useAuth();
+  const { search, navigate, showToast, freeShippingLabel } = useCart();
+  const { user, authReady, isVerified, isAdmin, signupWithEmail, loginWithGoogle } = useAuth();
   useRevealObserver("signup");
 
+  const signupParams = new URLSearchParams(search);
+  const prefilledEmail = signupParams.get("email") || "";
   const [displayName, setDisplayName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() =>
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prefilledEmail.trim()) ? prefilledEmail.trim() : ""
+  );
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [preference, setPreference] = useState<"whole-bean" | "ground">("whole-bean");
@@ -368,11 +429,29 @@ export function SignupPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const safeRedirect = sanitizeRedirectPath(signupParams.get("redirect"));
+  const pendingAction = peekPendingAuthAction();
+  const hasPendingAction = Boolean(pendingAction);
+  const loginHref = buildAuthRouteUrl("login", safeRedirect || undefined);
+
   useEffect(() => {
-    if (user) {
-      navigate("/account");
+    if (!authReady || !user) return;
+    if (safeRedirect) {
+      if (isAdminRoutePath(safeRedirect)) {
+        navigate(isAdmin ? safeRedirect : "/account", { replace: true });
+        return;
+      }
+      // For brand-new unverified email accounts, send them to /account to verify while
+      // preserving any pending add-to-cart action until email verification completes.
+      if (!isVerified && (hasPendingAction || safeRedirect === "/checkout" || safeRedirect === "/cart")) {
+        navigate("/account", { replace: true });
+        return;
+      }
+      navigate(safeRedirect, { replace: true });
+      return;
     }
-  }, [user, navigate]);
+    navigate("/account", { replace: true });
+  }, [authReady, user, isVerified, isAdmin, safeRedirect, hasPendingAction, navigate]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -398,7 +477,6 @@ export function SignupPage() {
     try {
       await signupWithEmail(displayName, email, password, preference);
       showToast("Account created! Verification email sent.");
-      navigate("/account");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create account.");
     } finally {
@@ -417,7 +495,6 @@ export function SignupPage() {
       }
       await loginWithGoogle();
       showToast("Account ready with Google.");
-      navigate("/account");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Google sign-up failed.");
     } finally {
@@ -429,7 +506,7 @@ export function SignupPage() {
     <AuthSplitFrame
       id="signupPage"
       topActionLabel="Sign in"
-      topActionHref="/login"
+      topActionHref={loginHref}
       showBackArrow={false}
       eyebrow="01 / Create Account"
       headline="Start your morning."
@@ -441,7 +518,11 @@ export function SignupPage() {
       footerMode="compact"
     >
       <h2 className="auth-card-title">Create your account</h2>
-      <p className="auth-card-sub">Save your grind preferences and manage deliveries effortlessly.</p>
+      <p className="auth-card-sub">
+        {pendingAction?.productName
+          ? `Create an account to add ${pendingAction.productName} to your bag and continue.`
+          : "Save your grind preferences and manage deliveries effortlessly."}
+      </p>
 
       {error && (
         <div className="ck-alert is-error mb-4" role="alert">
@@ -595,10 +676,10 @@ export function SignupPage() {
       <p className="auth-switch">
         Already have an account?{" "}
         <a
-          href="/login"
+          href={loginHref}
           onClick={(e) => {
             e.preventDefault();
-            navigate("/login");
+            navigate(loginHref);
           }}
         >
           Sign in
@@ -609,29 +690,54 @@ export function SignupPage() {
 }
 
 export function ForgotPasswordPage() {
-  const { navigate, showToast } = useCart();
+  const { search, navigate, showToast } = useCart();
   const { requestPasswordReset } = useAuth();
   useRevealObserver("forgot-password");
 
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const safeRedirect = sanitizeRedirectPath(new URLSearchParams(search).get("redirect"));
+  const signupHref = buildAuthRouteUrl("signup", safeRedirect || undefined);
+  const createAccountHref = (() => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      return signupHref;
+    }
+    const separator = signupHref.includes("?") ? "&" : "?";
+    return `${signupHref}${separator}email=${encodeURIComponent(trimmedEmail)}`;
+  })();
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    const trimmed = email.trim();
+    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
       setError("Enter a valid email address.");
+      setErrorCode(null);
       return;
     }
     setError(null);
+    setErrorCode(null);
     setLoading(true);
     try {
-      await requestPasswordReset(email);
+      await requestPasswordReset(trimmed);
       setSent(true);
-      showToast("Password reset email sent.");
+      showToast("If an active account exists, a reset link has been sent.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not send password reset email.");
+      const code = (err as { code?: unknown })?.code;
+      const normalizedCode = typeof code === "string" ? code : null;
+      setErrorCode(normalizedCode);
+      if (normalizedCode === "auth/user-not-found") {
+        setError(
+          "Your account was not found. Please create a new account to continue with DAYMARK."
+        );
+        showToast("Account not found.");
+      } else {
+        setError(err instanceof Error ? err.message : "Could not send password reset email.");
+      }
     } finally {
       setLoading(false);
     }
@@ -655,24 +761,72 @@ export function ForgotPasswordPage() {
       footerMode="links"
     >
       <h2 className="auth-card-title">Forgot password</h2>
-      <p className="auth-card-sub">We&apos;ll email a reset link right to your inbox.</p>
+      <p className="auth-card-sub">
+        We&apos;ll send a reset link if an active account exists for your email.
+      </p>
 
       {sent ? (
-        <div className="ck-alert is-success" role="status">
-          <CheckCircle2 size={18} aria-hidden="true" />
-          <div>
-            <strong>Reset email sent to {email}</strong>
-            <p className="mt-1 mb-0">
-              Follow the link in your inbox to set a new password, then return to sign in.
-            </p>
+        <div className="ck-alert is-info items-start" role="status">
+          <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="flex flex-col gap-2.5">
+            <div>
+              <strong>Check your inbox</strong>
+              <p className="mt-1 mb-0">
+                If an active account exists for <strong>{email.trim()}</strong>, a password reset
+                link has been sent. Please check your spam folder if you don&apos;t see it shortly.
+              </p>
+              <p className="mt-2 mb-0 text-sm opacity-80">
+                Didn&apos;t receive an email? Your account may have been deleted or created with
+                Google Sign-In.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 pt-0.5">
+              <a
+                href={createAccountHref}
+                className="inline-flex items-center gap-1.5 w-fit rounded-md border border-[#1E3B2B]/25 bg-white px-3 py-1.5 text-sm font-semibold text-[#1E3B2B] hover:bg-[#f6f3ea] transition-colors"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate(createAccountHref);
+                }}
+              >
+                <span>Create Account</span>
+                <ArrowRight size={14} className="!mt-0" aria-hidden="true" />
+              </a>
+              <button
+                type="button"
+                className="auth-inline-link cursor-pointer"
+                onClick={() => {
+                  setSent(false);
+                  setError(null);
+                  setErrorCode(null);
+                }}
+              >
+                Try another email
+              </button>
+            </div>
           </div>
         </div>
       ) : (
         <form onSubmit={handleSubmit} noValidate>
           {error && (
-            <div className="ck-alert is-error mb-4" role="alert">
-              <AlertCircle size={18} aria-hidden="true" />
-              <span>{error}</span>
+            <div className="ck-alert is-error mb-4 items-start" role="alert">
+              <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="flex flex-col gap-2.5">
+                <span>{error}</span>
+                {errorCode === "auth/user-not-found" && (
+                  <a
+                    href={createAccountHref}
+                    className="inline-flex items-center gap-1.5 w-fit rounded-md border border-[#8c281a]/30 bg-white/90 px-3 py-1.5 text-sm font-semibold text-[#8c281a] hover:bg-white transition-colors"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(createAccountHref);
+                    }}
+                  >
+                    <span>Create Account</span>
+                    <ArrowRight size={14} className="!mt-0" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
             </div>
           )}
 
@@ -688,13 +842,19 @@ export function ForgotPasswordPage() {
                 className="ck-input"
                 placeholder="you@example.com"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (error) {
+                    setError(null);
+                    setErrorCode(null);
+                  }
+                }}
                 required
               />
             </div>
 
             <button type="submit" className="auth-submit-btn mt-1" disabled={loading}>
-              <span>{loading ? "Sending link…" : "Send reset link"}</span>
+              <span>{loading ? "Checking account…" : "Send reset link"}</span>
               <ArrowRight size={16} aria-hidden="true" />
             </button>
           </div>

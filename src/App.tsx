@@ -1,7 +1,9 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, ReactNode, Suspense, useEffect, useState } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { AuthProvider } from "./context/AuthContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import { CartProvider, useCart } from "./context/CartContext";
+import { buildAuthRouteUrl } from "./utils/authRedirect";
+import { buildInvalidSessionLoginUrl } from "./utils/authSession";
 import { Header } from "./components/Header";
 import { Footer } from "./components/Footer";
 import { CartDrawer } from "./components/CartDrawer";
@@ -57,6 +59,52 @@ function RouteFallback() {
       </div>
     </main>
   );
+}
+
+function RequireAuth({
+  children,
+  blockUntilVerified = false,
+}: {
+  children: ReactNode;
+  blockUntilVerified?: boolean;
+}) {
+  const { user, authReady, verifyActiveAuthSession } = useAuth();
+  const { route, search, navigate, showToast } = useCart();
+  const [verifiedRouteKey, setVerifiedRouteKey] = useState<string | null>(null);
+  const routeKey = `${route}${search}`;
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      navigate(buildAuthRouteUrl("login", routeKey), { replace: true });
+      return;
+    }
+
+    let cancelled = false;
+    void verifyActiveAuthSession({ requireVerified: false }).then((res) => {
+      if (cancelled) return;
+      if (!res.ok) {
+        showToast(res.message);
+        navigate(buildInvalidSessionLoginUrl(routeKey, res.code), { replace: true });
+        return;
+      }
+      setVerifiedRouteKey(routeKey);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, routeKey, navigate, verifyActiveAuthSession, showToast]);
+
+  if (!authReady || !user) {
+    return <RouteFallback />;
+  }
+
+  if (blockUntilVerified && verifiedRouteKey !== routeKey) {
+    return <RouteFallback />;
+  }
+
+  return <>{children}</>;
 }
 
 function DaymarkShell() {
@@ -152,15 +200,31 @@ function DaymarkShell() {
         {route === "/shop" && <ShopPage />}
         {route === "/product" && <ProductPage />}
         {route === "/approach" && <ApproachPage />}
-        {route === "/cart" && <CartPage />}
-        {route === "/checkout" && <CheckoutPage />}
-        {route === "/order-confirmation" && <OrderConfirmationPage />}
+        {route === "/cart" && (
+          <RequireAuth>
+            <CartPage />
+          </RequireAuth>
+        )}
+        {route === "/checkout" && (
+          <RequireAuth blockUntilVerified>
+            <CheckoutPage />
+          </RequireAuth>
+        )}
+        {route === "/order-confirmation" && (
+          <RequireAuth blockUntilVerified>
+            <OrderConfirmationPage />
+          </RequireAuth>
+        )}
         {route === "/pages/shipping" && <ShippingPage />}
         {route === "/login" && <LoginPage />}
         {route === "/signup" && <SignupPage />}
         {route === "/forgot-password" && <ForgotPasswordPage />}
         {route === "/reset-password" && <ResetPasswordPage />}
-        {route === "/account" && <AccountPage />}
+        {route === "/account" && (
+          <RequireAuth>
+            <AccountPage />
+          </RequireAuth>
+        )}
         {route === "/admin" && <AdminDashboardPage />}
         {route === "/admin/shipping" && <AdminShippingPage />}
       </Suspense>

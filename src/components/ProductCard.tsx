@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { formatPrice, ROAST_LABELS } from "../data/products";
 import { useCart } from "../context/CartContext";
 import type { CatalogProduct } from "../services/firebaseStore";
@@ -10,7 +10,7 @@ interface ProductCardProps {
   showDescription?: boolean;
 }
 
-export function ProductCard({ product, index, showDescription = false }: ProductCardProps) {
+export const ProductCard = memo(function ProductCard({ product, index, showDescription = false }: ProductCardProps) {
   const { navigate, addToCart } = useCart();
   const [added, setAdded] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -24,7 +24,8 @@ export function ProductCard({ product, index, showDescription = false }: Product
 
   const handleAdd = () => {
     if (outOfStock) return;
-    addToCart(product.id);
+    const didAdd = addToCart(product.id);
+    if (!didAdd) return;
     setAdded(true);
     if (timerRef.current) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => setAdded(false), 1200);
@@ -101,4 +102,4 @@ export function ProductCard({ product, index, showDescription = false }: Product
       </article>
     </div>
   );
-}
+});

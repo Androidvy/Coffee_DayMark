@@ -3,10 +3,29 @@ import { MessageSquarePlus, Star } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { submitCustomerReview } from "../services/firebaseStore";
+import { buildAuthRouteUrl } from "../utils/authRedirect";
 import { ArrowRightIcon } from "./Icons";
 
+function formatReviewDate(iso?: string): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
 export function CustomerReviewsSection() {
-  const { navigate, products, reviews, refreshStorefront, showToast } = useCart();
+  const {
+    navigate,
+    products,
+    reviews,
+    reviewsLoaded,
+    reviewsError,
+    showToast,
+  } = useCart();
   const { user, isVerified, profile } = useAuth();
   const [selectedProduct, setSelectedProduct] = useState<string>("all");
   const [showForm, setShowForm] = useState(false);
@@ -26,15 +45,38 @@ export function CustomerReviewsSection() {
   }, [reviews, selectedProduct]);
 
   const avgRating = useMemo(() => {
-    if (reviews.length === 0) return "5.0";
+    if (reviews.length === 0) return null;
     const sum = reviews.reduce((acc, r) => acc + r.rating, 0);
-    return (sum / reviews.length).toFixed(1);
+    return sum / reviews.length;
   }, [reviews]);
+
+  const avgRatingLabel = avgRating === null ? null : avgRating.toFixed(1);
+  const filledSummaryStars = avgRating === null ? 0 : Math.round(avgRating);
+
+  const openReviewForm = () => {
+    if (!user) {
+      showToast("Sign in or create an account to write a review.");
+      const returnTo = `${window.location.pathname}${window.location.search}#reviews`;
+      navigate(buildAuthRouteUrl("login", returnTo));
+      return;
+    }
+    if (!isVerified) {
+      showToast("Verify your email in My Account to share a review.");
+      navigate("/account");
+      return;
+    }
+    setShowForm(true);
+  };
 
   const handleReviewSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!user || !isVerified) {
-      navigate("/login");
+    if (!user) {
+      const returnTo = `${window.location.pathname}${window.location.search}#reviews`;
+      navigate(buildAuthRouteUrl("login", returnTo));
+      return;
+    }
+    if (!isVerified) {
+      navigate("/account");
       return;
     }
     const chosenId = reviewForm.productId || products[0]?.id || "first-light";
@@ -48,7 +90,11 @@ export function CustomerReviewsSection() {
     try {
       await submitCustomerReview({
         userId: user.uid,
-        author: profile?.displayName || user.displayName || user.email?.split("@")[0] || "DAYMARK Customer",
+        author:
+          profile?.displayName ||
+          user.displayName ||
+          user.email?.split("@")[0] ||
+          "DAYMARK Customer",
         city: reviewForm.city.trim(),
         productId: chosenId,
         productName: chosenProduct?.name || "DAYMARK Coffee",
@@ -57,7 +103,6 @@ export function CustomerReviewsSection() {
         quote: reviewForm.quote.trim(),
         brewMethod: reviewForm.brewMethod.trim() || "Pour-over",
       });
-      await refreshStorefront();
       setReviewForm({
         productId: "",
         rating: 5,
@@ -67,7 +112,7 @@ export function CustomerReviewsSection() {
         quote: "",
       });
       setShowForm(false);
-      showToast("Thank you — your roast review is live.");
+      showToast("Thank you — your review is now live.");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not submit review.");
     } finally {
@@ -87,14 +132,32 @@ export function CustomerReviewsSection() {
           </div>
 
           <div className="reviews-summary-meta">
-            <div className="reviews-stars" aria-label={`Rated ${avgRating} out of 5 across customer reviews`}>
+            <div
+              className="reviews-stars"
+              aria-label={
+                avgRatingLabel
+                  ? `Rated ${avgRatingLabel} out of 5 across ${reviews.length} customer reviews`
+                  : "No customer reviews yet"
+              }
+            >
               {Array.from({ length: 5 }).map((_, i) => (
-                <Star key={i} size={16} fill="#FDC244" color="#26231B" strokeWidth={1.6} />
+                <Star
+                  key={i}
+                  size={16}
+                  fill={i < filledSummaryStars ? "#FDC244" : "none"}
+                  color="#26231B"
+                  strokeWidth={1.6}
+                />
               ))}
             </div>
             <span className="reviews-avg tabular-nums">
-              {avgRating} / 5 average · {reviews.length} verified roast review
-              {reviews.length === 1 ? "" : "s"}
+              {!reviewsLoaded
+                ? "Loading reviews…"
+                : avgRatingLabel
+                  ? `${avgRatingLabel} / 5 average · ${reviews.length} customer review${
+                      reviews.length === 1 ? "" : "s"
+                    }`
+                  : "No customer reviews yet"}
             </span>
           </div>
         </div>
@@ -126,12 +189,11 @@ export function CustomerReviewsSection() {
             type="button"
             className="filter-chip whitespace-nowrap shrink-0"
             onClick={() => {
-              if (!user || !isVerified) {
-                showToast("Sign in with a verified account to share a review.");
-                navigate("/login");
+              if (showForm) {
+                setShowForm(false);
                 return;
               }
-              setShowForm((s) => !s);
+              openReviewForm();
             }}
           >
             <MessageSquarePlus size={14} className="inline mr-1" aria-hidden="true" />
@@ -151,9 +213,13 @@ export function CustomerReviewsSection() {
                   value={reviewForm.productId || products[0]?.id || ""}
                   onChange={(e) => setReviewForm((f) => ({ ...f, productId: e.target.value }))}
                 >
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
+                  {products.length > 0 ? (
+                    products.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))
+                  ) : (
+                    <option value="first-light">DAYMARK Coffee</option>
+                  )}
                 </select>
               </div>
               <div>
@@ -167,6 +233,8 @@ export function CustomerReviewsSection() {
                   <option value={5}>5 Stars</option>
                   <option value={4}>4 Stars</option>
                   <option value={3}>3 Stars</option>
+                  <option value={2}>2 Stars</option>
+                  <option value={1}>1 Star</option>
                 </select>
               </div>
               <div>
@@ -226,47 +294,108 @@ export function CustomerReviewsSection() {
           </form>
         )}
 
-        <div className="reviews-grid">
-          {visibleReviews.map((review, idx) => (
-            <article
-              key={review.id}
-              className="review-card reveal"
-              style={{ "--reveal-delay": `${(idx % 3) * 0.08}s` } as React.CSSProperties}
-            >
-              <div className="review-card-top">
-                <div className="reviews-stars" aria-label={`${review.rating} out of 5 stars`}>
-                  {Array.from({ length: review.rating }).map((_, i) => (
-                    <Star key={i} size={14} fill="#FDC244" color="#26231B" strokeWidth={1.6} />
-                  ))}
-                </div>
-                <span className="review-meta-line">{review.brewMethod}</span>
+        {reviewsError ? (
+          <div className="shop-empty-state reveal" role="alert">
+            <p className="bag-empty-title">Could not load customer reviews.</p>
+            <p className="bag-empty-text">{reviewsError}</p>
+          </div>
+        ) : !reviewsLoaded ? (
+          <div className="reviews-grid" aria-busy="true" aria-label="Loading customer reviews">
+            {[0, 1, 2].map((slot) => (
+              <div className="shop-skeleton-card" key={slot}>
+                <div className="shop-skeleton-line is-short" />
+                <div className="shop-skeleton-line is-title" />
+                <div className="shop-skeleton-line" />
+                <div className="shop-skeleton-line is-half" />
               </div>
-
-              <h3 className="review-title">{review.title}</h3>
-              <p className="review-quote">&ldquo;{review.quote}&rdquo;</p>
-
-              <footer className="review-footer">
-                <div>
-                  <span className="review-author">{review.author}</span>
-                  <span className="review-origin">
-                    {review.city} · {review.productName}
-                  </span>
-                </div>
-                <a
-                  href={`/product?id=${review.productId}`}
-                  className="review-product-link whitespace-nowrap shrink-0"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigate(`/product?id=${review.productId}`);
-                  }}
+            ))}
+          </div>
+        ) : visibleReviews.length === 0 ? (
+          <div className="shop-empty-state reveal">
+            <p className="bag-empty-title">
+              {reviews.length === 0
+                ? "No reviews yet."
+                : "No reviews for this coffee yet."}
+            </p>
+            <p className="bag-empty-text">
+              {reviews.length === 0
+                ? "Be the first verified customer to share your tasting notes."
+                : "Try another coffee filter or share your experience with this roast."}
+            </p>
+            <div className="flex flex-wrap justify-center gap-3">
+              {selectedProduct !== "all" && (
+                <button
+                  type="button"
+                  className="btn-pill btn-pill-outline"
+                  onClick={() => setSelectedProduct("all")}
                 >
-                  View roast
-                  <ArrowRightIcon />
-                </a>
-              </footer>
-            </article>
-          ))}
-        </div>
+                  Show all reviews
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-pill btn-pill-dark"
+                onClick={openReviewForm}
+              >
+                Write a review
+                <ArrowRightIcon />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="reviews-grid">
+            {visibleReviews.map((review, idx) => {
+              const dateLabel = formatReviewDate(review.createdAt);
+              return (
+                <article
+                  key={review.id}
+                  className="review-card reveal"
+                  style={{ "--reveal-delay": `${(idx % 3) * 0.08}s` } as React.CSSProperties}
+                >
+                  <div className="review-card-top">
+                    <div className="reviews-stars" aria-label={`${review.rating} out of 5 stars`}>
+                      {Array.from({ length: 5 }).map((_, i) => (
+                        <Star
+                          key={i}
+                          size={14}
+                          fill={i < review.rating ? "#FDC244" : "none"}
+                          color="#26231B"
+                          strokeWidth={1.6}
+                        />
+                      ))}
+                    </div>
+                    <span className="review-meta-line">{review.brewMethod}</span>
+                  </div>
+
+                  <h3 className="review-title">{review.title}</h3>
+                  <p className="review-quote">&ldquo;{review.quote}&rdquo;</p>
+
+                  <footer className="review-footer">
+                    <div>
+                      <span className="review-author">{review.author}</span>
+                      <span className="review-origin">
+                        {review.city ? `${review.city} · ` : ""}
+                        {review.productName}
+                        {dateLabel ? ` · ${dateLabel}` : ""}
+                      </span>
+                    </div>
+                    <a
+                      href={`/product?id=${review.productId}`}
+                      className="review-product-link whitespace-nowrap shrink-0"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigate(`/product?id=${review.productId}`);
+                      }}
+                    >
+                      View roast
+                      <ArrowRightIcon />
+                    </a>
+                  </footer>
+                </article>
+              );
+            })}
+          </div>
+        )}
       </div>
     </section>
   );

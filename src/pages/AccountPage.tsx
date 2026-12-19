@@ -24,6 +24,10 @@ import {
   type CustomerAddress,
 } from "../services/firebaseStore";
 import { ArrowRightIcon } from "../components/Icons";
+import {
+  buildInvalidSessionLoginUrl,
+  classifyInvalidAuthError,
+} from "../utils/authSession";
 
 type AccountTab = "orders" | "addresses" | "profile";
 
@@ -46,6 +50,7 @@ export function AccountPage() {
     loginWithGoogle,
     resendVerificationEmail,
     refreshAuthUser,
+    forceInvalidateSession,
     logout,
     updateProfileData,
   } = useAuth();
@@ -103,11 +108,18 @@ export function AccountPage() {
       setOrders(custOrders);
       setAddresses(custAddrs);
     } catch (err) {
+      const invalidAuth = classifyInvalidAuthError(err);
+      if (invalidAuth) {
+        await forceInvalidateSession();
+        showToast(invalidAuth.message);
+        navigate(buildInvalidSessionLoginUrl("/account", invalidAuth.code), { replace: true });
+        return;
+      }
       showToast(err instanceof Error ? err.message : "Could not load account data.");
     } finally {
       setLoadingData(false);
     }
-  }, [user, isVerified, showToast]);
+  }, [user, isVerified, showToast, forceInvalidateSession, navigate]);
 
   useEffect(() => {
     void loadAccountData();
@@ -123,6 +135,13 @@ export function AccountPage() {
       }
       showToast("Profile updated.");
     } catch (err) {
+      const invalidAuth = classifyInvalidAuthError(err);
+      if (invalidAuth) {
+        await forceInvalidateSession();
+        showToast(invalidAuth.message);
+        navigate(buildInvalidSessionLoginUrl("/account", invalidAuth.code), { replace: true });
+        return;
+      }
       showToast(err instanceof Error ? err.message : "Could not update profile.");
     } finally {
       setSavingProf(false);
@@ -155,6 +174,13 @@ export function AccountPage() {
       });
       showToast("Address saved to your account.");
     } catch (err) {
+      const invalidAuth = classifyInvalidAuthError(err);
+      if (invalidAuth) {
+        await forceInvalidateSession();
+        showToast(invalidAuth.message);
+        navigate(buildInvalidSessionLoginUrl("/account", invalidAuth.code), { replace: true });
+        return;
+      }
       showToast(err instanceof Error ? err.message : "Could not save address.");
     } finally {
       setSavingAddr(false);
@@ -168,6 +194,13 @@ export function AccountPage() {
       setAddresses((prev) => prev.filter((a) => a.id !== addressId));
       showToast("Address removed.");
     } catch (err) {
+      const invalidAuth = classifyInvalidAuthError(err);
+      if (invalidAuth) {
+        await forceInvalidateSession();
+        showToast(invalidAuth.message);
+        navigate(buildInvalidSessionLoginUrl("/account", invalidAuth.code), { replace: true });
+        return;
+      }
       showToast(err instanceof Error ? err.message : "Could not delete address.");
     }
   };
