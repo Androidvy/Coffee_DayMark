@@ -325,11 +325,15 @@ export function AccountPage() {
                   type="button"
                   className="btn-pill btn-pill-dark"
                   onClick={async () => {
-                    const verified = await refreshAuthUser();
-                    if (verified) {
-                      showToast("Email verified!");
-                    } else {
-                      showToast("Email is still unverified. Check your inbox and spam folder.");
+                    try {
+                      const verified = await refreshAuthUser();
+                      if (verified) {
+                        showToast("Email verified!");
+                      } else {
+                        showToast("Email is still unverified. Check your inbox and spam folder.");
+                      }
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Could not refresh verification status.");
                     }
                   }}
                 >
@@ -354,8 +358,12 @@ export function AccountPage() {
                   type="button"
                   className="btn-pill btn-pill-outline"
                   onClick={async () => {
-                    await loginWithGoogle();
-                    showToast("Verified via Google.");
+                    try {
+                      await loginWithGoogle();
+                      showToast("Verified via Google.");
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "Google sign-in failed.");
+                    }
                   }}
                 >
                   Continue with Google

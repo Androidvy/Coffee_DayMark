@@ -426,8 +426,12 @@ export function CheckoutPage() {
                         type="button"
                         className="btn-pill btn-pill-dark"
                         onClick={async () => {
-                          const ok = await refreshAuthUser();
-                          showToast(ok ? "Email verified!" : "Not verified yet — check your inbox.");
+                          try {
+                            const ok = await refreshAuthUser();
+                            showToast(ok ? "Email verified!" : "Not verified yet — check your inbox.");
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : "Could not refresh verification status.");
+                          }
                         }}
                       >
                         <RefreshCw size={15} aria-hidden="true" />
@@ -436,14 +440,28 @@ export function CheckoutPage() {
                       <button
                         type="button"
                         className="btn-pill btn-pill-outline"
-                        onClick={() => void resendVerificationEmail()}
+                        onClick={async () => {
+                          try {
+                            await resendVerificationEmail();
+                            showToast("Verification email resent.");
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : "Could not resend email.");
+                          }
+                        }}
                       >
                         Resend email
                       </button>
                       <button
                         type="button"
                         className="btn-pill btn-pill-outline"
-                        onClick={() => void loginWithGoogle()}
+                        onClick={async () => {
+                          try {
+                            await loginWithGoogle();
+                            showToast("Signed in with Google.");
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : "Google sign-in failed.");
+                          }
+                        }}
                       >
                         Continue with Google
                       </button>

@@ -53,6 +53,17 @@ import { resolveOptimizedAssetUrl } from "../components/ResilientImage";
 
 let lastVerifiedAtMs = 0;
 
+function isFirestoreOfflineError(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code || "").toLowerCase();
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error || "").toLowerCase();
+  return (
+    code === "unavailable" ||
+    msg.includes("client is offline") ||
+    msg.includes("could not reach cloud firestore") ||
+    msg.includes("network-request-failed")
+  );
+}
+
 /**
  * Forces a live Firebase Auth check (`reload` + fresh ID token) before
  * sensitive operations like order placement. Immediately clears local state
@@ -426,6 +437,7 @@ export async function fetchCategoriesFromFirestore(): Promise<CategoryRecord[]> 
       };
     });
   } catch (error) {
+    if (isFirestoreOfflineError(error)) return [];
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -447,6 +459,7 @@ export async function fetchOriginsFromFirestore(): Promise<OriginRecord[]> {
       };
     });
   } catch (error) {
+    if (isFirestoreOfflineError(error)) return [];
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -474,6 +487,7 @@ export async function fetchSiteContentFromFirestore(): Promise<SiteContentRecord
       footerTagline: String(data.footerTagline || DEFAULT_SITE_CONTENT.footerTagline),
     };
   } catch (error) {
+    if (isFirestoreOfflineError(error)) return null;
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
@@ -553,6 +567,7 @@ export async function fetchShippingConfigFromFirestore(): Promise<ShippingSettin
       blockedPincodes: Array.isArray(data.blockedPincodes) ? data.blockedPincodes : [],
     };
   } catch (error) {
+    if (isFirestoreOfflineError(error)) return null;
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
