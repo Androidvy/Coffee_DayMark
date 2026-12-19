@@ -198,6 +198,7 @@ export function LoginPage() {
 
   const queryParams = new URLSearchParams(search);
   const safeRedirect = sanitizeRedirectPath(queryParams.get("redirect"));
+  const emailJustVerified = queryParams.get("verified") === "1";
   const sessionReason = queryParams.get("reason");
   const sessionNotice = getLoginNoticeFromReason(sessionReason);
   const pendingAction = peekPendingAuthAction();
@@ -231,8 +232,8 @@ export function LoginPage() {
       navigate(safeRedirect, { replace: true });
       return;
     }
-    navigate("/account", { replace: true });
-  }, [authReady, user, isVerified, isAdmin, safeRedirect, hasPendingAction, navigate]);
+    navigate(emailJustVerified ? "/account?verified=1" : "/account", { replace: true });
+  }, [authReady, user, isVerified, isAdmin, safeRedirect, hasPendingAction, emailJustVerified, navigate]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -295,6 +296,15 @@ export function LoginPage() {
           ? `Sign in to add ${pendingAction.productName} to your bag and continue.`
           : "Enter your details below to access your account."}
       </p>
+
+      {emailJustVerified && !error && !sessionNotice && (
+        <div className="ck-alert is-success mb-4 items-start" role="status">
+          <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            Your email address has been verified. Welcome to DAYMARK—sign in below to start shopping.
+          </span>
+        </div>
+      )}
 
       {(error || sessionNotice) && (
         <div className="ck-alert is-error mb-4 items-start" role="alert">
@@ -1033,3 +1043,169 @@ export function ResetPasswordPage() {
     </AuthSplitFrame>
   );
 }
+
+export function AuthActionPage() {
+  const { search, navigate, showToast } = useCart();
+  const { user, verifyEmailActionCode } = useAuth();
+  useRevealObserver("auth-action");
+
+  const params = new URLSearchParams(search);
+  const mode = params.get("mode") || "";
+  const oobCode = params.get("oobCode") || "";
+
+  const [status, setStatus] = useState<"verifying" | "verified" | "error">("verifying");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (mode !== "verifyEmail") return;
+    if (!oobCode) {
+      setStatus("error");
+      setErrorMsg("This verification link is missing a required code. Please request a new verification email.");
+      return;
+    }
+
+    let cancelled = false;
+    void verifyEmailActionCode(oobCode)
+      .then(() => {
+        if (cancelled) return;
+        setStatus("verified");
+        showToast("Email verified! Welcome to DAYMARK.");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setStatus("error");
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : "This verification link is invalid or has expired. Please request a new email."
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, oobCode, verifyEmailActionCode, showToast]);
+
+  if (mode === "resetPassword") {
+    return <ResetPasswordPage />;
+  }
+
+  if (mode === "verifyEmail") {
+    return (
+      <AuthSplitFrame
+        id="verifyEmailActionPage"
+        topActionLabel={user ? "My account" : "Sign in"}
+        topActionHref={user ? "/account" : "/login"}
+        eyebrow="01 / Email Verification"
+        headline={status === "verified" ? "You're all set." : "Confirming email."}
+        description="Welcome to DAYMARK specialty coffee—freshly roasted small-batch beans delivered to your door."
+        accentFooterLeftLabel="Account Status"
+        accentFooterLeftValue={
+          status === "verified" ? "Email verified" : status === "error" ? "Verification needed" : "Verifying…"
+        }
+        accentFooterRight={
+          <span className="auth-cup-badge" aria-hidden="true">
+            <Mail size={18} strokeWidth={1.9} />
+          </span>
+        }
+        footerMode="links"
+      >
+        {status === "verifying" && (
+          <div>
+            <h2 className="auth-card-title">Verifying your email…</h2>
+            <p className="auth-card-sub">
+              Please wait a moment while we confirm your email address with DAYMARK.
+            </p>
+            <div className="ck-alert is-info" role="status">
+              <Coffee size={18} className="shrink-0" aria-hidden="true" />
+              <span>Completing your verification…</span>
+            </div>
+          </div>
+        )}
+
+        {status === "verified" && (
+          <div>
+            <h2 className="auth-card-title">Email verified.</h2>
+            <p className="auth-card-sub">
+              Thank you for confirming your email address. Your DAYMARK account is now active.
+            </p>
+            <div className="ck-alert is-success mb-5 items-start" role="status">
+              <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Your email address has been verified successfully. Welcome to DAYMARK!
+              </span>
+            </div>
+            <div className="ck-fields">
+              <button
+                type="button"
+                className="auth-submit-btn"
+                onClick={() => navigate(user ? "/account" : "/login?verified=1")}
+              >
+                <span>{user ? "Go to my account" : "Sign in to DAYMARK"}</span>
+                <ArrowRight size={16} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="auth-social-btn"
+                onClick={() => navigate("/shop")}
+              >
+                <span>Shop all coffee</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {status === "error" && (
+          <div>
+            <h2 className="auth-card-title">Link expired or invalid</h2>
+            <p className="auth-card-sub">
+              We couldn&apos;t confirm your email address using this link.
+            </p>
+            <div className="ck-alert is-error mb-5 items-start" role="alert">
+              <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{errorMsg}</span>
+            </div>
+            <div className="ck-fields">
+              <button
+                type="button"
+                className="auth-submit-btn"
+                onClick={() => navigate(user ? "/account" : "/login")}
+              >
+                <span>{user ? "Resend from my account" : "Go to sign in"}</span>
+                <ArrowRight size={16} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+      </AuthSplitFrame>
+    );
+  }
+
+  return (
+    <AuthSplitFrame
+      id="authActionFallbackPage"
+      topActionLabel="Back to home"
+      topActionHref="/"
+      eyebrow="01 / Account Access"
+      headline="DAYMARK account."
+      description="Use the links sent to your inbox to verify your email or reset your password."
+      accentFooterLeftLabel="Account Security"
+      accentFooterLeftValue="Protected by Firebase Auth"
+      footerMode="links"
+    >
+      <h2 className="auth-card-title">Invalid action link</h2>
+      <p className="auth-card-sub">
+        This link is missing required information. Return to sign in to request a new email.
+      </p>
+      <button
+        type="button"
+        className="auth-submit-btn"
+        onClick={() => navigate("/login")}
+      >
+        <span>Back to sign in</span>
+        <ArrowRight size={16} aria-hidden="true" />
+      </button>
+    </AuthSplitFrame>
+  );
+}
+

@@ -47,6 +47,7 @@ export type RoutePath =
   | "/signup"
   | "/forgot-password"
   | "/reset-password"
+  | "/auth/action"
   | "/account"
   | "/admin"
   | "/admin/shipping";
@@ -158,6 +159,8 @@ function normalizeRoute(pathname: string): RoutePath {
       return "/forgot-password";
     case "/reset-password":
       return "/reset-password";
+    case "/auth/action":
+      return "/auth/action";
     case "/account":
       return "/account";
     case "/admin":

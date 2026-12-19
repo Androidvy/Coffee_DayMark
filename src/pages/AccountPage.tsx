@@ -40,7 +40,7 @@ const ORDER_STEPS: DeliveryStatus[] = [
 ];
 
 export function AccountPage() {
-  const { navigate, showToast, setSavedPincode } = useCart();
+  const { search, navigate, showToast, setSavedPincode } = useCart();
   const {
     user,
     authReady,
@@ -124,6 +124,21 @@ export function AccountPage() {
   useEffect(() => {
     void loadAccountData();
   }, [loadAccountData]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    if (params.get("verified") !== "1" || !authReady || !user) return;
+    void refreshAuthUser()
+      .then((verified) => {
+        if (verified) {
+          showToast("Email verified! Welcome to DAYMARK.");
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        navigate("/account", { replace: true });
+      });
+  }, [search, authReady, user, refreshAuthUser, showToast, navigate]);
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();

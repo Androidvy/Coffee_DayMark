@@ -45,6 +45,9 @@ const ForgotPasswordPage = lazy(() =>
 const ResetPasswordPage = lazy(() =>
   import("./pages/AuthPages").then((m) => ({ default: m.ResetPasswordPage }))
 );
+const AuthActionPage = lazy(() =>
+  import("./pages/AuthPages").then((m) => ({ default: m.AuthActionPage }))
+);
 const AccountPage = lazy(() =>
   import("./pages/AccountPage").then((m) => ({ default: m.AccountPage }))
 );
@@ -156,6 +159,9 @@ function DaymarkShell() {
       case "/reset-password":
         document.title = "Reset Password | DAYMARK";
         break;
+      case "/auth/action":
+        document.title = "Account Verification | DAYMARK";
+        break;
       case "/account":
         document.title = "My Account | DAYMARK";
         break;
@@ -187,7 +193,8 @@ function DaymarkShell() {
     route === "/login" ||
     route === "/signup" ||
     route === "/forgot-password" ||
-    route === "/reset-password";
+    route === "/reset-password" ||
+    route === "/auth/action";
   const isAdminRoute = route === "/admin" || route === "/admin/shipping";
   const showStoreChrome = !isStandaloneAuthRoute && !isAdminRoute;
 
@@ -220,6 +227,7 @@ function DaymarkShell() {
         {route === "/signup" && <SignupPage />}
         {route === "/forgot-password" && <ForgotPasswordPage />}
         {route === "/reset-password" && <ResetPasswordPage />}
+        {route === "/auth/action" && <AuthActionPage />}
         {route === "/account" && (
           <RequireAuth>
             <AccountPage />

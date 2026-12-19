@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
+  applyActionCode,
   confirmPasswordReset,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -49,6 +50,7 @@ interface AuthContextValue {
   requestPasswordReset: (email: string) => Promise<void>;
   verifyResetCode: (oobCode: string) => Promise<string>;
   confirmNewPassword: (oobCode: string, newPassword: string) => Promise<void>;
+  verifyEmailActionCode: (oobCode: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   refreshAuthUser: () => Promise<boolean>;
   verifyActiveAuthSession: (options?: {
@@ -99,9 +101,14 @@ export function formatFirebaseAuthError(error: unknown): string {
       return "Too many attempts. Please wait a moment before trying again.";
     case "auth/expired-action-code":
     case "auth/invalid-action-code":
-      return "This password reset link is invalid or has expired. Please request a new reset email.";
+      return "This link is invalid or has expired. Please request a new email.";
     case "auth/network-request-failed":
       return "Unable to reach Firebase Authentication right now. Please check your internet connection or disable browser blockers/extensions, then try again.";
+    case "auth/unauthorized-continue-uri":
+    case "auth/invalid-continue-uri":
+      return "This site domain is not authorized yet in Firebase Authentication. Add this domain under Authentication → Settings → Authorized domains.";
+    case "auth/unauthorized-domain":
+      return "This domain is not authorized for Google Sign-In. Add it in Firebase Console under Authentication → Settings → Authorized domains.";
     default:
       return error instanceof Error ? error.message : "Authentication failed. Please try again.";
   }
@@ -140,6 +147,8 @@ async function ensureFreshVerifiedToken(
     return { verified: false };
   }
 }
+
+const inFlightVerifyCodeCalls = new Map<string, Promise<void>>();
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -358,7 +367,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (displayName.trim()) {
           await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 100) });
         }
-        await sendEmailVerification(cred.user).catch(() => undefined);
+        await sendEmailVerification(cred.user, {
+          url: `${window.location.origin}/login?verified=1`,
+        }).catch(async (err) => {
+          const code = (err as { code?: unknown })?.code;
+          if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {
+            await sendEmailVerification(cred.user).catch(() => undefined);
+          }
+        });
         setUser(cred.user);
         await hydrateUserState(cred.user, false);
         return cred.user;
@@ -370,11 +386,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const requestPasswordReset = useCallback(async (email: string) => {
+    const trimmed = email.trim();
     try {
-      await sendPasswordResetEmail(auth, email.trim(), {
+      await sendPasswordResetEmail(auth, trimmed, {
         url: `${window.location.origin}/login`,
       });
     } catch (error) {
+      const code = (error as { code?: unknown })?.code;
+      if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {
+        // Fallback for dynamic preview domains (e.g., Vercel preview URLs) not yet allowlisted
+        try {
+          await sendPasswordResetEmail(auth, trimmed);
+          return;
+        } catch (fallbackError) {
+          throw createAuthError(fallbackError);
+        }
+      }
       throw createAuthError(error);
     }
   }, []);
@@ -395,12 +422,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const verifyEmailActionCode = useCallback(
+    async (oobCode: string) => {
+      const existing = inFlightVerifyCodeCalls.get(oobCode);
+      if (existing) {
+        await existing;
+        return;
+      }
+
+      const task = (async () => {
+        try {
+          await applyActionCode(auth, oobCode);
+          if (auth.currentUser) {
+            await reload(auth.currentUser).catch(() => undefined);
+            await hydrateUserState(auth.currentUser, true, false).catch(() => undefined);
+            setUser(auth.currentUser);
+          }
+        } catch (error) {
+          inFlightVerifyCodeCalls.delete(oobCode);
+          throw createAuthError(error);
+        }
+      })();
+
+      inFlightVerifyCodeCalls.set(oobCode, task);
+      await task;
+    },
+    [hydrateUserState]
+  );
+
   const resendVerificationEmail = useCallback(async () => {
-    if (!auth.currentUser) throw new Error("Sign in first to resend verification.");
+    const active = auth.currentUser;
+    if (!active) throw new Error("Sign in first to resend verification.");
     try {
-      await sendEmailVerification(auth.currentUser);
+      await sendEmailVerification(active, {
+        url: `${window.location.origin}/account?verified=1`,
+      });
     } catch (error) {
-      throw new Error(formatFirebaseAuthError(error));
+      const code = (error as { code?: unknown })?.code;
+      if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {
+        try {
+          await sendEmailVerification(active);
+          return;
+        } catch (fallbackError) {
+          throw createAuthError(fallbackError);
+        }
+      }
+      throw createAuthError(error);
     }
   }, []);
 
@@ -472,6 +539,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         requestPasswordReset,
         verifyResetCode,
         confirmNewPassword,
+        verifyEmailActionCode,
         resendVerificationEmail,
         refreshAuthUser,
         verifyActiveAuthSession,

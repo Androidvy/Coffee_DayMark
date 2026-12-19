@@ -2899,7 +2899,10 @@ button { font-family: inherit; }
   font-size: .875rem;
   line-height: 1.45;
   border: 1px solid var(--dm-line);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
+.ck-alert > div { min-width: 0; flex: 1 1 auto; }
 .ck-alert svg { flex-shrink: 0; margin-top: 2px; }
 .ck-alert.is-info { background: var(--dm-sand); color: var(--dm-ink); }
 .ck-alert.is-success { background: #eaf2ec; border-color: #b7d2bf; color: var(--dm-green); }
@@ -3327,11 +3330,17 @@ button { font-family: inherit; }
 .auth-accent-card {
   background: var(--dm-yellow);
   border-radius: 8px;
-  padding: 2.25rem;
+  padding: 1.5rem;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 3rem;
+  gap: 2.25rem;
+}
+@media (min-width: 576px) {
+  .auth-accent-card {
+    padding: 2.25rem;
+    gap: 3rem;
+  }
 }
 @media (min-width: 768px) {
   .auth-accent-card {
@@ -3400,7 +3409,10 @@ button { font-family: inherit; }
   background: #FFFDF9;
   border: 1px solid var(--dm-line);
   border-radius: 8px;
-  padding: 2.25rem;
+  padding: 1.5rem;
+}
+@media (min-width: 576px) {
+  .auth-form-card { padding: 2.25rem; }
 }
 @media (min-width: 768px) {
   .auth-form-card { padding: 2.75rem; }
@@ -3417,6 +3429,7 @@ button { font-family: inherit; }
   font-size: .9375rem;
   color: var(--dm-muted);
   margin: 0 0 1.65rem;
+  overflow-wrap: anywhere;
 }
 .auth-hint {
   font-size: .78rem;

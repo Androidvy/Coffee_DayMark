@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <title>Verify Your Email Address – DAYMARK</title>
+  <!--
+    Email Template: Verify Your Email Address – DAYMARK
+    Recommended Sender: DAYMARK <noreply@daymark.in>
+    Subject: Verify Your Email Address – DAYMARK
+    Placeholders:
+      {{CUSTOMER_NAME}}    - Optional customer first name (fallback: "Coffee Lover")
+      {{VERIFICATION_URL}} - Firebase Auth verification action link
+  -->
+</head>
+<body style="margin:0;padding:0;background-color:#FBF8EF;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;color:#26231B;-webkit-font-smoothing:antialiased;">
+  <!-- Hidden preheader text -->
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
+    Welcome to DAYMARK. Verify your email address to complete your account setup and start shopping small-batch coffee.
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#FBF8EF;width:100%;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <!-- Main Container -->
+        <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;background-color:#FFFFFF;border:1px solid #E6DFCF;border-radius:14px;overflow:hidden;">
+          <!-- Brand Header -->
+          <tr>
+            <td style="background-color:#243A30;padding:28px 36px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="left" valign="middle">
+                    <a href="https://coffee-day-mark.vercel.app/" target="_blank" style="text-decoration:none;display:inline-block;">
+                      <span style="display:inline-block;width:10px;height:10px;background-color:#FDC244;border-radius:50%;vertical-align:middle;margin-right:10px;"></span>
+                      <span style="font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:20px;font-weight:800;letter-spacing:0.14em;color:#FBF8EF;vertical-align:middle;">DAYMARK</span>
+                    </a>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="font-size:11px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:#FDC244;">Specialty Coffee</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Accent Bar -->
+          <tr>
+            <td style="height:4px;background-color:#FDC244;font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+
+          <!-- Body Content -->
+          <tr>
+            <td style="padding:40px 36px 32px 36px;">
+              <p style="margin:0 0 8px 0;font-size:12px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#6B6558;">
+                Welcome to Daymark
+              </p>
+              <h1 style="margin:0 0 18px 0;font-size:28px;line-height:1.2;font-weight:800;color:#26231B;letter-spacing:-0.02em;">
+                Verify your email address.
+              </h1>
+              <p style="margin:0 0 16px 0;font-size:15px;line-height:1.65;color:#26231B;">
+                Hi {{CUSTOMER_NAME}},
+              </p>
+              <p style="margin:0 0 28px 0;font-size:15px;line-height:1.65;color:#6B6558;">
+                Thanks for joining <strong style="color:#26231B;">DAYMARK</strong>. Please confirm your email address below to activate your account, save your coffee preferences, and place orders for freshly roasted small-batch coffee.
+              </p>
+
+              <!-- Primary CTA Button -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 28px 0;">
+                <tr>
+                  <td align="center" bgcolor="#243A30" style="border-radius:999px;">
+                    <a
+                      href="{{VERIFICATION_URL}}"
+                      target="_blank"
+                      style="display:inline-block;padding:15px 32px;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;color:#FBF8EF;text-decoration:none;border-radius:999px;letter-spacing:0.01em;"
+                    >
+                      Verify Email Address
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 10px 0;font-size:13px;line-height:1.6;color:#6B6558;">
+                For your security, this verification link will expire automatically after use. After confirming, you will be redirected back to DAYMARK.
+              </p>
+              <p style="margin:0;font-size:13px;line-height:1.6;color:#6B6558;">
+                If you didn&apos;t create a DAYMARK account, you can safely ignore this email.
+              </p>
+            </td>
+          </tr>
+
+          <!-- Subtle Divider -->
+          <tr>
+            <td style="padding:0 36px;">
+              <div style="border-top:1px solid #E6DFCF;font-size:0;line-height:0;">&nbsp;</div>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:22px 36px 28px 36px;background-color:#FAF6EC;">
+              <p style="margin:0 0 6px 0;font-size:13px;font-weight:700;color:#243A30;letter-spacing:0.04em;">
+                DAYMARK &middot; Small-batch coffee for better mornings.
+              </p>
+              <p style="margin:0;font-size:12px;line-height:1.5;color:#6B6558;">
+                &copy; 2026 Daymark Coffee. All rights reserved.<br />
+                <a href="https://coffee-day-mark.vercel.app/" target="_blank" style="color:#243A30;text-decoration:underline;">coffee-day-mark.vercel.app</a>
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
