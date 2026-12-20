@@ -133,7 +133,7 @@ export const PRODUCTS: Product[] = [
     price: 890,
     roast: "light",
     bg: "#F3B995",
-    image: "/src/assets/images/sunbreak_coffee_bag_1797605640347.jpg",
+    image: "/src/assets/images/sunbreak_coffee_bag_1797605640347.webp",
     additionalImages: [],
     fallbackImage: "/images/canopy.svg",
     description:
@@ -153,7 +153,7 @@ export const PRODUCTS: Product[] = [
     price: 685,
     roast: "medium",
     bg: "#AFC6D8",
-    image: "/src/assets/images/highland_coffee_bag_1797605639045.jpg",
+    image: "/src/assets/images/highland_coffee_bag_1797605639045.webp",
     additionalImages: [],
     fallbackImage: "/images/afterglow.svg",
     description:
@@ -173,7 +173,7 @@ export const PRODUCTS: Product[] = [
     price: 540,
     roast: "light",
     bg: "#E9D8B4",
-    image: "/src/assets/images/daybreak_coffee_bag_1797605641825.jpg",
+    image: "/src/assets/images/daybreak_coffee_bag_1797605641825.webp",
     additionalImages: [],
     fallbackImage: "/images/first-light.svg",
     description:
@@ -193,7 +193,7 @@ export const PRODUCTS: Product[] = [
     price: 695,
     roast: "decaf",
     bg: "#D8B4B8",
-    image: "/src/assets/images/stillness_coffee_bag_1797605640198.jpg",
+    image: "/src/assets/images/stillness_coffee_bag_1797605640198.webp",
     additionalImages: [],
     fallbackImage: "/images/night-shift.svg",
     description:

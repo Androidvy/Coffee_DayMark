@@ -33,6 +33,32 @@ import {
 const CART_KEY = "daymark-cart";
 const LAST_ORDER_KEY = "daymark-last-order";
 const SAVED_PIN_KEY = "daymark-dest-pincode";
+const STOREFRONT_META_CACHE_KEY = "daymark-storefront-meta-v1";
+
+interface StorefrontMetaCache {
+  categories?: CategoryRecord[];
+  origins?: OriginRecord[];
+  siteContent?: SiteContentRecord;
+  shippingConfig?: PublicShippingConfig;
+}
+
+function readStorefrontMetaCache(): StorefrontMetaCache {
+  try {
+    const raw = window.sessionStorage.getItem(STOREFRONT_META_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as StorefrontMetaCache) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStorefrontMetaCache(patch: StorefrontMetaCache): void {
+  try {
+    const prev = readStorefrontMetaCache();
+    window.sessionStorage.setItem(STOREFRONT_META_CACHE_KEY, JSON.stringify({ ...prev, ...patch }));
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 export type RoutePath =
   | "/"
@@ -213,10 +239,17 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [route, setRoute] = useState<RoutePath>(() => normalizeRoute(window.location.pathname));
   const [search, setSearch] = useState<string>(() => window.location.search);
 
+  const initialMeta = useMemo(() => readStorefrontMetaCache(), []);
   const [products, setProducts] = useState<CatalogProduct[]>([]);
-  const [categories, setCategories] = useState<CategoryRecord[]>(DEFAULT_CATEGORIES);
-  const [origins, setOrigins] = useState<OriginRecord[]>(DEFAULT_ORIGINS);
-  const [siteContent, setSiteContent] = useState<SiteContentRecord>(DEFAULT_SITE_CONTENT);
+  const [categories, setCategories] = useState<CategoryRecord[]>(() =>
+    initialMeta.categories?.length ? initialMeta.categories : DEFAULT_CATEGORIES
+  );
+  const [origins, setOrigins] = useState<OriginRecord[]>(() =>
+    initialMeta.origins?.length ? initialMeta.origins : DEFAULT_ORIGINS
+  );
+  const [siteContent, setSiteContent] = useState<SiteContentRecord>(
+    () => initialMeta.siteContent ?? DEFAULT_SITE_CONTENT
+  );
   const [reviews, setReviews] = useState<ReviewRecord[]>([]);
   const [reviewsLoaded, setReviewsLoaded] = useState(false);
   const [reviewsError, setReviewsError] = useState<string | null>(null);
@@ -228,7 +261,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [cartSyncedUid, setCartSyncedUid] = useState<string | null>(null);
   const [lastOrder, setLastOrder] = useState<OrderRecord | null>(loadLastOrder);
   const [savedPincode, setSavedPincodeState] = useState<string>(loadSavedPincode);
-  const [shippingConfig, setShippingConfig] = useState<PublicShippingConfig>(INITIAL_PUBLIC_CONFIG);
+  const [shippingConfig, setShippingConfig] = useState<PublicShippingConfig>(
+    () => initialMeta.shippingConfig ?? INITIAL_PUBLIC_CONFIG
+  );
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [bumpKey, setBumpKey] = useState(0);
@@ -244,6 +279,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     try {
       const cfg = await fetchPublicShippingConfig();
       setShippingConfig(cfg);
+      writeStorefrontMetaCache({ shippingConfig: cfg });
     } catch {
       /* keep defaults when offline */
     }
@@ -257,21 +293,18 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         fetchSiteContentFromFirestore().catch(() => null),
       ]);
 
-      if (remoteCats.length > 0) {
-        setCategories(remoteCats);
-      } else {
-        setCategories(DEFAULT_CATEGORIES);
-      }
-      if (remoteOrigins.length > 0) {
-        setOrigins(remoteOrigins);
-      } else {
-        setOrigins(DEFAULT_ORIGINS);
-      }
-      if (remoteContent) {
-        setSiteContent(remoteContent);
-      } else {
-        setSiteContent(DEFAULT_SITE_CONTENT);
-      }
+      const nextCats = remoteCats.length > 0 ? remoteCats : DEFAULT_CATEGORIES;
+      const nextOrigins = remoteOrigins.length > 0 ? remoteOrigins : DEFAULT_ORIGINS;
+      const nextContent = remoteContent ?? DEFAULT_SITE_CONTENT;
+
+      setCategories(nextCats);
+      setOrigins(nextOrigins);
+      setSiteContent(nextContent);
+      writeStorefrontMetaCache({
+        categories: nextCats,
+        origins: nextOrigins,
+        siteContent: nextContent,
+      });
     } catch (err) {
       setCatalogError(err instanceof Error ? err.message : "Could not load storefront metadata.");
     }

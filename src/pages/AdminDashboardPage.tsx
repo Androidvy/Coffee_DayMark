@@ -1,16 +1,21 @@
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   Archive,
   ArrowRight,
   Bell,
   Calendar,
   CheckCircle2,
   Database,
+  Eye,
+  EyeOff,
   FileText,
   FolderTree,
   ImagePlus,
+  IndianRupee,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Menu,
   MessageSquare,
@@ -20,9 +25,13 @@ import {
   ReceiptText,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
+  ShoppingBag,
   Sliders,
+  Star,
   Trash2,
+  TrendingUp,
   Truck,
   UserRound,
   Users,
@@ -39,6 +48,7 @@ import { formatPrice, formatWeightGrams, INDIAN_STATES, type RoastType } from ".
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
+import { RouteSkeleton } from "../components/RouteSkeleton";
 import { ADMIN_BOOTSTRAP_EMAIL, toSlugId } from "../lib/firebase";
 import {
   addAdminMember,
@@ -57,7 +67,9 @@ import {
   saveProductAdmin,
   saveSiteContentAdmin,
   seedInitialCatalogToFirestore,
+  subscribeAllOrdersAdmin,
   updateOrderStatusAdmin,
+  updateReviewApprovedAdmin,
   uploadImageToStorage,
   type AdminMemberRecord,
   type AdminOrderRecord,
@@ -74,6 +86,9 @@ import {
   resetFrontendSettings,
   saveFrontendSettings,
 } from "../services/shippingApi";
+import { AdminRevenueChart } from "../components/admin/AdminRevenueChart";
+import { AdminOrderDetailModal } from "../components/admin/AdminOrderDetailModal";
+import { AdminCustomerDetailModal } from "../components/admin/AdminCustomerDetailModal";
 
 export type DashboardTab =
   | "overview"
@@ -153,36 +168,74 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     refreshShippingConfig,
     showToast,
   } = useCart();
-  const { user, authReady, isVerified, isAdmin, logout } = useAuth();
+  const { user, authReady, isVerified, isAdmin, profile, updateProfileData, logout } = useAuth();
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(defaultTab);
   const [inventorySubTab, setInventorySubTab] = useState<InventorySubTab>("products");
   const [shippingSubTab, setShippingSubTab] = useState<ShippingSubTab>("general");
-  const [chartMetric, setChartMetric] = useState<"revenue" | "orders">("revenue");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
 
   // Admin Workspace State
   const [loadingAdminData, setLoadingAdminData] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
   const [seedingCatalog, setSeedingCatalog] = useState(false);
   const [seedingStatus, setSeedingStatus] = useState<string>("");
 
   // Orders & Customers & Reviews & Admins
   const [orders, setOrders] = useState<AdminOrderRecord[]>([]);
   const [orderFilter, setOrderFilter] = useState<"all" | DeliveryStatus>("all");
+  const [orderSearch, setOrderSearch] = useState("");
   const [trackingDrafts, setTrackingDrafts] = useState<Record<string, string>>({});
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+
   const [customers, setCustomers] = useState<CustomerProfile[]>([]);
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [selectedCustomer, setSelectedCustomer] = useState<CustomerProfile | null>(null);
+
   const [adminReviews, setAdminReviews] = useState<ReviewRecord[]>([]);
+  const [reviewFilter, setReviewFilter] = useState<"all" | "approved" | "hidden">("all");
+  const [reviewSearch, setReviewSearch] = useState("");
+  const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<string | null>(null);
+
   const [adminsList, setAdminsList] = useState<AdminMemberRecord[]>([]);
   const [newAdminUid, setNewAdminUid] = useState("");
   const [newAdminEmail, setNewAdminEmail] = useState("");
 
+  // Admin own profile editor
+  const [adminProfileName, setAdminProfileName] = useState("");
+  const [adminProfilePhone, setAdminProfilePhone] = useState("");
+  const [adminProfilePin, setAdminProfilePin] = useState("");
+  const [adminProfilePref, setAdminProfilePref] = useState<"whole-bean" | "ground">("whole-bean");
+  const [savingAdminProfile, setSavingAdminProfile] = useState(false);
+
   // Products CRUD
   const [editingProduct, setEditingProduct] = useState<CatalogProduct | null>(null);
   const [savingProduct, setSavingProduct] = useState(false);
+  const [togglingProductId, setTogglingProductId] = useState<string | null>(null);
+  const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
+  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<CatalogProduct | null>(null);
+  const [inventoryFeedback, setInventoryFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [multiUploadLabel, setMultiUploadLabel] = useState<string | null>(null);
   const [extraImageUrlInput, setExtraImageUrlInput] = useState("");
+  const productFormRef = useRef<HTMLFormElement | null>(null);
+  const productNameInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openEditProduct = useCallback((prod: CatalogProduct) => {
+    setInventorySubTab("products");
+    setInventoryFeedback(null);
+    setEditingProduct({ ...prod });
+    window.requestAnimationFrame(() => {
+      productFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      window.setTimeout(() => {
+        productNameInputRef.current?.focus({ preventScroll: true });
+      }, 220);
+    });
+  }, []);
 
   // Categories & Origins CRUD
   const [catForm, setCatForm] = useState<CategoryRecord>({
@@ -237,28 +290,72 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     }
   }, [products, simProductId]);
 
+  useEffect(() => {
+    setAdminProfileName(profile?.displayName || user?.displayName || "");
+    setAdminProfilePhone(profile?.phone || "");
+    setAdminProfilePin(profile?.defaultPincode || "");
+    setAdminProfilePref(profile?.coffeePreference === "ground" ? "ground" : "whole-bean");
+  }, [profile, user]);
+
   const loadAdminWorkspace = useCallback(async () => {
     if (!user || !isVerified || !isAdmin) return;
     setLoadingAdminData(true);
+    setAdminError(null);
     try {
-      const [ordersRes, customersRes, reviewsRes, adminsRes, shippingRes] = await Promise.all([
-        fetchAllOrdersAdmin().catch(() => []),
-        fetchAllCustomersAdmin().catch(() => []),
-        fetchAllReviewsAdmin().catch(() => []),
-        fetchAdminsList().catch(() => []),
+      const results = await Promise.allSettled([
+        fetchAllOrdersAdmin(),
+        fetchAllCustomersAdmin(),
+        fetchAllReviewsAdmin(),
+        fetchAdminsList(),
         fetchFrontendShippingSettings(),
       ]);
-      setOrders(ordersRes);
-      const nextTracking: Record<string, string> = {};
-      ordersRes.forEach((o) => {
-        nextTracking[o.id] = o.trackingNumber || "";
-      });
-      setTrackingDrafts(nextTracking);
-      setCustomers(customersRes);
-      setAdminReviews(reviewsRes);
-      setAdminsList(adminsRes);
-      setShippingDraft(shippingRes);
-      setBlockedText(shippingRes.blockedPincodes.join(", "));
+
+      const errors: string[] = [];
+
+      if (results[0].status === "fulfilled") {
+        const ordersRes = results[0].value;
+        setOrders(ordersRes);
+        setTrackingDrafts((prev) => {
+          const next = { ...prev };
+          ordersRes.forEach((o) => {
+            if (next[o.id] === undefined) next[o.id] = o.trackingNumber || "";
+          });
+          return next;
+        });
+      } else {
+        errors.push("orders");
+      }
+
+      if (results[1].status === "fulfilled") {
+        setCustomers(results[1].value);
+      } else {
+        errors.push("customers");
+      }
+
+      if (results[2].status === "fulfilled") {
+        setAdminReviews(results[2].value);
+      } else {
+        errors.push("reviews");
+      }
+
+      if (results[3].status === "fulfilled") {
+        setAdminsList(results[3].value);
+      } else {
+        errors.push("admin team");
+      }
+
+      if (results[4].status === "fulfilled") {
+        setShippingDraft(results[4].value);
+        setBlockedText(results[4].value.blockedPincodes.join(", "));
+      } else {
+        errors.push("shipping rules");
+      }
+
+      if (errors.length > 0) {
+        setAdminError(
+          `Could not load ${errors.join(", ")} from Firestore. Please check your connection and retry.`
+        );
+      }
     } finally {
       setLoadingAdminData(false);
     }
@@ -274,6 +371,22 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   useEffect(() => {
     if (user && isVerified && isAdmin) {
       void loadAdminWorkspace();
+      const unsubOrders = subscribeAllOrdersAdmin(
+        (liveOrders) => {
+          setOrders(liveOrders);
+          setTrackingDrafts((prev) => {
+            const next = { ...prev };
+            liveOrders.forEach((o) => {
+              if (next[o.id] === undefined) next[o.id] = o.trackingNumber || "";
+            });
+            return next;
+          });
+        },
+        () => {
+          setAdminError((prev) => prev || "Live order sync paused. Click refresh to reconnect.");
+        }
+      );
+      return () => unsubOrders();
     } else {
       setOrders([]);
       setCustomers([]);
@@ -281,6 +394,9 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       setAdminsList([]);
       setShippingDraft(null);
       setEditingProduct(null);
+      setSelectedOrderId(null);
+      setSelectedCustomer(null);
+      setAdminError(null);
     }
   }, [user, isVerified, isAdmin, loadAdminWorkspace]);
 
@@ -293,12 +409,13 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     []
   );
 
-  // KPI Metrics & Weekly Trend
+  // KPI Metrics
   const stats = useMemo(() => {
     const revenue = orders.reduce((sum, o) => sum + (o.finalTotal || 0), 0);
     const avgOrder = orders.length > 0 ? Math.round(revenue / orders.length) : 0;
     const lowStockProducts = products.filter((p) => !p.isAvailable || p.stock <= 8);
     const pendingOrders = orders.filter((o) => o.deliveryStatus !== "Delivered").length;
+    const hiddenReviews = adminReviews.filter((r) => !r.approved).length;
     return {
       productCount: products.length,
       lowStock: lowStockProducts.length,
@@ -308,51 +425,73 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       revenue,
       avgOrder,
       customerCount: customers.length,
+      hiddenReviews,
     };
-  }, [orders, products, customers]);
+  }, [orders, products, customers, adminReviews]);
 
-  const weeklyBars = useMemo(() => {
-    const labels = ["M", "T", "W", "T", "F", "S", "S"];
-    const buckets = labels.map((label, idx) => ({ label, dayIndex: idx, revenue: 0, orders: 0 }));
-
-    orders.forEach((order) => {
-      const dt = new Date(order.createdAt);
-      if (Number.isNaN(dt.getTime())) return;
-      const monIdx = (dt.getDay() + 6) % 7; // Convert Sun=0..Sat=6 -> Mon=0..Sun=6
-      buckets[monIdx].revenue += order.finalTotal || 0;
-      buckets[monIdx].orders += 1;
-    });
-
-    const maxVal = Math.max(
-      1,
-      ...buckets.map((b) => (chartMetric === "revenue" ? b.revenue : b.orders))
-    );
-    let peakIdx = 0;
-    buckets.forEach((b, i) => {
-      const v = chartMetric === "revenue" ? b.revenue : b.orders;
-      const best = chartMetric === "revenue" ? buckets[peakIdx].revenue : buckets[peakIdx].orders;
-      if (v > best) peakIdx = i;
-    });
-
-    return { buckets, maxVal, peakIdx };
-  }, [orders, chartMetric]);
+  const selectedOrder = useMemo(
+    () => (selectedOrderId ? orders.find((o) => o.id === selectedOrderId) || null : null),
+    [orders, selectedOrderId]
+  );
 
   const filteredOrders = useMemo(() => {
-    if (orderFilter === "all") return orders;
-    return orders.filter((o) => o.deliveryStatus === orderFilter);
-  }, [orders, orderFilter]);
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderFilter !== "all" && o.deliveryStatus !== orderFilter) return false;
+      if (!q) return true;
+      const hay = `${o.orderNumber} ${o.address.firstName} ${o.address.lastName} ${o.email} ${o.trackingNumber || ""} ${o.address.postal}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [orders, orderFilter, orderSearch]);
 
   const customerOrderStats = useMemo(() => {
-    const map = new Map<string, { count: number; total: number }>();
+    const byUid = new Map<string, { count: number; total: number }>();
+    const byEmail = new Map<string, { count: number; total: number }>();
     orders.forEach((o) => {
-      if (!o.userId) return;
-      const cur = map.get(o.userId) || { count: 0, total: 0 };
-      cur.count += 1;
-      cur.total += o.finalTotal || 0;
-      map.set(o.userId, cur);
+      if (o.userId) {
+        const cur = byUid.get(o.userId) || { count: 0, total: 0 };
+        cur.count += 1;
+        cur.total += o.finalTotal || 0;
+        byUid.set(o.userId, cur);
+      }
+      const em = (o.email || "").trim().toLowerCase();
+      if (em) {
+        const cur = byEmail.get(em) || { count: 0, total: 0 };
+        cur.count += 1;
+        cur.total += o.finalTotal || 0;
+        byEmail.set(em, cur);
+      }
     });
-    return map;
+    return { byUid, byEmail };
   }, [orders]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter((c) => {
+      const hay = `${c.displayName || ""} ${c.email || ""} ${c.phone || ""} ${c.defaultPincode || ""}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [customers, customerSearch]);
+
+  const getCustomerOrders = useCallback(
+    (c: CustomerProfile) => {
+      const em = (c.email || "").trim().toLowerCase();
+      return orders.filter((o) => o.userId === c.uid || (em && (o.email || "").trim().toLowerCase() === em));
+    },
+    [orders]
+  );
+
+  const filteredReviews = useMemo(() => {
+    const q = reviewSearch.trim().toLowerCase();
+    return adminReviews.filter((r) => {
+      if (reviewFilter === "approved" && !r.approved) return false;
+      if (reviewFilter === "hidden" && r.approved) return false;
+      if (!q) return true;
+      const hay = `${r.title} ${r.quote} ${r.author} ${r.city} ${r.productName}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [adminReviews, reviewFilter, reviewSearch]);
 
   // Handlers
   const selectTab = (tab: DashboardTab) => {
@@ -504,49 +643,87 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
 
   const handleSaveProduct = async (e: FormEvent) => {
     e.preventDefault();
+    if (savingProduct) return;
     if (!editingProduct || !editingProduct.name.trim()) {
-      showToast("Enter a coffee product name.");
+      const msg = "Enter a coffee product name before saving.";
+      setInventoryFeedback({ type: "error", message: msg });
+      showToast(msg);
+      return;
+    }
+    if (!Number.isFinite(editingProduct.price) || editingProduct.price < 1) {
+      const msg = "Enter a valid price of at least ₹1.";
+      setInventoryFeedback({ type: "error", message: msg });
+      showToast(msg);
       return;
     }
     setSavingProduct(true);
+    setInventoryFeedback(null);
     try {
-      await saveProductAdmin(editingProduct);
+      const saved = await saveProductAdmin(editingProduct);
       await refreshStorefront();
       setEditingProduct(null);
-      showToast(`Saved "${editingProduct.name}" to Firestore.`);
+      const msg = `Saved "${saved.name}" to Firestore. Inventory and storefront are updated.`;
+      setInventoryFeedback({ type: "success", message: msg });
+      showToast(msg);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not save product.");
+      const msg = err instanceof Error ? err.message : "Could not save product to Firestore.";
+      setInventoryFeedback({ type: "error", message: msg });
+      showToast(msg);
     } finally {
       setSavingProduct(false);
     }
   };
 
   const handleToggleProductAvailability = async (prod: CatalogProduct) => {
+    if (togglingProductId) return;
     if (prod.stock <= 0 && !prod.isAvailable) {
-      showToast("Increase stock above 0 before marking available.");
-      setEditingProduct(prod);
+      const msg = `Increase stock for "${prod.name}" above 0 before marking available.`;
+      setInventoryFeedback({ type: "error", message: msg });
+      showToast(msg);
+      openEditProduct(prod);
       return;
     }
+    setTogglingProductId(prod.id);
+    setInventoryFeedback(null);
     try {
       await saveProductAdmin({
         ...prod,
         isAvailable: !prod.isAvailable,
       });
-      showToast(
-        `${prod.name} marked ${!prod.isAvailable ? "available" : "unavailable"} on Shop.`
-      );
+      await refreshStorefront();
+      const msg = `"${prod.name}" marked ${!prod.isAvailable ? "available" : "unavailable"} on the storefront.`;
+      setInventoryFeedback({ type: "success", message: msg });
+      showToast(msg);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not update availability.");
+      const msg = err instanceof Error ? err.message : "Could not update product availability.";
+      setInventoryFeedback({ type: "error", message: msg });
+      showToast(msg);
+    } finally {
+      setTogglingProductId(null);
     }
   };
 
-  const handleDeleteProduct = async (prod: CatalogProduct) => {
+  const handleDeleteProductConfirmed = async () => {
+    if (!confirmDeleteProduct || deletingProductId) return;
+    const prod = confirmDeleteProduct;
+    setDeletingProductId(prod.id);
+    setInventoryFeedback(null);
     try {
       await deleteProductAdmin(prod.id, prod.storagePath, prod.additionalStoragePaths);
       await refreshStorefront();
-      showToast(`Deleted "${prod.name}".`);
+      if (editingProduct?.id === prod.id) {
+        setEditingProduct(null);
+      }
+      setConfirmDeleteProduct(null);
+      const msg = `Deleted "${prod.name}" from Firestore.`;
+      setInventoryFeedback({ type: "success", message: msg });
+      showToast(msg);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not delete product.");
+      const msg = err instanceof Error ? err.message : "Could not delete product.";
+      setInventoryFeedback({ type: "error", message: msg });
+      showToast(msg);
+    } finally {
+      setDeletingProductId(null);
     }
   };
 
@@ -621,10 +798,18 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     }
   };
 
-  const handleOrderUpdate = async (order: AdminOrderRecord, nextStatus: DeliveryStatus) => {
-    const tracking = trackingDrafts[order.id] ?? order.trackingNumber ?? "";
+  const handleOrderUpdate = async (
+    order: AdminOrderRecord,
+    nextStatus: DeliveryStatus,
+    trackingOverride?: string
+  ) => {
+    const tracking =
+      typeof trackingOverride === "string"
+        ? trackingOverride
+        : (trackingDrafts[order.id] ?? order.trackingNumber ?? "");
     try {
       await updateOrderStatusAdmin(order.id, nextStatus, tracking);
+      setTrackingDrafts((prev) => ({ ...prev, [order.id]: tracking }));
       setOrders((prev) =>
         prev.map((o) =>
           o.id === order.id ? { ...o, deliveryStatus: nextStatus, trackingNumber: tracking } : o
@@ -633,6 +818,52 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       showToast(`Order ${order.orderNumber} updated to ${nextStatus}.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not update order status.");
+    }
+  };
+
+  const handleToggleFeaturedProduct = (productId: string) => {
+    setContentDraft((prev) => {
+      const current = prev.featuredProductIds || [];
+      if (current.includes(productId)) {
+        return { ...prev, featuredProductIds: current.filter((id) => id !== productId) };
+      }
+      if (current.length >= 4) {
+        showToast("Select up to 4 featured coffees for the homepage.");
+        return prev;
+      }
+      return { ...prev, featuredProductIds: [...current, productId] };
+    });
+  };
+
+  const handleToggleReviewApproved = async (rev: ReviewRecord) => {
+    const next = !rev.approved;
+    try {
+      await updateReviewApprovedAdmin(rev.id, next);
+      setAdminReviews((prev) =>
+        prev.map((r) => (r.id === rev.id ? { ...r, approved: next } : r))
+      );
+      await refreshStorefront();
+      showToast(next ? "Review published to storefront." : "Review hidden from storefront.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not update review visibility.");
+    }
+  };
+
+  const handleSaveAdminProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingAdminProfile(true);
+    try {
+      await updateProfileData({
+        displayName: adminProfileName.trim(),
+        phone: adminProfilePhone.trim(),
+        defaultPincode: adminProfilePin.trim(),
+        coffeePreference: adminProfilePref,
+      });
+      showToast("Admin profile updated.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not update profile.");
+    } finally {
+      setSavingAdminProfile(false);
     }
   };
 
@@ -702,13 +933,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   };
 
   if (!authReady || !user) {
-    return (
-      <main className="route-fallback">
-        <div className="dm-container">
-          <div className="route-fallback-bar" />
-        </div>
-      </main>
-    );
+    return <RouteSkeleton route="/admin" />;
   }
 
   // Strictly block non-admin or unverified authenticated users
@@ -833,7 +1058,10 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                 onClick={() => selectTab(item.id)}
               >
                 <Icon size={17} strokeWidth={1.9} aria-hidden="true" />
-                <span>{item.label}</span>
+                <span className="flex-1 truncate">{item.label}</span>
+                {typeof item.count === "number" && (
+                  <span className="admin-nav-count tabular-nums">{item.count}</span>
+                )}
               </button>
             );
           })}
@@ -841,11 +1069,11 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
 
         <div className="admin-sidebar-foot">
           <div className="admin-roastery-box">
-            <span className="admin-roastery-label">Roastery Status</span>
+            <span className="admin-roastery-label">Store Connection</span>
             <p className="admin-roastery-value">
-              <span className="admin-status-dot" aria-hidden="true" />
+              <CheckCircle2 size={14} className="text-[#243A30] shrink-0" aria-hidden="true" />
               <span>
-                {hasFirestoreCatalog ? "Firestore Live" : "Default Catalog"} · Mon–Thu
+                {hasFirestoreCatalog ? "Firestore synced" : "Catalog setup pending"}
               </span>
             </p>
           </div>
@@ -952,6 +1180,24 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
         </header>
 
         <main className="admin-canvas">
+          {adminError && (
+            <div className="ck-alert is-error mb-5" role="alert">
+              <AlertCircle size={18} aria-hidden="true" />
+              <div className="flex flex-wrap items-center justify-between gap-3 w-full">
+                <span>{adminError}</span>
+                <button
+                  type="button"
+                  className="acct-btn acct-btn-outline"
+                  disabled={loadingAdminData}
+                  onClick={() => void loadAdminWorkspace()}
+                >
+                  <RefreshCw size={14} className={loadingAdminData ? "animate-spin" : ""} aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {(!hasFirestoreCatalog || products.length < 8) && (
             <div className="ck-alert is-info mb-5" role="status">
               <Database size={18} aria-hidden="true" />
@@ -976,13 +1222,15 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             </div>
           )}
 
-          {/* 1. DASHBOARD OVERVIEW TAB matching image_876d4f18.png */}
+          {/* 1. DASHBOARD OVERVIEW TAB */}
           {activeTab === "overview" && (
             <div className="admin-dash-stack">
               <div className="admin-dash-hero">
                 <div>
-                  <p className="admin-eyebrow">01 / Daily Overview</p>
-                  <h1 className="admin-hero-title">Morning pulse.</h1>
+                  <h1 className="admin-hero-title">Store Overview</h1>
+                  <p className="admin-hero-sub">
+                    Live performance across orders, customers, and roastery inventory.
+                  </p>
                 </div>
                 <div className="admin-date-pill">
                   <Calendar size={15} aria-hidden="true" />
@@ -990,102 +1238,116 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                 </div>
               </div>
 
-              {/* 4 KPI Cards */}
-              <div className="admin-kpi-grid">
-                <div className="admin-panel admin-kpi-card">
-                  <span className="admin-kpi-label">Total Revenue</span>
-                  <div className="admin-kpi-bottom">
+              {/* 5 KPI Cards */}
+              {loadingAdminData && orders.length === 0 ? (
+                <div className="admin-kpi-grid is-five" aria-busy="true" aria-label="Loading dashboard metrics">
+                  {[0, 1, 2, 3, 4].map((slot) => (
+                    <div className="admin-panel admin-kpi-card admin-skel-card" key={slot}>
+                      <div className="admin-skel-line is-short" />
+                      <div className="admin-skel-line is-val" />
+                      <div className="admin-skel-line is-meta" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="admin-kpi-grid is-five">
+                  <div className="admin-panel admin-kpi-card">
+                    <div className="admin-kpi-top">
+                      <span className="admin-kpi-label">Total Revenue</span>
+                      <IndianRupee size={16} className="admin-kpi-icon" aria-hidden="true" />
+                    </div>
                     <span className="admin-kpi-value tabular-nums">{formatPrice(stats.revenue)}</span>
-                    <span className="admin-pill-badge is-sage">Firestore</span>
+                    <span className="admin-kpi-note is-sage">Synced from Firestore</span>
                   </div>
-                </div>
 
-                <div className="admin-panel admin-kpi-card">
-                  <span className="admin-kpi-label">Orders</span>
-                  <div className="admin-kpi-bottom">
+                  <div className="admin-panel admin-kpi-card">
+                    <div className="admin-kpi-top">
+                      <span className="admin-kpi-label">Orders</span>
+                      <ReceiptText size={16} className="admin-kpi-icon" aria-hidden="true" />
+                    </div>
                     <span className="admin-kpi-value tabular-nums">{stats.orderCount}</span>
-                    <span className="admin-pill-badge is-sage">
-                      {stats.pendingOrders} active
+                    <span className="admin-kpi-note">
+                      {stats.pendingOrders} active fulfillment
                     </span>
                   </div>
-                </div>
 
-                <div className="admin-panel admin-kpi-card">
-                  <span className="admin-kpi-label">Avg. Order</span>
-                  <div className="admin-kpi-bottom">
+                  <div className="admin-panel admin-kpi-card">
+                    <div className="admin-kpi-top">
+                      <span className="admin-kpi-label">Customers</span>
+                      <Users size={16} className="admin-kpi-icon" aria-hidden="true" />
+                    </div>
+                    <span className="admin-kpi-value tabular-nums">{stats.customerCount}</span>
+                    <span className="admin-kpi-note">Registered profiles</span>
+                  </div>
+
+                  <div className="admin-panel admin-kpi-card">
+                    <div className="admin-kpi-top">
+                      <span className="admin-kpi-label">Avg. Order Value</span>
+                      <TrendingUp size={16} className="admin-kpi-icon" aria-hidden="true" />
+                    </div>
                     <span className="admin-kpi-value tabular-nums">{formatPrice(stats.avgOrder)}</span>
-                    <span className="admin-pill-badge is-sage">Prepaid &amp; COD</span>
+                    <span className="admin-kpi-note">Prepaid &amp; COD</span>
                   </div>
-                </div>
 
-                <div className="admin-panel admin-kpi-card">
-                  <span className="admin-kpi-label">Low Stock</span>
-                  <div className="admin-kpi-bottom">
+                  <div className="admin-panel admin-kpi-card">
+                    <div className="admin-kpi-top">
+                      <span className="admin-kpi-label">Low Stock</span>
+                      <AlertTriangle
+                        size={16}
+                        className={`admin-kpi-icon${stats.lowStock > 0 ? " is-alert" : ""}`}
+                        aria-hidden="true"
+                      />
+                    </div>
                     <span className="admin-kpi-value tabular-nums">
-                      {stats.lowStock} {stats.lowStock === 1 ? "blend" : "blends"}
+                      {stats.lowStock}
                     </span>
-                    <span className={`admin-pill-badge ${stats.lowStock > 0 ? "is-alert" : "is-sage"}`}>
-                      {stats.lowStock > 0 ? "Alert" : "Healthy"}
+                    <span className={`admin-kpi-note${stats.lowStock > 0 ? " is-alert" : " is-sage"}`}>
+                      {stats.lowStock > 0
+                        ? `${stats.lowStock === 1 ? "blend needs" : "blends need"} restock`
+                        : "All blends healthy"}
                     </span>
                   </div>
                 </div>
-              </div>
+              )}
 
-              {/* Weekly Trend + Recent Orders Split */}
+              {/* Actionable Low Stock Alert Banner */}
+              {stats.lowStock > 0 && (
+                <div className="admin-alert-strip" role="status">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle size={18} className="text-[#9E2A20] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <strong className="text-sm text-[#26231B] block">
+                        Low stock alert: {stats.lowStock} coffee{stats.lowStock === 1 ? "" : "s"} at 8 bags or fewer
+                      </strong>
+                      <p className="text-xs text-[#6B6558] mb-0 mt-0.5">
+                        {stats.lowStockProducts
+                          .map((p) => `${p.name} (${p.stock} left${!p.isAvailable ? ", paused" : ""})`)
+                          .join(" · ")}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="acct-btn acct-btn-outline shrink-0"
+                    onClick={() => {
+                      setInventorySubTab("products");
+                      selectTab("products");
+                    }}
+                  >
+                    Manage inventory
+                  </button>
+                </div>
+              )}
+
+              {/* Interactive Revenue Chart + Clickable Recent Orders */}
               <div className="admin-dash-split">
-                <section className="admin-panel" aria-label="Weekly Revenue and Orders Trend">
-                  <div className="admin-panel-head">
-                    <div>
-                      <p className="admin-eyebrow">02 / Weekly Trend</p>
-                      <h2 className="admin-panel-title">Revenue &amp; Orders</h2>
-                    </div>
-
-                    <div className="admin-seg-switch" role="group" aria-label="Metric toggle">
-                      <button
-                        type="button"
-                        className={chartMetric === "revenue" ? "is-active" : ""}
-                        onClick={() => setChartMetric("revenue")}
-                      >
-                        Revenue
-                      </button>
-                      <button
-                        type="button"
-                        className={chartMetric === "orders" ? "is-active" : ""}
-                        onClick={() => setChartMetric("orders")}
-                      >
-                        Orders
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="admin-chart-bars">
-                    {weeklyBars.buckets.map((bar, idx) => {
-                      const val = chartMetric === "revenue" ? bar.revenue : bar.orders;
-                      const heightPct = val > 0 ? Math.max(16, Math.round((val / weeklyBars.maxVal) * 100)) : 12;
-                      const isPeak = val > 0 && idx === weeklyBars.peakIdx;
-                      return (
-                        <div className="admin-chart-col" key={`${bar.label}-${idx}`}>
-                          <span className="admin-chart-val tabular-nums">
-                            {val > 0 ? (chartMetric === "revenue" ? formatPrice(val) : val) : "—"}
-                          </span>
-                          <div className="admin-chart-track">
-                            <div
-                              className={`admin-chart-fill${isPeak ? " is-peak" : ""}${val === 0 ? " is-empty" : ""}`}
-                              style={{ height: `${heightPct}%` }}
-                            />
-                          </div>
-                          <span className="admin-chart-day">{bar.label}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
+                <AdminRevenueChart orders={orders} loading={loadingAdminData} />
 
                 <section className="admin-panel admin-fulfillment-panel" aria-label="Recent Orders">
                   <div className="admin-panel-head">
                     <div>
-                      <p className="admin-eyebrow">03 / Fulfillment</p>
                       <h2 className="admin-panel-title">Recent Orders</h2>
+                      <p className="admin-panel-sub">Click any order to view details or update tracking.</p>
                     </div>
                     <button
                       type="button"
@@ -1098,29 +1360,52 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                   </div>
 
                   <div className="admin-recent-list">
-                    {orders.length === 0 ? (
-                      <p className="admin-card-sub mb-0">
-                        No Firestore orders yet. Orders placed via checkout appear here automatically.
-                      </p>
+                    {loadingAdminData && orders.length === 0 ? (
+                      <div className="admin-skel-stack" aria-busy="true">
+                        {[0, 1, 2, 3].map((idx) => (
+                          <div className="admin-skel-line is-row" key={idx} />
+                        ))}
+                      </div>
+                    ) : orders.length === 0 ? (
+                      <div className="admin-empty-compact">
+                        <ShoppingBag size={24} strokeWidth={1.6} aria-hidden="true" />
+                        <p className="mb-0">
+                          No orders placed yet. Checkout orders appear here in real time.
+                        </p>
+                      </div>
                     ) : (
-                      orders.slice(0, 4).map((o) => (
-                        <div className="admin-recent-row" key={o.id}>
-                          <div>
+                      orders.slice(0, 5).map((o) => (
+                        <button
+                          type="button"
+                          className="admin-recent-row is-clickable"
+                          key={o.id}
+                          onClick={() => setSelectedOrderId(o.id)}
+                        >
+                          <div className="min-w-0 text-left">
                             <strong className="admin-recent-num">{o.orderNumber}</strong>
-                            <span className="admin-recent-customer">
-                              {o.address.firstName} {o.address.lastName}
+                            <span className="admin-recent-customer truncate">
+                              {o.address.firstName} {o.address.lastName} &middot;{" "}
+                              {new Date(o.createdAt).toLocaleDateString("en-IN", {
+                                day: "numeric",
+                                month: "short",
+                              })}
                             </span>
                           </div>
-                          <span className={`admin-pill-badge ${getOrderBadgeClass(o.deliveryStatus)}`}>
-                            {o.deliveryStatus}
-                          </span>
-                        </div>
+                          <div className="text-right shrink-0">
+                            <strong className="text-sm text-[#26231B] tabular-nums block">
+                              {formatPrice(o.finalTotal)}
+                            </strong>
+                            <span className={`admin-status-text ${getOrderBadgeClass(o.deliveryStatus)}`}>
+                              {o.deliveryStatus}
+                            </span>
+                          </div>
+                        </button>
                       ))
                     )}
                   </div>
 
                   <div className="admin-panel-foot">
-                    <span>Roasted Monday–Thursday · PIN dispatch</span>
+                    <span>Roasted Monday–Thursday &middot; PIN dispatch</span>
                     <Truck size={15} aria-hidden="true" />
                   </div>
                 </section>
@@ -1130,44 +1415,46 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
               <section className="admin-panel" aria-label="Roastery Inventory Snapshot">
                 <div className="admin-panel-head">
                   <div>
-                    <p className="admin-eyebrow">04 / Roastery Stock</p>
                     <h2 className="admin-panel-title">Inventory Snapshot</h2>
+                    <p className="admin-panel-sub">Select a blend to edit stock, pricing, or availability.</p>
                   </div>
                   <span className="admin-order-meta">12 oz bags</span>
                 </div>
 
-                <div className="admin-stock-grid">
-                  {products.map((prod) => {
-                    const low = !prod.isAvailable || prod.stock <= 8;
-                    const fillPct = Math.min(100, Math.max(4, Math.round((prod.stock / 64) * 100)));
-                    return (
-                      <button
-                        key={prod.id}
-                        type="button"
-                        className="admin-stock-card"
-                        onClick={() => {
-                          setEditingProduct(prod);
-                          setInventorySubTab("products");
-                          selectTab("products");
-                        }}
-                      >
-                        <div className="admin-stock-top">
-                          <strong>{prod.name}</strong>
-                          <span className={low ? "admin-stock-count is-low" : "admin-stock-count"}>
-                            {low && <span className="admin-pill-badge is-alert mr-1.5">Low</span>}
-                            {prod.stock} bags
-                          </span>
-                        </div>
-                        <div className="admin-stock-bar">
-                          <div
-                            className={`admin-stock-fill${low ? " is-low" : ""}`}
-                            style={{ width: `${fillPct}%` }}
-                          />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                {products.length === 0 ? (
+                  <p className="admin-card-sub mb-0">No products in catalog yet.</p>
+                ) : (
+                  <div className="admin-stock-grid">
+                    {products.map((prod) => {
+                      const low = !prod.isAvailable || prod.stock <= 8;
+                      const fillPct = Math.min(100, Math.max(4, Math.round((prod.stock / 64) * 100)));
+                      return (
+                        <button
+                          key={prod.id}
+                          type="button"
+                          className="admin-stock-card"
+                          onClick={() => {
+                            selectTab("products");
+                            openEditProduct(prod);
+                          }}
+                        >
+                          <div className="admin-stock-top">
+                            <strong className="truncate">{prod.name}</strong>
+                            <span className={low ? "admin-stock-count is-low shrink-0" : "admin-stock-count shrink-0"}>
+                              {low ? `Low · ${prod.stock}` : `${prod.stock} bags`}
+                            </span>
+                          </div>
+                          <div className="admin-stock-bar">
+                            <div
+                              className={`admin-stock-fill${low ? " is-low" : ""}`}
+                              style={{ width: `${fillPct}%` }}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
             </div>
           )}
@@ -1177,8 +1464,8 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             <div className="admin-dash-stack">
               <div className="admin-dash-hero">
                 <div>
-                  <p className="admin-eyebrow">02 / Catalog &amp; Storage</p>
-                  <h1 className="admin-hero-title">Inventory.</h1>
+                  <h1 className="admin-hero-title">Inventory</h1>
+                  <p className="admin-hero-sub">Manage products, pricing, stock levels, images, and availability.</p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1222,8 +1509,37 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
 
                 {inventorySubTab === "products" ? (
                   <>
+                    {inventoryFeedback && (
+                      <div
+                        className={`admin-feedback-banner ${inventoryFeedback.type === "error" ? "is-error" : "is-success"}`}
+                        role={inventoryFeedback.type === "error" ? "alert" : "status"}
+                      >
+                        <div className="flex items-center gap-2">
+                          {inventoryFeedback.type === "error" ? (
+                            <AlertCircle size={16} aria-hidden="true" />
+                          ) : (
+                            <CheckCircle2 size={16} aria-hidden="true" />
+                          )}
+                          <span>{inventoryFeedback.message}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="admin-icon-btn"
+                          aria-label="Dismiss message"
+                          onClick={() => setInventoryFeedback(null)}
+                        >
+                          <X size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+
                     {editingProduct && (
-                      <form className="admin-panel" onSubmit={handleSaveProduct}>
+                      <form
+                        ref={productFormRef}
+                        className="admin-panel"
+                        onSubmit={handleSaveProduct}
+                        noValidate
+                      >
                         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                           <div>
                             <h2 className="admin-panel-title mb-0">
@@ -1241,7 +1557,8 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                           </div>
                           <button
                             type="button"
-                            className="remove-btn"
+                            className="btn-pill btn-pill-outline"
+                            disabled={savingProduct}
                             onClick={() => setEditingProduct(null)}
                           >
                             Cancel
@@ -1254,6 +1571,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                               <div>
                                 <label className="ck-label" htmlFor="prodName">Product name</label>
                                 <input
+                                  ref={productNameInputRef}
                                   id="prodName"
                                   type="text"
                                   className="ck-input"
@@ -1616,9 +1934,25 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                           </div>
                         </div>
 
-                        <div className="mt-4 flex justify-end gap-3">
-                          <button type="submit" className="btn-pill btn-pill-dark" disabled={savingProduct}>
-                            {savingProduct ? "Saving…" : "Save product to Firestore"}
+                        <div className="mt-4 flex flex-wrap justify-end gap-3">
+                          <button
+                            type="button"
+                            className="btn-pill btn-pill-outline"
+                            disabled={savingProduct}
+                            onClick={() => setEditingProduct(null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            className="btn-pill btn-pill-dark"
+                            disabled={savingProduct}
+                            aria-busy={savingProduct}
+                          >
+                            {savingProduct && (
+                              <Loader2 size={16} className="admin-spin" aria-hidden="true" />
+                            )}
+                            <span>{savingProduct ? "Saving…" : "Save product to Firestore"}</span>
                           </button>
                         </div>
                       </form>
@@ -1628,8 +1962,14 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                       {products.map((prod) => {
                         const low = !prod.isAvailable || prod.stock <= 8;
                         const extraCount = prod.additionalImages?.length || 0;
+                        const isBeingEdited = editingProduct?.id === prod.id;
+                        const isToggling = togglingProductId === prod.id;
+                        const isDeleting = deletingProductId === prod.id;
                         return (
-                          <div className="admin-order-row" key={prod.id}>
+                          <div
+                            className={`admin-order-row${isBeingEdited ? " is-editing" : ""}`}
+                            key={prod.id}
+                          >
                             <div className="flex items-center gap-3 min-w-0">
                               <div className="admin-prod-thumb-wrap" style={{ background: prod.bg }}>
                                 <img src={prod.image} alt={prod.name} className="admin-prod-thumb" loading="lazy" decoding="async" />
@@ -1658,29 +1998,43 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <div className="admin-row-actions shrink-0">
                               <button
                                 type="button"
                                 className="btn-pill btn-pill-outline"
+                                disabled={isToggling || isDeleting}
+                                aria-busy={isToggling}
                                 onClick={() => void handleToggleProductAvailability(prod)}
                               >
-                                {prod.isAvailable ? "Mark unavailable" : "Mark available"}
+                                {isToggling && (
+                                  <Loader2 size={14} className="admin-spin" aria-hidden="true" />
+                                )}
+                                <span>
+                                  {isToggling
+                                    ? "Updating…"
+                                    : prod.isAvailable
+                                      ? "Mark unavailable"
+                                      : "Mark available"}
+                                </span>
                               </button>
                               <button
                                 type="button"
-                                className="btn-pill btn-pill-outline"
-                                onClick={() => setEditingProduct(prod)}
+                                className={`btn-pill btn-pill-outline${isBeingEdited ? " is-editing" : ""}`}
+                                disabled={isDeleting}
+                                aria-pressed={isBeingEdited}
+                                onClick={() => openEditProduct(prod)}
                               >
                                 <Pencil size={14} aria-hidden="true" />
-                                <span>Edit</span>
+                                <span>{isBeingEdited ? "Editing" : "Edit"}</span>
                               </button>
                               <button
                                 type="button"
                                 className="remove-btn"
-                                onClick={() => void handleDeleteProduct(prod)}
+                                disabled={isDeleting || isToggling}
+                                onClick={() => setConfirmDeleteProduct(prod)}
                               >
-                                <Trash2 size={14} className="inline mr-1" aria-hidden="true" />
-                                Delete
+                                <Trash2 size={14} aria-hidden="true" />
+                                <span>Delete</span>
                               </button>
                             </div>
                           </div>
@@ -1933,80 +2287,108 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             <div className="admin-dash-stack">
               <div className="admin-dash-hero">
                 <div>
-                  <p className="admin-eyebrow">03 / Fulfillment</p>
-                  <h1 className="admin-hero-title">Orders.</h1>
+                  <h1 className="admin-hero-title">Orders</h1>
+                  <p className="admin-hero-sub">
+                    Search, inspect details, update fulfillment statuses, and attach tracking IDs.
+                  </p>
                 </div>
-                <select
-                  aria-label="Filter orders by status"
-                  className="sort-select"
-                  value={orderFilter}
-                  onChange={(e) => setOrderFilter(e.target.value as "all" | DeliveryStatus)}
-                >
-                  <option value="all">All statuses ({orders.length})</option>
-                  {DELIVERY_STATUSES.map((st) => (
-                    <option key={st} value={st}>{st}</option>
-                  ))}
-                </select>
+                <div className="admin-toolbar-controls">
+                  <div className="admin-search-box">
+                    <Search size={15} aria-hidden="true" />
+                    <input
+                      type="search"
+                      aria-label="Search orders"
+                      placeholder="Search order #, customer, email, AWB…"
+                      value={orderSearch}
+                      onChange={(e) => setOrderSearch(e.target.value)}
+                    />
+                  </div>
+                  <select
+                    aria-label="Filter orders by status"
+                    className="sort-select"
+                    value={orderFilter}
+                    onChange={(e) => setOrderFilter(e.target.value as "all" | DeliveryStatus)}
+                  >
+                    <option value="all">All statuses ({orders.length})</option>
+                    {DELIVERY_STATUSES.map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="admin-panel">
-                {filteredOrders.length === 0 ? (
-                  <p className="admin-card-sub mb-0">No matching orders found in Firestore.</p>
+                {loadingAdminData && orders.length === 0 ? (
+                  <div className="admin-skel-stack" aria-busy="true">
+                    {[0, 1, 2, 3].map((i) => <div className="admin-skel-line is-row" key={i} />)}
+                  </div>
+                ) : filteredOrders.length === 0 ? (
+                  <div className="admin-empty-compact">
+                    <ShoppingBag size={28} strokeWidth={1.6} aria-hidden="true" />
+                    <p className="mb-0">
+                      {orderSearch || orderFilter !== "all"
+                        ? "No orders match your current search or filter."
+                        : "No orders recorded in Firestore yet."}
+                    </p>
+                  </div>
                 ) : (
                   <div className="admin-orders-list">
                     {filteredOrders.map((order) => (
                       <div className="admin-order-row" key={order.id}>
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div className="admin-order-top">
-                            <strong>{order.orderNumber}</strong>
-                            <span className={`admin-pill-badge ${getOrderBadgeClass(order.deliveryStatus)}`}>
+                            <button
+                              type="button"
+                              className="admin-order-link-btn"
+                              onClick={() => setSelectedOrderId(order.id)}
+                            >
+                              {order.orderNumber}
+                            </button>
+                            <span className={`admin-status-text ${getOrderBadgeClass(order.deliveryStatus)}`}>
                               {order.deliveryStatus}
                             </span>
-                            <span className="admin-pill-badge is-neutral">
-                              PIN {order.address.postal} · {order.zoneLabel}
+                            <span className="admin-order-meta">
+                              {new Date(order.createdAt).toLocaleDateString("en-IN", {
+                                day: "numeric",
+                                month: "short",
+                                year: "numeric",
+                              })}
                             </span>
                           </div>
                           <p className="admin-order-meta">
-                            {order.address.firstName} {order.address.lastName} ({order.email}) ·{" "}
-                            {order.address.city}, {order.address.state}
+                            <strong className="text-[#26231B]">
+                              {order.address.firstName} {order.address.lastName}
+                            </strong>{" "}
+                            ({order.email}) &middot; {order.address.city}, {order.address.state} · PIN {order.address.postal}
                           </p>
                           <p className="admin-order-meta">
-                            Items: {order.items.map((i) => `${i.qty}× ${i.name}`).join(", ")}
+                            {order.items.map((i) => `${i.qty}× ${i.name}`).join(", ")}
                           </p>
                           <p className="admin-order-meta tabular-nums">
-                            Subtotal {formatPrice(order.productSubtotal)}
-                            {order.discountAmount > 0 ? ` · Discount −${formatPrice(order.discountAmount)}` : ""}
-                            {" · "}Shipping{" "}
-                            {order.rateSource === "free_shipping" ? "FREE" : formatPrice(order.shippingCharge)}
-                            {order.codFee > 0 ? ` · COD ${formatPrice(order.codFee)}` : ""}
+                            Total <strong className="text-[#26231B]">{formatPrice(order.finalTotal)}</strong>
                             {" · "}
-                            <strong>Total {formatPrice(order.finalTotal)}</strong>
+                            {order.paymentMethod === "cod" ? "COD" : "Prepaid"}
+                            {order.trackingNumber ? ` · AWB ${order.trackingNumber}` : ""}
                           </p>
                         </div>
 
-                        <div className="admin-order-actions ck-fields">
-                          <div>
-                            <label className="ck-label" htmlFor={`trk-${order.id}`}>
-                              AWB / Tracking ID
-                            </label>
+                        <div className="admin-order-actions">
+                          <div className="admin-order-action-inputs">
                             <input
                               id={`trk-${order.id}`}
                               type="text"
                               className="ck-input"
-                              placeholder="AWB number"
+                              aria-label={`Tracking ID for ${order.orderNumber}`}
+                              placeholder="AWB / Tracking ID"
                               value={trackingDrafts[order.id] ?? ""}
                               onChange={(e) =>
                                 setTrackingDrafts((prev) => ({ ...prev, [order.id]: e.target.value }))
                               }
                             />
-                          </div>
-                          <div>
-                            <label className="ck-label" htmlFor={`status-${order.id}`}>
-                              Delivery status
-                            </label>
                             <select
                               id={`status-${order.id}`}
                               className="ck-input"
+                              aria-label={`Delivery status for ${order.orderNumber}`}
                               value={order.deliveryStatus}
                               onChange={(e) =>
                                 void handleOrderUpdate(order, e.target.value as DeliveryStatus)
@@ -2017,6 +2399,13 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                               ))}
                             </select>
                           </div>
+                          <button
+                            type="button"
+                            className="acct-btn acct-btn-outline shrink-0"
+                            onClick={() => setSelectedOrderId(order.id)}
+                          >
+                            View details
+                          </button>
                         </div>
                       </div>
                     ))}
@@ -2031,14 +2420,37 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             <div className="admin-dash-stack">
               <div className="admin-dash-hero">
                 <div>
-                  <p className="admin-eyebrow">04 / Directory</p>
-                  <h1 className="admin-hero-title">Customers.</h1>
+                  <h1 className="admin-hero-title">Customers</h1>
+                  <p className="admin-hero-sub">
+                    View customer profiles, preferences, lifetime spend, and full order history.
+                  </p>
+                </div>
+                <div className="admin-search-box">
+                  <Search size={15} aria-hidden="true" />
+                  <input
+                    type="search"
+                    aria-label="Search customers"
+                    placeholder="Search name, email, phone, PIN…"
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                  />
                 </div>
               </div>
 
               <div className="admin-panel">
-                {customers.length === 0 ? (
-                  <p className="admin-card-sub mb-0">No customer profiles created yet.</p>
+                {loadingAdminData && customers.length === 0 ? (
+                  <div className="admin-skel-stack" aria-busy="true">
+                    {[0, 1, 2, 3].map((i) => <div className="admin-skel-line is-row" key={i} />)}
+                  </div>
+                ) : filteredCustomers.length === 0 ? (
+                  <div className="admin-empty-compact">
+                    <Users size={28} strokeWidth={1.6} aria-hidden="true" />
+                    <p className="mb-0">
+                      {customerSearch
+                        ? "No customers match your search."
+                        : "No customer profiles created yet."}
+                    </p>
+                  </div>
                 ) : (
                   <div className="admin-table-wrap">
                     <table className="admin-table">
@@ -2050,11 +2462,17 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                           <th>Default PIN</th>
                           <th>Orders</th>
                           <th>Total Spend</th>
+                          <th className="text-right">History</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {customers.map((c) => {
-                          const cStat = customerOrderStats.get(c.uid) || { count: 0, total: 0 };
+                        {filteredCustomers.map((c) => {
+                          const byUid = customerOrderStats.byUid.get(c.uid);
+                          const byEm = customerOrderStats.byEmail.get((c.email || "").trim().toLowerCase());
+                          const cStat =
+                            byUid && byUid.count >= (byEm?.count || 0)
+                              ? byUid
+                              : byEm || { count: 0, total: 0 };
                           return (
                             <tr key={c.uid}>
                               <td><strong>{c.displayName || "—"}</strong></td>
@@ -2062,7 +2480,16 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                               <td>{c.coffeePreference === "ground" ? "Ground" : "Whole bean"}</td>
                               <td className="tabular-nums">{c.defaultPincode || "—"}</td>
                               <td className="tabular-nums">{cStat.count}</td>
-                              <td className="tabular-nums">{formatPrice(cStat.total)}</td>
+                              <td className="tabular-nums font-semibold">{formatPrice(cStat.total)}</td>
+                              <td className="text-right">
+                                <button
+                                  type="button"
+                                  className="admin-table-action"
+                                  onClick={() => setSelectedCustomer(c)}
+                                >
+                                  View profile
+                                </button>
+                              </td>
                             </tr>
                           );
                         })}
@@ -2079,12 +2506,14 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             <div className="admin-dash-stack">
               <div className="admin-dash-hero">
                 <div>
-                  <p className="admin-eyebrow">05 / Storefront Copy</p>
-                  <h1 className="admin-hero-title">Website Content.</h1>
+                  <h1 className="admin-hero-title">Storefront Content</h1>
+                  <p className="admin-hero-sub">
+                    Edit banners, homepage copy, Storage images, and featured coffee selections.
+                  </p>
                 </div>
                 <button
                   type="button"
-                  className="btn-pill btn-pill-dark"
+                  className="acct-btn acct-btn-primary"
                   disabled={savingContent}
                   onClick={handleSaveSiteContent}
                 >
@@ -2285,6 +2714,47 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                     </div>
                   </div>
                 </div>
+                {/* Featured Homepage Products Picker */}
+                <div className="admin-featured-picker mt-6 pt-5 border-t border-[#E6DFCF]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div>
+                      <h2 className="admin-panel-title">Featured Homepage Products</h2>
+                      <p className="admin-panel-sub">
+                        Choose up to 4 coffees to spotlight on the homepage. Leave empty to show your first 4 catalog items.
+                      </p>
+                    </div>
+                    <span className="admin-order-meta tabular-nums">
+                      {(contentDraft.featuredProductIds || []).length} / 4 selected
+                    </span>
+                  </div>
+                  {products.length === 0 ? (
+                    <p className="admin-card-sub mb-0">Add products in Inventory to feature them here.</p>
+                  ) : (
+                    <div className="admin-featured-grid">
+                      {products.map((p) => {
+                        const selected = (contentDraft.featuredProductIds || []).includes(p.id);
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`admin-featured-card${selected ? " is-selected" : ""}`}
+                            onClick={() => handleToggleFeaturedProduct(p.id)}
+                          >
+                            <div className="min-w-0 text-left">
+                              <strong className="text-sm text-[#26231B] block truncate">{p.name}</strong>
+                              <span className="text-xs text-[#6B6558] tabular-nums">
+                                {formatPrice(p.price)} &middot; {p.stock} bags
+                              </span>
+                            </div>
+                            <span className="admin-featured-check" aria-hidden="true">
+                              {selected ? <CheckCircle2 size={18} /> : <Plus size={16} />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </form>
             </div>
           )}
@@ -2294,42 +2764,125 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             <div className="admin-dash-stack">
               <div className="admin-dash-hero">
                 <div>
-                  <p className="admin-eyebrow">06 / Customer Feedback</p>
-                  <h1 className="admin-hero-title">Reviews.</h1>
+                  <h1 className="admin-hero-title">Reviews</h1>
+                  <p className="admin-hero-sub">
+                    Moderate customer feedback before or after publishing to the storefront.
+                  </p>
+                </div>
+                <div className="admin-toolbar-controls">
+                  <div className="admin-search-box">
+                    <Search size={15} aria-hidden="true" />
+                    <input
+                      type="search"
+                      aria-label="Search reviews"
+                      placeholder="Search review, author, coffee…"
+                      value={reviewSearch}
+                      onChange={(e) => setReviewSearch(e.target.value)}
+                    />
+                  </div>
+                  <div className="admin-seg-switch" role="group" aria-label="Filter reviews">
+                    {(["all", "approved", "hidden"] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={reviewFilter === mode ? "is-active" : ""}
+                        onClick={() => setReviewFilter(mode)}
+                      >
+                        {mode === "all" ? `All (${adminReviews.length})` : mode === "approved" ? "Published" : "Hidden"}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
               <div className="admin-panel">
-                {adminReviews.length === 0 ? (
-                  <p className="admin-card-sub mb-0">No Firestore customer reviews stored yet.</p>
+                {loadingAdminData && adminReviews.length === 0 ? (
+                  <div className="admin-skel-stack" aria-busy="true">
+                    {[0, 1, 2].map((i) => <div className="admin-skel-line is-row" key={i} />)}
+                  </div>
+                ) : filteredReviews.length === 0 ? (
+                  <div className="admin-empty-compact">
+                    <MessageSquare size={28} strokeWidth={1.6} aria-hidden="true" />
+                    <p className="mb-0">
+                      {reviewSearch || reviewFilter !== "all"
+                        ? "No reviews match your current filter."
+                        : "No customer reviews submitted yet."}
+                    </p>
+                  </div>
                 ) : (
                   <div className="admin-orders-list">
-                    {adminReviews.map((rev) => (
+                    {filteredReviews.map((rev) => (
                       <div className="admin-order-row" key={rev.id}>
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div className="admin-order-top">
                             <strong>{rev.title}</strong>
-                            <span className="admin-pill-badge is-sage">{rev.rating}/5 Stars</span>
-                            <span className="admin-pill-badge is-neutral">{rev.productName}</span>
+                            <span className="admin-review-stars" aria-label={`${rev.rating} out of 5 stars`}>
+                              <Star size={13} fill="currentColor" aria-hidden="true" />
+                              <span className="tabular-nums">{rev.rating}/5</span>
+                            </span>
+                            <span className={`admin-status-text ${rev.approved ? "is-sage" : "is-amber"}`}>
+                              {rev.approved ? "Published" : "Hidden"}
+                            </span>
+                            <span className="admin-order-meta">{rev.productName}</span>
                           </div>
                           <p className="admin-order-meta">&ldquo;{rev.quote}&rdquo;</p>
                           <p className="admin-order-meta">
-                            {rev.author} ({rev.city}) · {rev.brewMethod}
+                            {rev.author} ({rev.city}) &middot; {rev.brewMethod}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          className="remove-btn shrink-0"
-                          onClick={async () => {
-                            await deleteReviewAdmin(rev.id);
-                            setAdminReviews((prev) => prev.filter((r) => r.id !== rev.id));
-                            await refreshStorefront();
-                            showToast("Review removed.");
-                          }}
-                        >
-                          <Trash2 size={14} className="inline mr-1" aria-hidden="true" />
-                          Delete
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            className="acct-btn acct-btn-outline"
+                            onClick={() => void handleToggleReviewApproved(rev)}
+                          >
+                            {rev.approved ? (
+                              <>
+                                <EyeOff size={14} aria-hidden="true" />
+                                <span>Hide</span>
+                              </>
+                            ) : (
+                              <>
+                                <Eye size={14} aria-hidden="true" />
+                                <span>Publish</span>
+                              </>
+                            )}
+                          </button>
+
+                          {confirmDeleteReviewId === rev.id ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                className="acct-btn acct-btn-outline text-[#9E2A20]"
+                                onClick={async () => {
+                                  await deleteReviewAdmin(rev.id);
+                                  setAdminReviews((prev) => prev.filter((r) => r.id !== rev.id));
+                                  setConfirmDeleteReviewId(null);
+                                  await refreshStorefront();
+                                  showToast("Review deleted.");
+                                }}
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                className="acct-btn acct-btn-ghost"
+                                onClick={() => setConfirmDeleteReviewId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="acct-btn acct-btn-ghost text-[#9E2A20]"
+                              onClick={() => setConfirmDeleteReviewId(rev.id)}
+                            >
+                              <Trash2 size={14} aria-hidden="true" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -2343,8 +2896,8 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             <div className="admin-dash-stack">
               <div className="admin-dash-hero">
                 <div>
-                  <p className="admin-eyebrow">07 / Courier &amp; Zones</p>
-                  <h1 className="admin-hero-title">Shipping Rules.</h1>
+                  <h1 className="admin-hero-title">Shipping Rules</h1>
+                  <p className="admin-hero-sub">Configure zones, weight presets, promo rules, and rate simulation.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -3011,12 +3564,14 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             <div className="admin-dash-stack">
               <div className="admin-dash-hero">
                 <div>
-                  <p className="admin-eyebrow">08 / Security &amp; Session</p>
-                  <h1 className="admin-hero-title">Account.</h1>
+                  <h1 className="admin-hero-title">Account &amp; Access</h1>
+                  <p className="admin-hero-sub">
+                    Manage your admin profile, session, and authorized team accounts.
+                  </p>
                 </div>
                 <button
                   type="button"
-                  className="btn-pill btn-pill-outline"
+                  className="acct-btn acct-btn-outline"
                   onClick={async () => {
                     await logout();
                     showToast("Signed out.");
@@ -3027,6 +3582,74 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                   <span>Sign out</span>
                 </button>
               </div>
+
+              <form className="admin-panel" onSubmit={handleSaveAdminProfile}>
+                <h2 className="admin-panel-title">Your Admin Profile</h2>
+                <p className="admin-card-sub">
+                  Signed in as <strong>{user.email}</strong> &middot; Changes save directly to your Firestore profile.
+                </p>
+                <div className="admin-grid-2">
+                  <div className="ck-fields">
+                    <div>
+                      <label className="ck-label" htmlFor="admSelfName">Display name</label>
+                      <input
+                        id="admSelfName"
+                        type="text"
+                        className="ck-input"
+                        value={adminProfileName}
+                        onChange={(e) => setAdminProfileName(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="ck-label" htmlFor="admSelfPhone">Phone number</label>
+                      <input
+                        id="admSelfPhone"
+                        type="tel"
+                        className="ck-input"
+                        placeholder="+91 98765 43210"
+                        value={adminProfilePhone}
+                        onChange={(e) => setAdminProfilePhone(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="ck-fields">
+                    <div>
+                      <label className="ck-label" htmlFor="admSelfPin">Default PIN code</label>
+                      <input
+                        id="admSelfPin"
+                        type="text"
+                        maxLength={6}
+                        className="ck-input"
+                        placeholder="560001"
+                        value={adminProfilePin}
+                        onChange={(e) => setAdminProfilePin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      />
+                    </div>
+                    <div>
+                      <label className="ck-label" htmlFor="admSelfPref">Coffee preference</label>
+                      <select
+                        id="admSelfPref"
+                        className="ck-input"
+                        value={adminProfilePref}
+                        onChange={(e) => setAdminProfilePref(e.target.value as "whole-bean" | "ground")}
+                      >
+                        <option value="whole-bean">Whole bean</option>
+                        <option value="ground">Ground</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-4">
+                  <button
+                    type="submit"
+                    className="acct-btn acct-btn-primary"
+                    disabled={savingAdminProfile}
+                  >
+                    <CheckCircle2 size={15} aria-hidden="true" />
+                    <span>{savingAdminProfile ? "Saving…" : "Save profile"}</span>
+                  </button>
+                </div>
+              </form>
 
               <div className="admin-grid-2">
                 <form className="admin-panel" onSubmit={handleAddAdmin}>
@@ -3060,7 +3683,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                         required
                       />
                     </div>
-                    <button type="submit" className="btn-pill btn-pill-dark">
+                    <button type="submit" className="acct-btn acct-btn-primary w-fit">
                       Add admin member
                     </button>
                   </div>
@@ -3074,17 +3697,17 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                         <strong>{ADMIN_BOOTSTRAP_EMAIL}</strong>
                         <p className="admin-order-meta">Bootstrapped Owner (rules-enforced)</p>
                       </div>
-                      <span className="admin-pill-badge is-sage">Owner</span>
+                      <span className="admin-status-text is-sage">Owner</span>
                     </div>
                     {adminsList.map((adm) => (
                       <div className="admin-promo-item flex items-center justify-between gap-2" key={adm.uid}>
-                        <div>
-                          <strong>{adm.email}</strong>
-                          <p className="admin-order-meta">UID: {adm.uid}</p>
+                        <div className="min-w-0">
+                          <strong className="truncate block">{adm.email}</strong>
+                          <p className="admin-order-meta truncate">UID: {adm.uid}</p>
                         </div>
                         <button
                           type="button"
-                          className="remove-btn"
+                          className="remove-btn shrink-0"
                           onClick={async () => {
                             await removeAdminMember(adm.uid);
                             setAdminsList((prev) => prev.filter((a) => a.uid !== adm.uid));
@@ -3102,6 +3725,111 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
           )}
         </main>
       </div>
+
+      {/* Order Detail Modal */}
+      {selectedOrder && (
+        <AdminOrderDetailModal
+          order={selectedOrder}
+          products={products}
+          onClose={() => setSelectedOrderId(null)}
+          onUpdateOrder={handleOrderUpdate}
+        />
+      )}
+
+      {/* Customer Detail Modal */}
+      {selectedCustomer && (
+        <AdminCustomerDetailModal
+          customer={selectedCustomer}
+          orders={getCustomerOrders(selectedCustomer)}
+          onClose={() => setSelectedCustomer(null)}
+          onSelectOrder={(order) => {
+            setSelectedCustomer(null);
+            setSelectedOrderId(order.id);
+          }}
+        />
+      )}
+
+      {/* Delete Product Confirmation Modal */}
+      {confirmDeleteProduct && (
+        <div
+          className="admin-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="deleteProductTitle"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingProductId) {
+              setConfirmDeleteProduct(null);
+            }
+          }}
+        >
+          <div className="admin-modal-card" style={{ maxWidth: 460 }}>
+            <div className="admin-modal-head">
+              <div>
+                <p className="admin-modal-kicker">Confirm deletion</p>
+                <h2 className="admin-modal-title" id="deleteProductTitle">
+                  Delete {confirmDeleteProduct.name}?
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="admin-icon-btn"
+                aria-label="Close confirmation dialog"
+                disabled={Boolean(deletingProductId)}
+                onClick={() => setConfirmDeleteProduct(null)}
+              >
+                <X size={20} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="admin-modal-body">
+              <div className="admin-delete-preview">
+                <div
+                  className="admin-prod-thumb-wrap shrink-0"
+                  style={{ background: confirmDeleteProduct.bg }}
+                >
+                  <img
+                    src={confirmDeleteProduct.image}
+                    alt={confirmDeleteProduct.name}
+                    className="admin-prod-thumb"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <strong className="block truncate">{confirmDeleteProduct.name}</strong>
+                  <p className="admin-order-meta mb-0">
+                    {formatPrice(confirmDeleteProduct.price)} · {confirmDeleteProduct.category} · {confirmDeleteProduct.stock} bags
+                  </p>
+                </div>
+              </div>
+              <p className="mb-0 text-sm" style={{ color: "#5C5546" }}>
+                This will permanently remove <strong>{confirmDeleteProduct.name}</strong> from Firestore and the storefront. This action cannot be undone.
+              </p>
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  className="btn-pill btn-pill-outline"
+                  disabled={Boolean(deletingProductId)}
+                  onClick={() => setConfirmDeleteProduct(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn-pill btn-pill-danger"
+                  disabled={Boolean(deletingProductId)}
+                  aria-busy={Boolean(deletingProductId)}
+                  onClick={() => void handleDeleteProductConfirmed()}
+                >
+                  {deletingProductId ? (
+                    <Loader2 size={15} className="admin-spin" aria-hidden="true" />
+                  ) : (
+                    <Trash2 size={15} aria-hidden="true" />
+                  )}
+                  <span>{deletingProductId ? "Deleting…" : "Delete product"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

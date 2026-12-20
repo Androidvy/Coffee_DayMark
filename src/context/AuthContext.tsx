@@ -410,7 +410,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       return await verifyPasswordResetCode(auth, oobCode);
     } catch (error) {
-      throw new Error(formatFirebaseAuthError(error));
+      throw createAuthError(error);
     }
   }, []);
 
@@ -418,7 +418,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await confirmPasswordReset(auth, oobCode, newPassword);
     } catch (error) {
-      throw new Error(formatFirebaseAuthError(error));
+      throw createAuthError(error);
     }
   }, []);
 

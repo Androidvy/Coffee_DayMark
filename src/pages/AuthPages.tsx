@@ -897,41 +897,68 @@ export function ResetPasswordPage() {
 
   const [oobCode, setOobCode] = useState(urlCode);
   const [targetEmail, setTargetEmail] = useState<string | null>(null);
+  const [codeStatus, setCodeStatus] = useState<"idle" | "checking" | "valid" | "invalid">(
+    urlCode ? "checking" : "idle"
+  );
   const [newPass, setNewPass] = useState("");
   const [confirmPass, setConfirmPass] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!urlCode) return;
+    let cancelled = false;
+    setCodeStatus("checking");
+    setError(null);
+    setErrorCode(null);
     verifyResetCode(urlCode)
-      .then((emailAddr) => setTargetEmail(emailAddr))
-      .catch((err) => setError(err instanceof Error ? err.message : "Invalid reset link."));
+      .then((emailAddr) => {
+        if (cancelled) return;
+        setTargetEmail(emailAddr);
+        setCodeStatus("valid");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const code = (err as { code?: unknown })?.code;
+        setErrorCode(typeof code === "string" ? code : null);
+        setError(err instanceof Error ? err.message : "This link is invalid or has expired. Please request a new email.");
+        setCodeStatus("invalid");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [urlCode, verifyResetCode]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!oobCode.trim()) {
       setError("Paste the reset code from your Firebase reset email or open the link directly.");
+      setErrorCode(null);
       return;
     }
     if (newPass.length < 6) {
       setError("New password must be at least 6 characters long.");
+      setErrorCode(null);
       return;
     }
     if (newPass !== confirmPass) {
       setError("Passwords do not match.");
+      setErrorCode(null);
       return;
     }
 
     setError(null);
+    setErrorCode(null);
     setLoading(true);
     try {
       await confirmNewPassword(oobCode.trim(), newPass);
       setDone(true);
       showToast("Password updated. You can now sign in.");
     } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      setErrorCode(typeof code === "string" ? code : null);
       setError(err instanceof Error ? err.message : "Could not reset password.");
     } finally {
       setLoading(false);
@@ -957,7 +984,13 @@ export function ResetPasswordPage() {
     >
       <h2 className="auth-card-title">Password reset</h2>
       <p className="auth-card-sub">
-        {targetEmail ? `Updating credentials for ${targetEmail}` : "Enter your new password below."}
+        {codeStatus === "checking"
+          ? "Checking your reset link…"
+          : targetEmail
+            ? `Updating credentials for ${targetEmail}`
+            : codeStatus === "invalid"
+              ? "We couldn't verify this password reset link."
+              : "Enter your new password below."}
       </p>
 
       {done ? (
@@ -974,6 +1007,46 @@ export function ResetPasswordPage() {
             <span>Sign in with new password</span>
             <ArrowRight size={16} aria-hidden="true" />
           </button>
+        </div>
+      ) : codeStatus === "checking" ? (
+        <div className="ck-alert is-info" role="status">
+          <KeyRound size={18} className="shrink-0" aria-hidden="true" />
+          <span>Validating your secure reset link…</span>
+        </div>
+      ) : codeStatus === "invalid" ? (
+        <div>
+          <div className="ck-alert is-error mb-5 items-start" role="alert">
+            <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{error || "This link is invalid or has expired. Please request a new email."}</span>
+          </div>
+          <div className="ck-fields">
+            {errorCode === "auth/user-not-found" ? (
+              <button
+                type="button"
+                className="auth-submit-btn"
+                onClick={() => navigate("/signup")}
+              >
+                <span>Create Account</span>
+                <ArrowRight size={16} aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="auth-submit-btn"
+                onClick={() => navigate("/forgot-password")}
+              >
+                <span>Request a new reset link</span>
+                <ArrowRight size={16} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="auth-social-btn"
+              onClick={() => navigate("/login")}
+            >
+              <span>Back to sign in</span>
+            </button>
+          </div>
         </div>
       ) : (
         <form onSubmit={handleSubmit} noValidate>
@@ -1053,14 +1126,17 @@ export function AuthActionPage() {
   const mode = params.get("mode") || "";
   const oobCode = params.get("oobCode") || "";
 
+  const isApplyMode =
+    mode === "verifyEmail" || mode === "verifyAndChangeEmail" || mode === "recoverEmail";
+
   const [status, setStatus] = useState<"verifying" | "verified" | "error">("verifying");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (mode !== "verifyEmail") return;
+    if (!isApplyMode) return;
     if (!oobCode) {
       setStatus("error");
-      setErrorMsg("This verification link is missing a required code. Please request a new verification email.");
+      setErrorMsg("This link is missing a required code. Please request a new email.");
       return;
     }
 
@@ -1069,7 +1145,11 @@ export function AuthActionPage() {
       .then(() => {
         if (cancelled) return;
         setStatus("verified");
-        showToast("Email verified! Welcome to DAYMARK.");
+        showToast(
+          mode === "recoverEmail"
+            ? "Your email address has been restored."
+            : "Email verified! Welcome to DAYMARK."
+        );
       })
       .catch((err) => {
         if (cancelled) return;
@@ -1077,31 +1157,45 @@ export function AuthActionPage() {
         setErrorMsg(
           err instanceof Error
             ? err.message
-            : "This verification link is invalid or has expired. Please request a new email."
+            : "This link is invalid or has expired. Please request a new email."
         );
       });
 
     return () => {
       cancelled = true;
     };
-  }, [mode, oobCode, verifyEmailActionCode, showToast]);
+  }, [isApplyMode, mode, oobCode, verifyEmailActionCode, showToast]);
 
   if (mode === "resetPassword") {
     return <ResetPasswordPage />;
   }
 
-  if (mode === "verifyEmail") {
+  if (isApplyMode) {
+    const isRecovery = mode === "recoverEmail";
+    const isEmailChange = mode === "verifyAndChangeEmail";
     return (
       <AuthSplitFrame
         id="verifyEmailActionPage"
         topActionLabel={user ? "My account" : "Sign in"}
         topActionHref={user ? "/account" : "/login"}
-        eyebrow="01 / Email Verification"
-        headline={status === "verified" ? "You're all set." : "Confirming email."}
+        eyebrow={isRecovery ? "01 / Account Recovery" : "01 / Email Verification"}
+        headline={
+          status === "verified"
+            ? "You're all set."
+            : isRecovery
+              ? "Restoring email."
+              : "Confirming email."
+        }
         description="Welcome to DAYMARK specialty coffee—freshly roasted small-batch beans delivered to your door."
         accentFooterLeftLabel="Account Status"
         accentFooterLeftValue={
-          status === "verified" ? "Email verified" : status === "error" ? "Verification needed" : "Verifying…"
+          status === "verified"
+            ? isRecovery
+              ? "Email restored"
+              : "Email verified"
+            : status === "error"
+              ? "Action needed"
+              : "Processing…"
         }
         accentFooterRight={
           <span className="auth-cup-badge" aria-hidden="true">
@@ -1112,36 +1206,54 @@ export function AuthActionPage() {
       >
         {status === "verifying" && (
           <div>
-            <h2 className="auth-card-title">Verifying your email…</h2>
+            <h2 className="auth-card-title">
+              {isRecovery ? "Restoring your email…" : "Verifying your email…"}
+            </h2>
             <p className="auth-card-sub">
-              Please wait a moment while we confirm your email address with DAYMARK.
+              Please wait a moment while we confirm your request with DAYMARK.
             </p>
             <div className="ck-alert is-info" role="status">
               <Coffee size={18} className="shrink-0" aria-hidden="true" />
-              <span>Completing your verification…</span>
+              <span>Completing your request…</span>
             </div>
           </div>
         )}
 
         {status === "verified" && (
           <div>
-            <h2 className="auth-card-title">Email verified.</h2>
+            <h2 className="auth-card-title">
+              {isRecovery ? "Email restored." : isEmailChange ? "Email updated." : "Email verified."}
+            </h2>
             <p className="auth-card-sub">
-              Thank you for confirming your email address. Your DAYMARK account is now active.
+              {isRecovery
+                ? "Your previous email address has been restored. We recommend resetting your password right away."
+                : "Thank you for confirming your email address. Your DAYMARK account is now active."}
             </p>
             <div className="ck-alert is-success mb-5 items-start" role="status">
               <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                Your email address has been verified successfully. Welcome to DAYMARK!
+                {isRecovery
+                  ? "Your email address has been restored successfully."
+                  : "Your email address has been verified successfully. Welcome to DAYMARK!"}
               </span>
             </div>
             <div className="ck-fields">
               <button
                 type="button"
                 className="auth-submit-btn"
-                onClick={() => navigate(user ? "/account" : "/login?verified=1")}
+                onClick={() =>
+                  navigate(
+                    isRecovery ? "/forgot-password" : user ? "/account" : "/login?verified=1"
+                  )
+                }
               >
-                <span>{user ? "Go to my account" : "Sign in to DAYMARK"}</span>
+                <span>
+                  {isRecovery
+                    ? "Reset password"
+                    : user
+                      ? "Go to my account"
+                      : "Sign in to DAYMARK"}
+                </span>
                 <ArrowRight size={16} aria-hidden="true" />
               </button>
               <button
@@ -1159,19 +1271,23 @@ export function AuthActionPage() {
           <div>
             <h2 className="auth-card-title">Link expired or invalid</h2>
             <p className="auth-card-sub">
-              We couldn&apos;t confirm your email address using this link.
+              We couldn&apos;t complete this request using this link.
             </p>
-            <div className="ck-alert is-error mb-5 items-start" role="alert">
+            <div className="ck-alert is-error mb-4 items-start" role="alert">
               <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
               <span>{errorMsg}</span>
             </div>
+            <p className="text-sm text-[#6B6558] mb-5">
+              If you already opened this link once (or your email app pre-scanned it), try signing in
+              below—your email may already be verified.
+            </p>
             <div className="ck-fields">
               <button
                 type="button"
                 className="auth-submit-btn"
                 onClick={() => navigate(user ? "/account" : "/login")}
               >
-                <span>{user ? "Resend from my account" : "Go to sign in"}</span>
+                <span>{user ? "Go to my account" : "Go to sign in"}</span>
                 <ArrowRight size={16} aria-hidden="true" />
               </button>
             </div>
@@ -1188,23 +1304,38 @@ export function AuthActionPage() {
       topActionHref="/"
       eyebrow="01 / Account Access"
       headline="DAYMARK account."
-      description="Use the links sent to your inbox to verify your email or reset your password."
+      description="This page handles email verification and password reset links sent from DAYMARK."
       accentFooterLeftLabel="Account Security"
       accentFooterLeftValue="Protected by Firebase Auth"
+      accentFooterRight={
+        <span className="auth-cup-badge" aria-hidden="true">
+          <Mail size={18} strokeWidth={1.9} />
+        </span>
+      }
       footerMode="links"
     >
-      <h2 className="auth-card-title">Invalid action link</h2>
+      <h2 className="auth-card-title">Email action handler ready</h2>
       <p className="auth-card-sub">
-        This link is missing required information. Return to sign in to request a new email.
+        Open the verification or password reset link directly from your inbox to continue. If you
+        need a new link, sign in or request a password reset below.
       </p>
-      <button
-        type="button"
-        className="auth-submit-btn"
-        onClick={() => navigate("/login")}
-      >
-        <span>Back to sign in</span>
-        <ArrowRight size={16} aria-hidden="true" />
-      </button>
+      <div className="ck-fields">
+        <button
+          type="button"
+          className="auth-submit-btn"
+          onClick={() => navigate("/login")}
+        >
+          <span>Go to sign in</span>
+          <ArrowRight size={16} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="auth-social-btn"
+          onClick={() => navigate("/forgot-password")}
+        >
+          <span>Reset password</span>
+        </button>
+      </div>
     </AuthSplitFrame>
   );
 }

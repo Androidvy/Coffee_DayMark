@@ -13,7 +13,12 @@ export const db = (() => {
   try {
     return initializeFirestore(
       app,
-      { experimentalAutoDetectLongPolling: true },
+      typeof window !== "undefined"
+        ? {
+            experimentalForceLongPolling: true,
+            experimentalLongPollingOptions: { timeoutSeconds: 15 },
+          }
+        : {},
       firebaseConfig.firestoreDatabaseId
     );
   } catch {

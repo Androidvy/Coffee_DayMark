@@ -45,19 +45,37 @@ export interface PlaceOrderPayload {
   products?: Product[];
 }
 
+const SETTINGS_TTL_MS = 60_000;
 let cachedSettings: ShippingSettings | null = null;
+let cachedSettingsAt = 0;
+let inFlightSettingsPromise: Promise<ShippingSettings> | null = null;
 
-async function resolveShippingSettings(): Promise<ShippingSettings> {
-  try {
-    const remote = await fetchShippingConfigFromFirestore();
-    if (remote) {
-      cachedSettings = remote;
-      return remote;
-    }
-  } catch {
-    /* fallback to defaults */
+async function resolveShippingSettings(force = false): Promise<ShippingSettings> {
+  const now = Date.now();
+  if (!force && cachedSettings && now - cachedSettingsAt < SETTINGS_TTL_MS) {
+    return cachedSettings;
   }
-  return cachedSettings || loadFrontendShippingSettings();
+  if (!force && inFlightSettingsPromise) {
+    return inFlightSettingsPromise;
+  }
+
+  inFlightSettingsPromise = (async () => {
+    try {
+      const remote = await fetchShippingConfigFromFirestore();
+      if (remote) {
+        cachedSettings = remote;
+        cachedSettingsAt = Date.now();
+        return remote;
+      }
+    } catch {
+      /* fallback to cached or defaults */
+    }
+    return cachedSettings || loadFrontendShippingSettings();
+  })().finally(() => {
+    inFlightSettingsPromise = null;
+  });
+
+  return inFlightSettingsPromise;
 }
 
 function buildLookup(products?: Product[]): Map<string, Product> {
@@ -185,13 +203,14 @@ export async function submitOrderApi(payload: PlaceOrderPayload): Promise<AdminO
 
 // ---------- Admin Shipping Settings Service (Firestore-backed) ----------
 
-export async function fetchFrontendShippingSettings(): Promise<ShippingSettings> {
-  return resolveShippingSettings();
+export async function fetchFrontendShippingSettings(force = false): Promise<ShippingSettings> {
+  return resolveShippingSettings(force);
 }
 
 export async function saveFrontendSettings(settings: ShippingSettings): Promise<ShippingSettings> {
   const saved = await saveShippingConfigAdmin(settings);
   cachedSettings = saved;
+  cachedSettingsAt = Date.now();
   saveFrontendShippingSettings(saved);
   return saved;
 }
@@ -200,6 +219,7 @@ export async function resetFrontendSettings(): Promise<ShippingSettings> {
   const defaults = JSON.parse(JSON.stringify(DEFAULT_SHIPPING_SETTINGS)) as ShippingSettings;
   const saved = await saveShippingConfigAdmin(defaults);
   cachedSettings = saved;
+  cachedSettingsAt = Date.now();
   saveFrontendShippingSettings(saved);
   return saved;
 }

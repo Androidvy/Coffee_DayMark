@@ -83,7 +83,7 @@ export async function requireActiveVerifiedAuthUser(
     throw new AuthSessionError("AUTH_UID_MISMATCH");
   }
 
-  const shouldHitServer = forceFresh || Date.now() - lastVerifiedAtMs > 15_000;
+  const shouldHitServer = forceFresh || Date.now() - lastVerifiedAtMs > 120_000;
   if (shouldHitServer) {
     try {
       await reload(active);
@@ -97,13 +97,18 @@ export async function requireActiveVerifiedAuthUser(
         throw classified;
       }
       if (isAuthNetworkError(error)) {
-        throw new Error(
-          "Unable to verify your account right now. Please check your internet connection and try again."
-        );
+        if (forceFresh) {
+          throw new Error(
+            "Unable to verify your account right now. Please check your internet connection and try again."
+          );
+        }
+        // For non-order routine calls, continue with the cached verified token;
+        // Firestore security rules still enforce auth, email verification, and active profile server-side.
+      } else {
+        await signOut(auth).catch(() => undefined);
+        clearLocalAuthSessionData();
+        throw new AuthSessionError("AUTH_SESSION_INVALID");
       }
-      await signOut(auth).catch(() => undefined);
-      clearLocalAuthSessionData();
-      throw new AuthSessionError("AUTH_SESSION_INVALID");
     }
   }
 
@@ -158,6 +163,7 @@ export interface SiteContentRecord {
   approachImage: string;
   roastScheduleNote: string;
   footerTagline: string;
+  featuredProductIds?: string[];
 }
 
 export interface ReviewRecord extends CustomerReview {
@@ -485,6 +491,11 @@ export async function fetchSiteContentFromFirestore(): Promise<SiteContentRecord
       approachImage: resolveOptimizedAssetUrl(String(data.approachImage || DEFAULT_SITE_CONTENT.approachImage)),
       roastScheduleNote: String(data.roastScheduleNote || DEFAULT_SITE_CONTENT.roastScheduleNote),
       footerTagline: String(data.footerTagline || DEFAULT_SITE_CONTENT.footerTagline),
+      featuredProductIds: Array.isArray(data.featuredProductIds)
+        ? data.featuredProductIds
+            .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+            .slice(0, 8)
+        : undefined,
     };
   } catch (error) {
     if (isFirestoreOfflineError(error)) return null;
@@ -715,6 +726,9 @@ export async function updateCustomerProfile(
     }
     await updateDoc(doc(db, "users", uid), updateBody);
   } catch (error) {
+    if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -743,6 +757,9 @@ export async function fetchUserAddresses(uid: string): Promise<CustomerAddress[]
       };
     });
   } catch (error) {
+    if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -751,34 +768,62 @@ export async function saveUserAddress(
   uid: string,
   input: Omit<CustomerAddress, "id" | "userId"> & { id?: string }
 ): Promise<CustomerAddress> {
-  const id = input.id && input.id.length >= 2 ? toSlugId(input.id, "addr") : `addr-${Date.now().toString(36)}`;
+  const isEditing = Boolean(input.id && input.id.trim().length >= 2);
+  const id = isEditing ? toSlugId(input.id!, "addr") : `addr-${Date.now().toString(36)}`;
   const path = `users/${uid}/addresses/${id}`;
   const docRef = doc(db, "users", uid, "addresses", id);
   const cleanPostal = input.postal.replace(/\D/g, "").slice(0, 6);
+  const cleanPhone = input.phone.replace(/\D/g, "").slice(0, 10);
+  if (!clampStr(input.firstName, 60) || !clampStr(input.lastName, 60)) {
+    throw new Error("Enter the recipient's first and last name.");
+  }
+  if (!clampStr(input.address, 200) || !clampStr(input.city, 80) || !clampStr(input.state, 80)) {
+    throw new Error("Complete the street address, city, and state.");
+  }
+  if (cleanPhone && cleanPhone.length !== 10) {
+    throw new Error("Enter a valid 10-digit mobile number.");
+  }
   if (!isValidIndianPincode(cleanPostal)) {
     throw new Error("Enter a valid 6-digit Indian PIN code.");
   }
 
   try {
     await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
-    const existingSnap = await getDoc(docRef);
+    const colSnap = await getDocs(query(collection(db, "users", uid, "addresses"), limit(20)));
+    const existingDoc = colSnap.docs.find((d) => d.id === id);
+    const shouldBeDefault = Boolean(input.isDefault) || colSnap.docs.filter((d) => d.id !== id).length === 0;
+
     const record = {
       id,
       userId: uid,
       label: clampStr(input.label || "Home", 40),
       firstName: clampStr(input.firstName, 60),
       lastName: clampStr(input.lastName, 60),
-      phone: clampStr(input.phone, 20),
+      phone: cleanPhone,
       address: clampStr(input.address, 200),
       apartment: clampStr(input.apartment, 120),
       city: clampStr(input.city, 80),
       state: clampStr(input.state, 80),
       postal: cleanPostal,
-      isDefault: Boolean(input.isDefault),
-      createdAt: existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp(),
+      isDefault: shouldBeDefault,
+      createdAt: existingDoc ? existingDoc.data().createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(docRef, record);
+
+    const batch = writeBatch(db);
+    if (shouldBeDefault) {
+      colSnap.docs.forEach((d) => {
+        if (d.id !== id && Boolean(d.data().isDefault)) {
+          batch.update(d.ref, {
+            isDefault: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+    }
+    batch.set(docRef, record);
+    await batch.commit();
+
     return {
       id,
       userId: uid,
@@ -794,7 +839,46 @@ export async function saveUserAddress(
       isDefault: record.isDefault,
     };
   } catch (error) {
+    if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function setDefaultUserAddress(uid: string, addressId: string): Promise<void> {
+  const path = `users/${uid}/addresses/${addressId}`;
+  try {
+    await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
+    const colSnap = await getDocs(query(collection(db, "users", uid, "addresses"), limit(20)));
+    const targetDoc = colSnap.docs.find((d) => d.id === addressId);
+    if (!targetDoc) {
+      throw new Error("That address no longer exists.");
+    }
+    const batch = writeBatch(db);
+    let hasChanges = false;
+    colSnap.docs.forEach((d) => {
+      const nextDefault = d.id === addressId;
+      if (Boolean(d.data().isDefault) !== nextDefault) {
+        batch.update(d.ref, {
+          isDefault: nextDefault,
+          updatedAt: serverTimestamp(),
+        });
+        hasChanges = true;
+      }
+    });
+    if (hasChanges) {
+      await batch.commit();
+    }
+  } catch (error) {
+    if (
+      error instanceof AuthSessionError ||
+      isAuthNetworkError(error) ||
+      (error instanceof Error && error.message === "That address no longer exists.")
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -804,6 +888,9 @@ export async function deleteUserAddress(uid: string, addressId: string): Promise
     await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
     await deleteDoc(doc(db, "users", uid, "addresses", addressId));
   } catch (error) {
+    if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -1005,7 +1092,12 @@ export async function placeFirestoreOrder(params: {
       clearLocalAuthSessionData();
       throw error;
     }
-    if (error instanceof Error && error.message.includes("left in stock")) {
+    if (
+      isAuthNetworkError(error) ||
+      (error instanceof Error &&
+        (error.message.includes("left in stock") ||
+          error.message.includes("Unable to verify your account right now")))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1022,8 +1114,32 @@ export async function fetchCustomerOrders(uid: string): Promise<AdminOrderRecord
       .map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>))
       .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
   } catch (error) {
+    if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeCustomerOrders(
+  uid: string,
+  onData: (orders: AdminOrderRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = "orders";
+  const q = query(collection(db, path), where("userId", "==", uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
+      onData(list);
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
 }
 
 function mapOrderDoc(id: string, data: Record<string, unknown>): AdminOrderRecord {
@@ -1461,7 +1577,12 @@ export async function deleteOriginAdmin(originId: string): Promise<void> {
 
 export async function saveSiteContentAdmin(content: SiteContentRecord): Promise<SiteContentRecord> {
   const path = "siteContent/storefront";
-  const payload = {
+  const cleanFeatured = Array.isArray(content.featuredProductIds)
+    ? Array.from(
+        new Set(content.featuredProductIds.map((id) => clampStr(id, 128)).filter(Boolean))
+      ).slice(0, 8)
+    : undefined;
+  const payload: Record<string, unknown> = {
     id: "storefront",
     announcementText: clampStr(content.announcementText, 180),
     heroEyebrow: clampStr(content.heroEyebrow, 80),
@@ -1478,6 +1599,9 @@ export async function saveSiteContentAdmin(content: SiteContentRecord): Promise<
     footerTagline: clampStr(content.footerTagline, 240),
     updatedAt: serverTimestamp(),
   };
+  if (cleanFeatured && cleanFeatured.length > 0) {
+    payload.featuredProductIds = cleanFeatured;
+  }
   try {
     await setDoc(doc(db, "siteContent", "storefront"), payload);
     return {
@@ -1530,12 +1654,28 @@ export async function saveShippingConfigAdmin(settings: ShippingSettings): Promi
 export async function fetchAllOrdersAdmin(): Promise<AdminOrderRecord[]> {
   const path = "orders";
   try {
-    const q = query(collection(db, path), orderBy("createdAt", "desc"), limit(100));
+    const q = query(collection(db, path), orderBy("createdAt", "desc"), limit(200));
     const snap = await getDocs(q);
     return snap.docs.map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export function subscribeAllOrdersAdmin(
+  onData: (orders: AdminOrderRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const q = query(collection(db, "orders"), orderBy("createdAt", "desc"), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>)));
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
 }
 
 export async function updateOrderStatusAdmin(
@@ -1570,6 +1710,8 @@ export async function fetchAllCustomersAdmin(): Promise<CustomerProfile[]> {
         displayName: String(data.displayName || ""),
         phone: String(data.phone || ""),
         defaultPincode: String(data.defaultPincode || ""),
+        coffeePreference:
+          data.coffeePreference === "ground" ? "ground" : data.coffeePreference === "whole-bean" ? "whole-bean" : undefined,
         createdAt: timestampToIso(data.createdAt),
         updatedAt: timestampToIso(data.updatedAt),
       };
@@ -1602,6 +1744,18 @@ export async function fetchAllReviewsAdmin(): Promise<ReviewRecord[]> {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateReviewApprovedAdmin(
+  reviewId: string,
+  approved: boolean
+): Promise<void> {
+  const path = `reviews/${reviewId}`;
+  try {
+    await updateDoc(doc(db, "reviews", reviewId), { approved });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

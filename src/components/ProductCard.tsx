@@ -3,6 +3,7 @@ import { formatPrice, ROAST_LABELS } from "../data/products";
 import { useCart } from "../context/CartContext";
 import type { CatalogProduct } from "../services/firebaseStore";
 import { ResilientImage } from "./ResilientImage";
+import { prefetchRoute } from "../utils/routePrefetch";
 
 interface ProductCardProps {
   product: CatalogProduct;
@@ -41,6 +42,9 @@ export const ProductCard = memo(function ProductCard({ product, index, showDescr
           href={productUrl}
           style={{ background: product.bg }}
           aria-label={`View ${product.name}`}
+          onMouseEnter={() => prefetchRoute("/product")}
+          onFocus={() => prefetchRoute("/product")}
+          onTouchStart={() => prefetchRoute("/product")}
           onClick={(e) => {
             e.preventDefault();
             navigate(productUrl);
@@ -60,6 +64,9 @@ export const ProductCard = memo(function ProductCard({ product, index, showDescr
         <h3 className="product-name">
           <a
             href={productUrl}
+            onMouseEnter={() => prefetchRoute("/product")}
+            onFocus={() => prefetchRoute("/product")}
+            onTouchStart={() => prefetchRoute("/product")}
             onClick={(e) => {
               e.preventDefault();
               navigate(productUrl);

@@ -3,7 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import { ArrowRightIcon } from "../components/Icons";
-import shippingHeroImg from "../assets/images/daymark_shipping_hero_1797301106847.jpg";
+import shippingHeroImg from "../assets/images/daymark_shipping_hero_1797301106847.webp";
 import { ResilientImage } from "../components/ResilientImage";
 import { PincodeChecker } from "../components/PincodeChecker";
 

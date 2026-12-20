@@ -152,9 +152,20 @@ export function HomePage() {
             </div>
           ) : products.length > 0 ? (
             <div className="dm-grid-4">
-              {products.slice(0, 4).map((product, index) => (
-                <ProductCard key={product.id} product={product} index={index} />
-              ))}
+              {(() => {
+                const chosenIds = siteContent.featuredProductIds || [];
+                const featured =
+                  chosenIds.length > 0
+                    ? chosenIds
+                        .map((id) => products.find((p) => p.id === id))
+                        .filter((p): p is NonNullable<typeof p> => Boolean(p))
+                        .slice(0, 4)
+                    : [];
+                const display = featured.length > 0 ? featured : products.slice(0, 4);
+                return display.map((product, index) => (
+                  <ProductCard key={product.id} product={product} index={index} />
+                ));
+              })()}
             </div>
           ) : (
             <div className="shop-empty-state">

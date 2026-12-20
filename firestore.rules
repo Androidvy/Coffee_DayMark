@@ -135,7 +135,7 @@ service cloud.firestore {
           'id', 'announcementText', 'heroEyebrow', 'heroTitleLine1', 'heroTitleLine2',
           'heroLead', 'heroImage', 'approachEyebrow', 'approachTitleLine1',
           'approachTitleLine2', 'approachText', 'approachImage',
-          'roastScheduleNote', 'footerTagline', 'updatedAt'
+          'roastScheduleNote', 'footerTagline', 'featuredProductIds', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.announcementText is string && data.announcementText.size() >= 1 && data.announcementText.size() <= 180
@@ -151,6 +151,7 @@ service cloud.firestore {
         && data.approachImage is string && data.approachImage.size() >= 1 && data.approachImage.size() <= 1000
         && data.roastScheduleNote is string && data.roastScheduleNote.size() >= 1 && data.roastScheduleNote.size() <= 200
         && data.footerTagline is string && data.footerTagline.size() >= 1 && data.footerTagline.size() <= 240
+        && (!data.keys().hasAny(['featuredProductIds']) || (data.featuredProductIds is list && data.featuredProductIds.size() <= 8 && (data.featuredProductIds.size() == 0 || data.featuredProductIds[0] is string)))
         && data.updatedAt is timestamp;
     }
 

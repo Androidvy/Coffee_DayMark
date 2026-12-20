@@ -3,6 +3,7 @@ import { Menu, ShieldCheck, UserRound, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { ArrowRightIcon, BagIcon, BrandSunIcon } from "./Icons";
+import { prefetchRoute } from "../utils/routePrefetch";
 
 export function Header() {
   const { route, navigate, itemCount, openDrawer, bumpKey, siteContent } = useCart();
@@ -66,6 +67,9 @@ export function Header() {
         <a
           href="/pages/shipping"
           className="announcement-link"
+          onMouseEnter={() => prefetchRoute("/pages/shipping")}
+          onFocus={() => prefetchRoute("/pages/shipping")}
+          onTouchStart={() => prefetchRoute("/pages/shipping")}
           onClick={(e) => {
             e.preventDefault();
             go("/pages/shipping");
@@ -103,6 +107,9 @@ export function Header() {
               href={user ? "/account" : "/login"}
               className={`bag-link whitespace-nowrap shrink-0${isAccountActive ? " is-current" : ""}`}
               aria-label={user ? "Customer account" : "Sign in"}
+              onMouseEnter={() => prefetchRoute(user ? "/account" : "/login")}
+              onFocus={() => prefetchRoute(user ? "/account" : "/login")}
+              onTouchStart={() => prefetchRoute(user ? "/account" : "/login")}
               onClick={(e) => {
                 e.preventDefault();
                 go(user ? "/account" : "/login");
@@ -144,6 +151,9 @@ export function Header() {
                   className={`nav-link-custom whitespace-nowrap shrink-0${isShopActive ? " is-current" : ""}`}
                   href="/shop"
                   aria-current={isShopActive ? "page" : undefined}
+                  onMouseEnter={() => prefetchRoute("/shop")}
+                  onFocus={() => prefetchRoute("/shop")}
+                  onTouchStart={() => prefetchRoute("/shop")}
                   onClick={(e) => {
                     e.preventDefault();
                     go("/shop");
@@ -160,6 +170,9 @@ export function Header() {
                   className={`nav-link-custom whitespace-nowrap shrink-0${isApproachActive ? " is-current" : ""}`}
                   href="/approach"
                   aria-current={isApproachActive ? "page" : undefined}
+                  onMouseEnter={() => prefetchRoute("/approach")}
+                  onFocus={() => prefetchRoute("/approach")}
+                  onTouchStart={() => prefetchRoute("/approach")}
                   onClick={(e) => {
                     e.preventDefault();
                     go("/approach");
@@ -219,6 +232,9 @@ export function Header() {
                   href="/admin"
                   className={`bag-link whitespace-nowrap shrink-0${isAdminActive ? " is-current" : ""}`}
                   aria-current={isAdminActive ? "page" : undefined}
+                  onMouseEnter={() => prefetchRoute("/admin")}
+                  onFocus={() => prefetchRoute("/admin")}
+                  onTouchStart={() => prefetchRoute("/admin")}
                   onClick={(e) => {
                     e.preventDefault();
                     go("/admin");
@@ -233,6 +249,9 @@ export function Header() {
                 href={user ? "/account" : "/login"}
                 className={`bag-link whitespace-nowrap shrink-0${isAccountActive ? " is-current" : ""}`}
                 aria-current={isAccountActive ? "page" : undefined}
+                onMouseEnter={() => prefetchRoute(user ? "/account" : "/login")}
+                onFocus={() => prefetchRoute(user ? "/account" : "/login")}
+                onTouchStart={() => prefetchRoute(user ? "/account" : "/login")}
                 onClick={(e) => {
                   e.preventDefault();
                   go(user ? "/account" : "/login");

@@ -7,62 +7,37 @@ import { buildInvalidSessionLoginUrl } from "./utils/authSession";
 import { Header } from "./components/Header";
 import { Footer } from "./components/Footer";
 import { CartDrawer } from "./components/CartDrawer";
-import { SplashScreen } from "./components/SplashScreen";
+import { RouteSkeleton } from "./components/RouteSkeleton";
 import { HomePage } from "./pages/HomePage";
+import { routeLoaders, scheduleIdlePrefetch } from "./utils/routePrefetch";
 
-const ShopPage = lazy(() => import("./pages/ShopPage").then((m) => ({ default: m.ShopPage })));
-const ProductPage = lazy(() =>
-  import("./pages/ProductPage").then((m) => ({ default: m.ProductPage }))
-);
-const ApproachPage = lazy(() =>
-  import("./pages/ApproachPage").then((m) => ({ default: m.ApproachPage }))
-);
-const CartPage = lazy(() => import("./pages/CartPage").then((m) => ({ default: m.CartPage })));
-const CheckoutPage = lazy(() =>
-  import("./pages/CheckoutPage").then((m) => ({ default: m.CheckoutPage }))
-);
+const ShopPage = lazy(() => routeLoaders.shop().then((m) => ({ default: m.ShopPage })));
+const ProductPage = lazy(() => routeLoaders.product().then((m) => ({ default: m.ProductPage })));
+const ApproachPage = lazy(() => routeLoaders.approach().then((m) => ({ default: m.ApproachPage })));
+const CartPage = lazy(() => routeLoaders.cart().then((m) => ({ default: m.CartPage })));
+const CheckoutPage = lazy(() => routeLoaders.checkout().then((m) => ({ default: m.CheckoutPage })));
 const OrderConfirmationPage = lazy(() =>
-  import("./pages/OrderConfirmationPage").then((m) => ({ default: m.OrderConfirmationPage }))
+  routeLoaders.orderConfirmation().then((m) => ({ default: m.OrderConfirmationPage }))
 );
-const ShippingPage = lazy(() =>
-  import("./pages/ShippingPage").then((m) => ({ default: m.ShippingPage }))
-);
+const ShippingPage = lazy(() => routeLoaders.shipping().then((m) => ({ default: m.ShippingPage })));
 const AdminDashboardPage = lazy(() =>
-  import("./pages/AdminDashboardPage").then((m) => ({ default: m.AdminDashboardPage }))
+  routeLoaders.admin().then((m) => ({ default: m.AdminDashboardPage }))
 );
 const AdminShippingPage = lazy(() =>
-  import("./pages/AdminShippingPage").then((m) => ({ default: m.AdminShippingPage }))
+  routeLoaders.adminShipping().then((m) => ({ default: m.AdminShippingPage }))
 );
-const LoginPage = lazy(() =>
-  import("./pages/AuthPages").then((m) => ({ default: m.LoginPage }))
-);
-const SignupPage = lazy(() =>
-  import("./pages/AuthPages").then((m) => ({ default: m.SignupPage }))
-);
+const LoginPage = lazy(() => routeLoaders.auth().then((m) => ({ default: m.LoginPage })));
+const SignupPage = lazy(() => routeLoaders.auth().then((m) => ({ default: m.SignupPage })));
 const ForgotPasswordPage = lazy(() =>
-  import("./pages/AuthPages").then((m) => ({ default: m.ForgotPasswordPage }))
+  routeLoaders.auth().then((m) => ({ default: m.ForgotPasswordPage }))
 );
 const ResetPasswordPage = lazy(() =>
-  import("./pages/AuthPages").then((m) => ({ default: m.ResetPasswordPage }))
+  routeLoaders.auth().then((m) => ({ default: m.ResetPasswordPage }))
 );
 const AuthActionPage = lazy(() =>
-  import("./pages/AuthPages").then((m) => ({ default: m.AuthActionPage }))
+  routeLoaders.auth().then((m) => ({ default: m.AuthActionPage }))
 );
-const AccountPage = lazy(() =>
-  import("./pages/AccountPage").then((m) => ({ default: m.AccountPage }))
-);
-
-const SPLASH_SESSION_KEY = "daymark-splash-seen";
-
-function RouteFallback() {
-  return (
-    <main className="route-fallback" aria-busy="true" aria-label="Loading page">
-      <div className="dm-container">
-        <div className="route-fallback-bar" />
-      </div>
-    </main>
-  );
-}
+const AccountPage = lazy(() => routeLoaders.account().then((m) => ({ default: m.AccountPage })));
 
 function RequireAuth({
   children,
@@ -100,26 +75,22 @@ function RequireAuth({
   }, [authReady, user, routeKey, navigate, verifyActiveAuthSession, showToast]);
 
   if (!authReady || !user) {
-    return <RouteFallback />;
+    return <RouteSkeleton route={route} />;
   }
 
   if (blockUntilVerified && verifiedRouteKey !== routeKey) {
-    return <RouteFallback />;
+    return <RouteSkeleton route={route} />;
   }
 
   return <>{children}</>;
 }
 
 function DaymarkShell() {
-  const { route, search, navigate, freeShippingLabel, productMap, toastMessage } = useCart();
-  const [showSplash, setShowSplash] = useState(() => {
-    if (route !== "/") return false;
-    try {
-      return window.sessionStorage.getItem(SPLASH_SESSION_KEY) !== "1";
-    } catch {
-      return true;
-    }
-  });
+  const { route, search, freeShippingLabel, productMap, toastMessage } = useCart();
+
+  useEffect(() => {
+    return scheduleIdlePrefetch();
+  }, []);
 
   useEffect(() => {
     switch (route) {
@@ -177,18 +148,6 @@ function DaymarkShell() {
     }
   }, [route, search, productMap, freeShippingLabel]);
 
-  const handleSplashComplete = () => {
-    try {
-      window.sessionStorage.setItem(SPLASH_SESSION_KEY, "1");
-    } catch {
-      /* storage unavailable */
-    }
-    setShowSplash(false);
-    if (route !== "/") {
-      navigate("/");
-    }
-  };
-
   const isStandaloneAuthRoute =
     route === "/login" ||
     route === "/signup" ||
@@ -200,9 +159,8 @@ function DaymarkShell() {
 
   return (
     <>
-      {showSplash && <SplashScreen onComplete={handleSplashComplete} />}
       {showStoreChrome && <Header />}
-      <Suspense fallback={<RouteFallback />}>
+      <Suspense fallback={<RouteSkeleton route={route} />}>
         {route === "/" && <HomePage />}
         {route === "/shop" && <ShopPage />}
         {route === "/product" && <ProductPage />}

@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { BrandSunIcon } from "./Icons";
+import { prefetchRoute } from "../utils/routePrefetch";
 
 type InfoModalKey = "contact" | "privacy" | "terms" | null;
 
@@ -77,6 +78,9 @@ export function Footer() {
                 <li>
                   <a
                     href="/shop"
+                    onMouseEnter={() => prefetchRoute("/shop")}
+                    onFocus={() => prefetchRoute("/shop")}
+                    onTouchStart={() => prefetchRoute("/shop")}
                     onClick={(e) => {
                       e.preventDefault();
                       navigate("/shop");
@@ -88,6 +92,9 @@ export function Footer() {
                 <li>
                   <a
                     href="/approach"
+                    onMouseEnter={() => prefetchRoute("/approach")}
+                    onFocus={() => prefetchRoute("/approach")}
+                    onTouchStart={() => prefetchRoute("/approach")}
                     onClick={(e) => {
                       e.preventDefault();
                       navigate("/approach");
@@ -110,6 +117,9 @@ export function Footer() {
                 <li>
                   <a
                     href={user ? "/account" : "/login"}
+                    onMouseEnter={() => prefetchRoute(user ? "/account" : "/login")}
+                    onFocus={() => prefetchRoute(user ? "/account" : "/login")}
+                    onTouchStart={() => prefetchRoute(user ? "/account" : "/login")}
                     onClick={(e) => {
                       e.preventDefault();
                       navigate(user ? "/account" : "/login");
@@ -131,6 +141,9 @@ export function Footer() {
                 <li>
                   <a
                     href="/pages/shipping"
+                    onMouseEnter={() => prefetchRoute("/pages/shipping")}
+                    onFocus={() => prefetchRoute("/pages/shipping")}
+                    onTouchStart={() => prefetchRoute("/pages/shipping")}
                     onClick={(e) => {
                       e.preventDefault();
                       navigate("/pages/shipping");
