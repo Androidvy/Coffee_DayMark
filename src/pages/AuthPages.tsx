@@ -437,6 +437,7 @@ export function SignupPage() {
   const [preference, setPreference] = useState<"whole-bean" | "ground">("whole-bean");
   const [agreedTerms, setAgreedTerms] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const safeRedirect = sanitizeRedirectPath(signupParams.get("redirect"));
@@ -483,11 +484,14 @@ export function SignupPage() {
     }
 
     setError(null);
+    setErrorCode(null);
     setLoading(true);
     try {
       await signupWithEmail(displayName, email, password, preference);
       showToast("Account created! Verification email sent.");
     } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      setErrorCode(typeof code === "string" ? code : null);
       setError(err instanceof Error ? err.message : "Could not create account.");
     } finally {
       setLoading(false);
@@ -496,6 +500,7 @@ export function SignupPage() {
 
   const handleGoogle = async () => {
     setError(null);
+    setErrorCode(null);
     setLoading(true);
     try {
       try {
@@ -506,6 +511,8 @@ export function SignupPage() {
       await loginWithGoogle();
       showToast("Account ready with Google.");
     } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      setErrorCode(typeof code === "string" ? code : null);
       setError(err instanceof Error ? err.message : "Google sign-up failed.");
     } finally {
       setLoading(false);
@@ -537,7 +544,21 @@ export function SignupPage() {
       {error && (
         <div className="ck-alert is-error mb-4" role="alert">
           <AlertCircle size={18} aria-hidden="true" />
-          <span>{error}</span>
+          <div className="flex flex-col gap-2">
+            <span>{error}</span>
+            {errorCode === "auth/network-request-failed" && (
+              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+                <button
+                  type="button"
+                  className="underline underline-offset-2 cursor-pointer"
+                  disabled={loading}
+                  onClick={() => void handleGoogle()}
+                >
+                  Try Continue with Google
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

@@ -56,18 +56,20 @@ export function HomePage() {
               </div>
             </div>
 
-            <div>
-              <div className="hero-image-wrap fade-in">
-                <ResilientImage
-                  src={siteContent.heroImage}
-                  fallbackSrc="/images/hero-coffee.svg"
-                  width={680}
-                  height={492}
-                  loading="eager"
-                  fetchPriority="high"
-                  alt="DAYMARK coffee bag beside a cup of espresso on a sunlit table"
-                  className="hero-image"
-                />
+            <div className="hero-media-col">
+              <div className="hero-float">
+                <div className="hero-image-wrap fade-in">
+                  <ResilientImage
+                    src={siteContent.heroImage}
+                    fallbackSrc="/images/hero-coffee.svg"
+                    width={680}
+                    height={492}
+                    loading="eager"
+                    fetchPriority="high"
+                    alt="DAYMARK coffee bag beside a cup of espresso on a sunlit table"
+                    className="hero-image"
+                  />
+                </div>
               </div>
             </div>
           </div>

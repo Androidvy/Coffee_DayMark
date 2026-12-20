@@ -129,7 +129,12 @@ export function Header() {
               }}
             >
               <BagIcon />
-              <span className="tabular-nums">({itemCount})</span>
+              <span
+                key={`mc-${itemCount}-${bumpKey}`}
+                className={`tabular-nums bag-count-label${bumpKey > 0 ? " is-popping" : ""}`}
+              >
+                ({itemCount})
+              </span>
             </button>
 
             <button
@@ -273,7 +278,16 @@ export function Header() {
                 }}
               >
                 <BagIcon />
-                <span className="tabular-nums">Bag ({itemCount})</span>
+                <span className="tabular-nums bag-count-label">
+                  Bag (
+                  <span
+                    key={`dc-${itemCount}-${bumpKey}`}
+                    className={`bag-count-num${bumpKey > 0 ? " is-popping" : ""}`}
+                  >
+                    {itemCount}
+                  </span>
+                  )
+                </span>
               </button>
             </div>
           </div>

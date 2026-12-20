@@ -243,12 +243,13 @@ export function AdminRevenueChart({
       ) : (
         <div className="admin-chart-scroll">
           <div
+            key={`${granularity}-${metric}`}
             className="admin-chart-bars"
             style={{
               gridTemplateColumns: `repeat(${chartData.buckets.length}, minmax(${granularity === "daily" ? "38px" : "48px"}, 1fr))`,
             }}
           >
-            {chartData.buckets.map((bar) => {
+            {chartData.buckets.map((bar, idx) => {
               const val = metric === "revenue" ? bar.revenue : bar.orders;
               const heightPct =
                 val > 0 ? Math.max(10, Math.round((val / chartData.maxVal) * 100)) : 4;
@@ -259,6 +260,7 @@ export function AdminRevenueChart({
                   key={bar.key}
                   type="button"
                   className={`admin-chart-col${isSelected ? " is-selected" : ""}`}
+                  style={{ "--bar-idx": idx } as React.CSSProperties}
                   onMouseEnter={() => setActiveKey(bar.key)}
                   onFocus={() => setActiveKey(bar.key)}
                   onMouseLeave={() => setActiveKey((cur) => (cur === bar.key ? null : cur))}

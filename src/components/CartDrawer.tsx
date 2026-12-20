@@ -88,7 +88,7 @@ export function CartDrawer() {
             <div className="cart-shipping-track" aria-hidden="true">
               <div
                 className="cart-shipping-fill"
-                style={{ width: `${progressPercent}%` }}
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPercent / 100))})` }}
               />
             </div>
           </div>
@@ -97,10 +97,14 @@ export function CartDrawer() {
         <div className="cart-body">
           {!empty ? (
             <ul className="cart-items">
-              {cartLines.map(({ product, qty }) => {
+              {cartLines.map(({ product, qty }, idx) => {
                 const productUrl = `/product?id=${product.id}`;
                 return (
-                  <li className="cart-line" key={product.id}>
+                  <li
+                    className="cart-line"
+                    key={product.id}
+                    style={{ "--line-idx": Math.min(idx, 6) } as React.CSSProperties}
+                  >
                     <a
                       className="cart-thumb"
                       href={productUrl}

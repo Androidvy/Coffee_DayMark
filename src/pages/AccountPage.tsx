@@ -127,7 +127,7 @@ function OrderItemThumb({ image, name }: { image?: string; name: string }) {
 function OrderProgressTimeline({ status, compact = false }: { status: DeliveryStatus; compact?: boolean }) {
   const foundIdx = ORDER_STEPS.findIndex((s) => s.status === status);
   const activeIdx = foundIdx >= 0 ? foundIdx : 0;
-  const pct = (activeIdx / (ORDER_STEPS.length - 1)) * 100;
+  const ratio = Math.max(0, Math.min(1, activeIdx / (ORDER_STEPS.length - 1)));
 
   return (
     <div
@@ -136,7 +136,10 @@ function OrderProgressTimeline({ status, compact = false }: { status: DeliverySt
       aria-label={`Order progress: ${status}`}
     >
       <div className="acct-timeline-rail" aria-hidden="true">
-        <div className="acct-timeline-fill" style={{ width: `${pct}%` }} />
+        <div
+          className="acct-timeline-fill"
+          style={{ transform: `scaleX(${ratio})` }}
+        />
       </div>
       <ol className="acct-timeline-steps">
         {ORDER_STEPS.map((step, idx) => {
@@ -144,7 +147,11 @@ function OrderProgressTimeline({ status, compact = false }: { status: DeliverySt
           const isCurrent = idx === activeIdx && status !== "Delivered";
           const stateClass = isCompleted ? "is-done" : isCurrent ? "is-current" : "is-upcoming";
           return (
-            <li key={step.status} className={`acct-timeline-step ${stateClass}`}>
+            <li
+              key={step.status}
+              className={`acct-timeline-step ${stateClass}`}
+              style={{ "--step-idx": idx } as React.CSSProperties}
+            >
               <span className="acct-timeline-node" aria-hidden="true">
                 {isCompleted ? <Check size={13} strokeWidth={2.5} /> : idx + 1}
               </span>

@@ -111,7 +111,25 @@ export function OrderConfirmationPage() {
 
           <div className="oc-hero-content">
             <div className="oc-check-badge" aria-hidden="true">
-              <CheckCircle2 size={30} strokeWidth={2.2} />
+              <svg className="oc-check-svg" viewBox="0 0 52 52" fill="none">
+                <circle
+                  className="oc-check-circle"
+                  cx="26"
+                  cy="26"
+                  r="23"
+                  stroke="currentColor"
+                  strokeWidth="2.8"
+                  strokeLinecap="round"
+                />
+                <path
+                  className="oc-check-mark"
+                  d="M15.5 27.2L22.6 34.3L36.8 19.2"
+                  stroke="currentColor"
+                  strokeWidth="3.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </div>
             <div>
               <p className="eyebrow mb-1">Order confirmed</p>
@@ -187,23 +205,34 @@ export function OrderConfirmationPage() {
                     </span>
                   </div>
 
-                  <ol className="oc-track-list" aria-label="Order fulfillment progress">
-                    {TRACKING_STAGES.map((stage, idx) => {
-                      const done = idx <= activeStageIdx;
-                      const current = idx === activeStageIdx;
-                      return (
-                        <li
-                          key={stage}
-                          className={`oc-track-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}
-                        >
-                          <span className="oc-track-dot" aria-hidden="true">
-                            {idx < activeStageIdx ? <Check size={12} strokeWidth={2.5} /> : idx + 1}
-                          </span>
-                          <span className="oc-track-label">{stage}</span>
-                        </li>
-                      );
-                    })}
-                  </ol>
+                  <div className="oc-track-wrap">
+                    <div className="oc-track-rail" aria-hidden="true">
+                      <div
+                        className="oc-track-rail-fill"
+                        style={{
+                          transform: `scaleX(${Math.max(0, Math.min(1, activeStageIdx / (TRACKING_STAGES.length - 1)))})`,
+                        }}
+                      />
+                    </div>
+                    <ol className="oc-track-list" aria-label="Order fulfillment progress">
+                      {TRACKING_STAGES.map((stage, idx) => {
+                        const done = idx <= activeStageIdx;
+                        const current = idx === activeStageIdx;
+                        return (
+                          <li
+                            key={stage}
+                            className={`oc-track-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}
+                            style={{ "--step-idx": idx } as React.CSSProperties}
+                          >
+                            <span className="oc-track-dot" aria-hidden="true">
+                              {idx < activeStageIdx ? <Check size={12} strokeWidth={2.5} /> : idx + 1}
+                            </span>
+                            <span className="oc-track-label">{stage}</span>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </div>
 
                   {liveOrder?.trackingNumber && (
                     <div className="ck-alert-v2 is-info mt-4">

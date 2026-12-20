@@ -72,6 +72,7 @@ export function formatFirebaseAuthError(error: unknown): string {
   const code = (error as { code?: string })?.code || "";
   switch (code) {
     case "auth/operation-not-allowed":
+    case "auth/admin-restricted-operation":
       return "Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method). You can enable it there or use Google Sign-In immediately.";
     case "auth/email-already-in-use":
       return "An account with this email already exists. Try signing in instead.";
@@ -103,7 +104,7 @@ export function formatFirebaseAuthError(error: unknown): string {
     case "auth/invalid-action-code":
       return "This link is invalid or has expired. Please request a new email.";
     case "auth/network-request-failed":
-      return "Unable to reach Firebase Authentication right now. Please check your internet connection or disable browser blockers/extensions, then try again.";
+      return "Unable to reach Firebase Authentication right now. Check your internet connection, VPN/firewall, browser extensions/blockers, and device date & time, then try again.";
     case "auth/unauthorized-continue-uri":
     case "auth/invalid-continue-uri":
       return "This site domain is not authorized yet in Firebase Authentication. Add this domain under Authentication → Settings → Authorized domains.";
@@ -121,6 +122,16 @@ function createAuthError(error: unknown): Error & { code?: string } {
     formatted.code = code;
   }
   return formatted;
+}
+
+async function retryOnAuthNetworkError<T>(fn: () => Promise<T>, delayMs = 700): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (!isAuthNetworkError(error)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    return await fn();
+  }
 }
 
 async function ensureFreshVerifiedToken(
@@ -350,7 +361,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithEmail = useCallback(
     async (email: string, password: string) => {
       try {
-        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        const cred = await retryOnAuthNetworkError(() =>
+          signInWithEmailAndPassword(auth, email.trim(), password)
+        );
         setUser(cred.user);
         await hydrateUserState(cred.user, false, false);
         return cred.user;
@@ -376,7 +389,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
         if (displayName.trim()) {
-          await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 100) });
+          // Non-fatal: the account already exists once createUserWithEmailAndPassword resolves.
+          await retryOnAuthNetworkError(() =>
+            updateProfile(cred.user, { displayName: displayName.trim().slice(0, 100) })
+          ).catch(() => undefined);
         }
         await sendEmailVerification(cred.user, {
           url: `${window.location.origin}/login?verified=1`,
@@ -399,9 +415,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const requestPasswordReset = useCallback(async (email: string) => {
     const trimmed = email.trim();
     try {
-      await sendPasswordResetEmail(auth, trimmed, {
-        url: `${window.location.origin}/login`,
-      });
+      await retryOnAuthNetworkError(() =>
+        sendPasswordResetEmail(auth, trimmed, {
+          url: `${window.location.origin}/login`,
+        })
+      );
     } catch (error) {
       const code = (error as { code?: unknown })?.code;
       if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {

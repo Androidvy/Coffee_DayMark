@@ -163,38 +163,40 @@ function DaymarkShell() {
     <>
       {showStoreChrome && <Header />}
       <Suspense fallback={<RouteSkeleton route={route} />}>
-        {route === "/" && <HomePage />}
-        {route === "/shop" && <ShopPage />}
-        {route === "/product" && <ProductPage />}
-        {route === "/approach" && <ApproachPage />}
-        {route === "/cart" && (
-          <RequireAuth>
-            <CartPage />
-          </RequireAuth>
-        )}
-        {route === "/checkout" && (
-          <RequireAuth blockUntilVerified>
-            <CheckoutPage />
-          </RequireAuth>
-        )}
-        {route === "/order-confirmation" && (
-          <RequireAuth blockUntilVerified>
-            <OrderConfirmationPage />
-          </RequireAuth>
-        )}
-        {route === "/pages/shipping" && <ShippingPage />}
-        {route === "/login" && <LoginPage />}
-        {route === "/signup" && <SignupPage />}
-        {route === "/forgot-password" && <ForgotPasswordPage />}
-        {route === "/reset-password" && <ResetPasswordPage />}
-        {route === "/auth/action" && <AuthActionPage />}
-        {route === "/account" && (
-          <RequireAuth>
-            <AccountPage />
-          </RequireAuth>
-        )}
-        {route === "/admin" && <AdminDashboardPage />}
-        {route === "/admin/shipping" && <AdminShippingPage />}
+        <div key={route} className="dm-route-stage">
+          {route === "/" && <HomePage />}
+          {route === "/shop" && <ShopPage />}
+          {route === "/product" && <ProductPage />}
+          {route === "/approach" && <ApproachPage />}
+          {route === "/cart" && (
+            <RequireAuth>
+              <CartPage />
+            </RequireAuth>
+          )}
+          {route === "/checkout" && (
+            <RequireAuth blockUntilVerified>
+              <CheckoutPage />
+            </RequireAuth>
+          )}
+          {route === "/order-confirmation" && (
+            <RequireAuth blockUntilVerified>
+              <OrderConfirmationPage />
+            </RequireAuth>
+          )}
+          {route === "/pages/shipping" && <ShippingPage />}
+          {route === "/login" && <LoginPage />}
+          {route === "/signup" && <SignupPage />}
+          {route === "/forgot-password" && <ForgotPasswordPage />}
+          {route === "/reset-password" && <ResetPasswordPage />}
+          {route === "/auth/action" && <AuthActionPage />}
+          {route === "/account" && (
+            <RequireAuth>
+              <AccountPage />
+            </RequireAuth>
+          )}
+          {route === "/admin" && <AdminDashboardPage />}
+          {route === "/admin/shipping" && <AdminShippingPage />}
+        </div>
       </Suspense>
       {showStoreChrome && <Footer />}
       {showStoreChrome && <CartDrawer />}

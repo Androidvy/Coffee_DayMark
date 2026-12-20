@@ -51,6 +51,7 @@ import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import { RouteSkeleton } from "../components/RouteSkeleton";
 import { ADMIN_BOOTSTRAP_EMAIL, toSlugId } from "../lib/firebase";
+import { formatBytesCompact } from "../utils/imageOptimize";
 import {
   addAdminMember,
   deleteCategoryAdmin,
@@ -69,6 +70,7 @@ import {
   saveSiteContentAdmin,
   seedInitialCatalogToFirestore,
   subscribeAllOrdersAdmin,
+  toggleProductAvailabilityAdmin,
   updateOrderStatusAdmin,
   updateReviewApprovedAdmin,
   uploadImageToStorage,
@@ -222,14 +224,30 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [multiUploadLabel, setMultiUploadLabel] = useState<string | null>(null);
+  const [multiUploadProgress, setMultiUploadProgress] = useState<number | null>(null);
   const [extraImageUrlInput, setExtraImageUrlInput] = useState("");
   const productFormRef = useRef<HTMLFormElement | null>(null);
   const productNameInputRef = useRef<HTMLInputElement | null>(null);
+  const originalProductRef = useRef<CatalogProduct | null>(null);
+  const saveProductLockRef = useRef(false);
+  const isUploadingImage = uploadProgress !== null || multiUploadProgress !== null;
 
   const openEditProduct = useCallback((prod: CatalogProduct) => {
     setInventorySubTab("products");
     setInventoryFeedback(null);
-    setEditingProduct({ ...prod });
+    const cloned: CatalogProduct = {
+      ...prod,
+      dimensionsCm: { ...prod.dimensionsCm },
+      additionalImages: [...(prod.additionalImages || [])],
+      additionalStoragePaths: [...(prod.additionalStoragePaths || [])],
+    };
+    originalProductRef.current = {
+      ...cloned,
+      dimensionsCm: { ...cloned.dimensionsCm },
+      additionalImages: [...cloned.additionalImages],
+      additionalStoragePaths: [...(cloned.additionalStoragePaths || [])],
+    };
+    setEditingProduct(cloned);
     window.requestAnimationFrame(() => {
       productFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       window.setTimeout(() => {
@@ -524,21 +542,30 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   const handleProductFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !editingProduct) return;
-    setUploadProgress(5);
+    setUploadProgress(2);
+    const oldStoragePath = editingProduct.storagePath;
     try {
-      const oldStoragePath = editingProduct.storagePath;
-      const { url, storagePath } = await uploadImageToStorage(file, "products", (pct) =>
+      const uploaded = await uploadImageToStorage(file, "products", (pct) =>
         setUploadProgress(pct)
       );
-      if (oldStoragePath && oldStoragePath !== storagePath) {
-        await deleteImageFromStorage(oldStoragePath).catch(() => undefined);
+      setEditingProduct((prev) =>
+        prev
+          ? {
+              ...prev,
+              image: uploaded.url,
+              storagePath: uploaded.storagePath,
+            }
+          : prev
+      );
+      // Clean up replaced Storage file in background without blocking the UI
+      if (oldStoragePath && oldStoragePath !== uploaded.storagePath) {
+        void deleteImageFromStorage(oldStoragePath).catch(() => undefined);
       }
-      setEditingProduct({
-        ...editingProduct,
-        image: url,
-        storagePath,
-      });
-      showToast("Product image uploaded to Firebase Storage.");
+      const sizeNote =
+        uploaded.compressed && uploaded.originalBytes && uploaded.finalBytes
+          ? ` (${formatBytesCompact(uploaded.originalBytes)} → ${formatBytesCompact(uploaded.finalBytes)})`
+          : "";
+      showToast(`Image uploaded${sizeNote}.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to upload product image.");
     } finally {
@@ -560,16 +587,27 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     }
 
     const batchFiles = files.slice(0, remainingSlots);
-    const uploadedUrls: string[] = [];
-    const uploadedPaths: string[] = [];
+    const progressByFile = batchFiles.map(() => 0);
+    setMultiUploadProgress(2);
+    setMultiUploadLabel(`Uploading ${batchFiles.length} image${batchFiles.length === 1 ? "" : "s"}… 2%`);
 
     try {
-      for (let i = 0; i < batchFiles.length; i++) {
-        setMultiUploadLabel(`Uploading ${i + 1}/${batchFiles.length}…`);
-        const res = await uploadImageToStorage(batchFiles[i], "products");
-        uploadedUrls.push(res.url);
-        uploadedPaths.push(res.storagePath);
-      }
+      const results = await Promise.all(
+        batchFiles.map((file, idx) =>
+          uploadImageToStorage(file, "products", (pct) => {
+            progressByFile[idx] = pct;
+            const avg = Math.round(
+              progressByFile.reduce((sum, v) => sum + v, 0) / batchFiles.length
+            );
+            setMultiUploadProgress(avg);
+            setMultiUploadLabel(
+              `Uploading ${batchFiles.length} image${batchFiles.length === 1 ? "" : "s"}… ${avg}%`
+            );
+          })
+        )
+      );
+      const uploadedUrls = results.map((r) => r.url);
+      const uploadedPaths = results.map((r) => r.storagePath);
       setEditingProduct((prev) =>
         prev
           ? {
@@ -582,11 +620,12 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             }
           : prev
       );
-      showToast(`Uploaded ${uploadedUrls.length} gallery image${uploadedUrls.length === 1 ? "" : "s"} to Storage.`);
+      showToast(`Uploaded ${uploadedUrls.length} gallery image${uploadedUrls.length === 1 ? "" : "s"}.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to upload additional images.");
     } finally {
       setMultiUploadLabel(null);
+      setMultiUploadProgress(null);
       e.target.value = "";
     }
   };
@@ -642,9 +681,15 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     }
   };
 
-  const handleSaveProduct = async (e: FormEvent) => {
-    e.preventDefault();
-    if (savingProduct) return;
+  const handleSaveProduct = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (saveProductLockRef.current || savingProduct) return;
+    if (isUploadingImage) {
+      const msg = "Please wait for image upload to finish before saving.";
+      setInventoryFeedback({ type: "error", message: msg });
+      showToast(msg);
+      return;
+    }
     if (!editingProduct || !editingProduct.name.trim()) {
       const msg = "Enter a coffee product name before saving.";
       setInventoryFeedback({ type: "error", message: msg });
@@ -657,13 +702,21 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       showToast(msg);
       return;
     }
+    saveProductLockRef.current = true;
     setSavingProduct(true);
     setInventoryFeedback(null);
+    const startedAt = performance.now();
     try {
-      const saved = await saveProductAdmin(editingProduct);
-      await refreshStorefront();
+      const result = await saveProductAdmin(editingProduct, originalProductRef.current);
+      const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(2);
+      originalProductRef.current = null;
       setEditingProduct(null);
-      const msg = `Saved "${saved.name}" to Firestore. Inventory and storefront are updated.`;
+      const msg =
+        result.mode === "noop"
+          ? `No changes to save for "${result.product.name}".`
+          : result.mode === "updated"
+            ? `Saved "${result.product.name}" (${result.changedFields} field${result.changedFields === 1 ? "" : "s"}) in ${elapsedSec}s.`
+            : `Added "${result.product.name}" in ${elapsedSec}s.`;
       setInventoryFeedback({ type: "success", message: msg });
       showToast(msg);
     } catch (err) {
@@ -671,6 +724,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       setInventoryFeedback({ type: "error", message: msg });
       showToast(msg);
     } finally {
+      saveProductLockRef.current = false;
       setSavingProduct(false);
     }
   };
@@ -686,13 +740,12 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     }
     setTogglingProductId(prod.id);
     setInventoryFeedback(null);
+    const nextAvail = !prod.isAvailable;
+    const startedAt = performance.now();
     try {
-      await saveProductAdmin({
-        ...prod,
-        isAvailable: !prod.isAvailable,
-      });
-      await refreshStorefront();
-      const msg = `"${prod.name}" marked ${!prod.isAvailable ? "available" : "unavailable"} on the storefront.`;
+      await toggleProductAvailabilityAdmin(prod.id, nextAvail);
+      const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(2);
+      const msg = `"${prod.name}" marked ${nextAvail ? "available" : "unavailable"} in ${elapsedSec}s.`;
       setInventoryFeedback({ type: "success", message: msg });
       showToast(msg);
     } catch (err) {
@@ -711,8 +764,8 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     setInventoryFeedback(null);
     try {
       await deleteProductAdmin(prod.id, prod.storagePath, prod.additionalStoragePaths);
-      await refreshStorefront();
       if (editingProduct?.id === prod.id) {
+        originalProductRef.current = null;
         setEditingProduct(null);
       }
       setConfirmDeleteProduct(null);
@@ -1503,15 +1556,17 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                       <button
                         type="button"
                         className="btn-pill btn-pill-dark"
-                        onClick={() =>
+                        onClick={() => {
+                          originalProductRef.current = null;
+                          setInventoryFeedback(null);
                           setEditingProduct(
                             createEmptyProduct(
                               products.length + 1,
                               categories[0]?.name || "House Blend",
                               origins[0]?.name || "House Blend"
                             )
-                          )
-                        }
+                          );
+                        }}
                       >
                         <Plus size={16} aria-hidden="true" />
                         <span>Add coffee</span>
@@ -1527,22 +1582,35 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                         className={`admin-feedback-banner ${inventoryFeedback.type === "error" ? "is-error" : "is-success"}`}
                         role={inventoryFeedback.type === "error" ? "alert" : "status"}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
                           {inventoryFeedback.type === "error" ? (
-                            <AlertCircle size={16} aria-hidden="true" />
+                            <AlertCircle size={16} className="shrink-0" aria-hidden="true" />
                           ) : (
-                            <CheckCircle2 size={16} aria-hidden="true" />
+                            <CheckCircle2 size={16} className="shrink-0" aria-hidden="true" />
                           )}
                           <span>{inventoryFeedback.message}</span>
                         </div>
-                        <button
-                          type="button"
-                          className="admin-icon-btn"
-                          aria-label="Dismiss message"
-                          onClick={() => setInventoryFeedback(null)}
-                        >
-                          <X size={15} aria-hidden="true" />
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {inventoryFeedback.type === "error" && editingProduct && (
+                            <button
+                              type="button"
+                              className="btn-pill btn-pill-outline"
+                              disabled={savingProduct || isUploadingImage}
+                              onClick={() => void handleSaveProduct()}
+                            >
+                              <RefreshCw size={13} aria-hidden="true" />
+                              <span>Retry save</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="admin-icon-btn"
+                            aria-label="Dismiss message"
+                            onClick={() => setInventoryFeedback(null)}
+                          >
+                            <X size={15} aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
                     )}
 
@@ -1819,6 +1887,11 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                                       </button>
                                     )}
                                   </div>
+                                  {uploadProgress !== null && (
+                                    <div className="admin-upload-bar" role="progressbar" aria-valuenow={uploadProgress} aria-valuemin={0} aria-valuemax={100}>
+                                      <div className="admin-upload-bar-fill" style={{ width: `${uploadProgress}%` }} />
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -1840,6 +1913,11 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                                   />
                                 </label>
                               </div>
+                              {multiUploadProgress !== null && (
+                                <div className="admin-upload-bar mb-2" role="progressbar" aria-valuenow={multiUploadProgress} aria-valuemin={0} aria-valuemax={100}>
+                                  <div className="admin-upload-bar-fill" style={{ width: `${multiUploadProgress}%` }} />
+                                </div>
+                              )}
 
                               <div className="flex gap-2 mb-2">
                                 <input
@@ -1959,13 +2037,21 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                           <button
                             type="submit"
                             className="btn-pill btn-pill-dark"
-                            disabled={savingProduct}
-                            aria-busy={savingProduct}
+                            disabled={savingProduct || isUploadingImage}
+                            aria-busy={savingProduct || isUploadingImage}
                           >
-                            {savingProduct && (
+                            {(savingProduct || isUploadingImage) && (
                               <Loader2 size={16} className="admin-spin" aria-hidden="true" />
                             )}
-                            <span>{savingProduct ? "Saving…" : "Save product to Firestore"}</span>
+                            <span>
+                              {isUploadingImage
+                                ? `Uploading image (${uploadProgress ?? multiUploadProgress ?? 0}%)…`
+                                : savingProduct
+                                  ? "Saving…"
+                                  : originalProductRef.current
+                                    ? "Save changes"
+                                    : "Add product"}
+                            </span>
                           </button>
                         </div>
                       </form>

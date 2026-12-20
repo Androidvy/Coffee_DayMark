@@ -103,7 +103,9 @@ export const ProductCard = memo(function ProductCard({ product, index, showDescr
             }
             onClick={handleAdd}
           >
-            {outOfStock ? "×" : added ? "✓" : "+"}
+            <span className={`add-btn-glyph${added ? " is-added" : ""}`} aria-hidden="true">
+              {outOfStock ? "×" : added ? "✓" : "+"}
+            </span>
           </button>
         </div>
       </article>

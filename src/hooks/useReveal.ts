@@ -21,11 +21,26 @@ export function useRevealObserver(depKey?: string | number) {
           }
         });
       },
-      { threshold: 0.02, rootMargin: "80px 0px" }
+      { threshold: 0.04, rootMargin: "0px 0px -24px 0px" }
     );
 
     targets.forEach((el) => observer.observe(el));
 
-    return () => observer.disconnect();
+    // Safety pass so elements already above or near the fold never stay hidden
+    const raf = window.requestAnimationFrame(() => {
+      const vh = window.innerHeight || document.documentElement.clientHeight;
+      targets.forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.top < vh * 0.98 && rect.bottom > 0) {
+          el.classList.add("is-visible");
+          observer.unobserve(el);
+        }
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
   }, [depKey]);
 }

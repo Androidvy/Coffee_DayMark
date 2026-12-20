@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   enableNetwork,
   getDoc,
@@ -53,6 +54,7 @@ import {
   isAuthNetworkError,
 } from "../utils/authSession";
 import { resolveOptimizedAssetUrl } from "../components/ResilientImage";
+import { optimizeImageForUpload } from "../utils/imageOptimize";
 
 let lastVerifiedAtMs = 0;
 
@@ -1536,69 +1538,181 @@ export async function seedInitialCatalogToFirestore(options?: {
   };
 }
 
-export async function saveProductAdmin(product: CatalogProduct): Promise<CatalogProduct> {
+export interface SaveProductResult {
+  product: CatalogProduct;
+  changedFields: number;
+  mode: "created" | "updated" | "noop";
+}
+
+function normalizeProductWriteData(product: CatalogProduct) {
   const id = toSlugId(product.id || product.name, "coffee");
+  const cleanStock = Math.max(0, Math.floor(Number(product.stock) || 0));
+  const cleanAdditionalImages = Array.isArray(product.additionalImages)
+    ? product.additionalImages.map((u) => clampStr(u, 1000)).filter(Boolean).slice(0, 8)
+    : [];
+  const cleanAdditionalPaths = Array.isArray(product.additionalStoragePaths)
+    ? product.additionalStoragePaths.map((p) => clampStr(p, 300)).filter(Boolean).slice(0, 8)
+    : [];
+  const normalized: Record<string, unknown> = {
+    id,
+    name: clampStr(product.name, 80),
+    category: clampStr(product.category, 60),
+    categoryId: toSlugId(product.categoryId || product.category, "cat"),
+    origin: clampStr(product.origin || product.category || "House Blend", 60),
+    notes: clampStr(product.notes, 140),
+    price: Math.max(1, Math.min(100000, Number(product.price) || 1)),
+    roast: product.roast,
+    bg: clampStr(product.bg || "#F9CB55", 24),
+    image: clampStr(product.image, 1000),
+    additionalImages: cleanAdditionalImages,
+    fallbackImage: clampStr(product.fallbackImage || "/images/first-light.svg", 500),
+    description: clampStr(product.description, 1000),
+    brewTip: clampStr(product.brewTip, 400),
+    weight: clampStr(product.weight || "12 oz (340 g)", 60),
+    weightGrams: Math.max(50, Math.min(10000, Number(product.weightGrams) || 340)),
+    grossWeightGrams: Math.max(50, Math.min(12000, Number(product.grossWeightGrams) || 365)),
+    dimensionsCm: {
+      length: Math.max(1, Math.min(200, Number(product.dimensionsCm?.length) || 22)),
+      width: Math.max(1, Math.min(200, Number(product.dimensionsCm?.width) || 13)),
+      height: Math.max(1, Math.min(200, Number(product.dimensionsCm?.height) || 9)),
+    },
+    stock: cleanStock,
+    isAvailable: cleanStock > 0 ? Boolean(product.isAvailable) : false,
+    sortOrder: Math.max(0, Math.min(10000, Number(product.sortOrder) || 1)),
+  };
+  const storagePath = product.storagePath ? clampStr(product.storagePath, 300) : "";
+  if (storagePath) {
+    normalized.storagePath = storagePath;
+  }
+  if (cleanAdditionalPaths.length > 0) {
+    normalized.additionalStoragePaths = cleanAdditionalPaths;
+  }
+  return { id, normalized, cleanStock, cleanAdditionalImages, cleanAdditionalPaths, storagePath };
+}
+
+function stringArraysEqual(a: unknown, b: unknown): boolean {
+  const arrA = Array.isArray(a) ? a : [];
+  const arrB = Array.isArray(b) ? b : [];
+  if (arrA.length !== arrB.length) return false;
+  for (let i = 0; i < arrA.length; i++) {
+    if (arrA[i] !== arrB[i]) return false;
+  }
+  return true;
+}
+
+export async function saveProductAdmin(
+  product: CatalogProduct,
+  existingProduct?: CatalogProduct | null
+): Promise<SaveProductResult> {
+  const { id, normalized, cleanStock, cleanAdditionalImages, cleanAdditionalPaths, storagePath } =
+    normalizeProductWriteData(product);
   const path = `products/${id}`;
   const docRef = doc(db, "products", id);
 
+  const savedProduct: CatalogProduct = {
+    ...product,
+    id,
+    origin: String(normalized.origin),
+    image: String(normalized.image),
+    storagePath: storagePath || undefined,
+    additionalImages: cleanAdditionalImages,
+    additionalStoragePaths: cleanAdditionalPaths,
+    stock: cleanStock,
+    isAvailable: Boolean(normalized.isAvailable),
+    updatedAt: new Date().toISOString(),
+  };
+
   try {
-    const existing = await getDoc(docRef);
-    const cleanStock = Math.max(0, Math.floor(Number(product.stock) || 0));
-    const cleanAdditionalImages = Array.isArray(product.additionalImages)
-      ? product.additionalImages.map((u) => clampStr(u, 1000)).filter(Boolean).slice(0, 8)
-      : [];
-    const cleanAdditionalPaths = Array.isArray(product.additionalStoragePaths)
-      ? product.additionalStoragePaths.map((p) => clampStr(p, 300)).filter(Boolean).slice(0, 8)
-      : [];
+    // Fast partial update path: zero redundant getDoc read, writes only changed fields!
+    if (existingProduct && toSlugId(existingProduct.id, "coffee") === id) {
+      const prev = normalizeProductWriteData(existingProduct);
+      const patch: Record<string, unknown> = {};
+      const scalarKeys = [
+        "name",
+        "category",
+        "categoryId",
+        "origin",
+        "notes",
+        "price",
+        "roast",
+        "bg",
+        "image",
+        "fallbackImage",
+        "description",
+        "brewTip",
+        "weight",
+        "weightGrams",
+        "grossWeightGrams",
+        "stock",
+        "isAvailable",
+        "sortOrder",
+      ] as const;
 
-    const payload: Record<string, unknown> = {
-      id,
-      name: clampStr(product.name, 80),
-      category: clampStr(product.category, 60),
-      categoryId: toSlugId(product.categoryId || product.category, "cat"),
-      origin: clampStr(product.origin || product.category || "House Blend", 60),
-      notes: clampStr(product.notes, 140),
-      price: Math.max(1, Math.min(100000, Number(product.price) || 1)),
-      roast: product.roast,
-      bg: clampStr(product.bg || "#F9CB55", 24),
-      image: clampStr(product.image, 1000),
-      additionalImages: cleanAdditionalImages,
-      fallbackImage: clampStr(product.fallbackImage || "/images/first-light.svg", 500),
-      description: clampStr(product.description, 1000),
-      brewTip: clampStr(product.brewTip, 400),
-      weight: clampStr(product.weight || "12 oz (340 g)", 60),
-      weightGrams: Math.max(50, Math.min(10000, Number(product.weightGrams) || 340)),
-      grossWeightGrams: Math.max(50, Math.min(12000, Number(product.grossWeightGrams) || 365)),
-      dimensionsCm: {
-        length: Math.max(1, Math.min(200, Number(product.dimensionsCm?.length) || 22)),
-        width: Math.max(1, Math.min(200, Number(product.dimensionsCm?.width) || 13)),
-        height: Math.max(1, Math.min(200, Number(product.dimensionsCm?.height) || 9)),
-      },
-      stock: cleanStock,
-      isAvailable: cleanStock > 0 ? Boolean(product.isAvailable) : false,
-      sortOrder: Math.max(0, Math.min(10000, Number(product.sortOrder) || 1)),
-      createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+      for (const key of scalarKeys) {
+        if (normalized[key] !== prev.normalized[key]) {
+          patch[key] = normalized[key];
+        }
+      }
+
+      const nextDims = normalized.dimensionsCm as { length: number; width: number; height: number };
+      const prevDims = prev.normalized.dimensionsCm as { length: number; width: number; height: number };
+      if (
+        nextDims.length !== prevDims.length ||
+        nextDims.width !== prevDims.width ||
+        nextDims.height !== prevDims.height
+      ) {
+        patch.dimensionsCm = nextDims;
+      }
+
+      if (!stringArraysEqual(cleanAdditionalImages, prev.cleanAdditionalImages)) {
+        patch.additionalImages = cleanAdditionalImages;
+      }
+      if (storagePath !== prev.storagePath) {
+        patch.storagePath = storagePath ? storagePath : deleteField();
+      }
+      if (!stringArraysEqual(cleanAdditionalPaths, prev.cleanAdditionalPaths)) {
+        patch.additionalStoragePaths =
+          cleanAdditionalPaths.length > 0 ? cleanAdditionalPaths : deleteField();
+      }
+
+      const changedCount = Object.keys(patch).length;
+      if (changedCount === 0) {
+        return { product: savedProduct, changedFields: 0, mode: "noop" };
+      }
+
+      patch.updatedAt = serverTimestamp();
+      await updateDoc(docRef, patch);
+      return { product: savedProduct, changedFields: changedCount, mode: "updated" };
+    }
+
+    // Create path: single setDoc write (no redundant pre-read)
+    await setDoc(docRef, {
+      ...normalized,
+      createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-    if (product.storagePath) {
-      payload.storagePath = clampStr(product.storagePath, 300);
-    }
-    if (cleanAdditionalPaths.length > 0) {
-      payload.additionalStoragePaths = cleanAdditionalPaths;
-    }
-
-    await setDoc(docRef, payload);
+    });
     return {
-      ...product,
-      id,
-      origin: String(payload.origin),
-      additionalImages: cleanAdditionalImages,
-      additionalStoragePaths: cleanAdditionalPaths,
-      stock: cleanStock,
-      isAvailable: Boolean(payload.isAvailable),
+      product: { ...savedProduct, createdAt: savedProduct.createdAt || new Date().toISOString() },
+      changedFields: Object.keys(normalized).length,
+      mode: "created",
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function toggleProductAvailabilityAdmin(
+  productId: string,
+  isAvailable: boolean
+): Promise<void> {
+  const path = `products/${productId}`;
+  try {
+    await updateDoc(doc(db, "products", productId), {
+      isAvailable,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1610,13 +1724,14 @@ export async function deleteProductAdmin(
   const path = `products/${productId}`;
   try {
     await deleteDoc(doc(db, "products", productId));
+    // Clean up orphaned Storage files in background so UI returns immediately
     if (storagePath) {
-      await deleteImageFromStorage(storagePath).catch(() => undefined);
+      void deleteImageFromStorage(storagePath).catch(() => undefined);
     }
-    if (additionalStoragePaths && additionalStoragePaths.length > 0) {
-      await Promise.all(
-        additionalStoragePaths.map((p) => deleteImageFromStorage(p).catch(() => undefined))
-      );
+    if (Array.isArray(additionalStoragePaths) && additionalStoragePaths.length > 0) {
+      additionalStoragePaths.forEach((p) => {
+        if (p) void deleteImageFromStorage(p).catch(() => undefined);
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -1942,27 +2057,39 @@ export async function uploadImageToStorage(
   file: File,
   folder: "products" | "site",
   onProgress?: (percent: number) => void
-): Promise<{ url: string; storagePath: string }> {
+): Promise<{ url: string; storagePath: string; compressed?: boolean; finalBytes?: number; originalBytes?: number }> {
   if (!file.type.startsWith("image/")) {
     throw new Error("Please select an image file (PNG, JPG, WebP, or SVG).");
   }
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error("Image file size must be 5 MB or less.");
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error("Image file size must be 10 MB or less.");
   }
 
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 60);
-  const storagePath = `${folder}/${Date.now()}-${safeName}`;
+  onProgress?.(2);
+  const optimized = await optimizeImageForUpload(file, {
+    maxDimension: folder === "products" ? 1200 : 1600,
+    quality: 0.82,
+  });
+  const uploadFile = optimized.file;
+  if (uploadFile.size > 5 * 1024 * 1024) {
+    throw new Error("Compressed image is still larger than 5 MB. Please choose a smaller photo.");
+  }
+
+  const safeName = uploadFile.name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 60);
+  const storagePath = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${safeName}`;
   const storageRef = ref(storage, storagePath);
 
   return new Promise((resolve, reject) => {
-    const uploadTask = uploadBytesResumable(storageRef, file, {
-      contentType: file.type,
+    const uploadTask = uploadBytesResumable(storageRef, uploadFile, {
+      contentType: uploadFile.type,
+      cacheControl: "public, max-age=31536000, immutable",
     });
     uploadTask.on(
       "state_changed",
       (snapshot) => {
         if (onProgress && snapshot.totalBytes > 0) {
-          onProgress(Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+          const pct = Math.min(99, Math.max(5, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)));
+          onProgress(pct);
         }
       },
       (error) => {
@@ -1977,7 +2104,14 @@ export async function uploadImageToStorage(
       async () => {
         try {
           const url = await getDownloadURL(uploadTask.snapshot.ref);
-          resolve({ url, storagePath });
+          onProgress?.(100);
+          resolve({
+            url,
+            storagePath,
+            compressed: optimized.compressed,
+            finalBytes: optimized.finalBytes,
+            originalBytes: optimized.originalBytes,
+          });
         } catch (err) {
           reject(err);
         }
