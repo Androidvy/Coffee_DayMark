@@ -1,4 +1,4 @@
-import { lazy, ReactNode, Suspense, useEffect, useState } from "react";
+import { lazy, ComponentType, ReactNode, Suspense, useEffect, useState } from "react";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { CartProvider, useCart } from "./context/CartContext";
@@ -11,34 +11,51 @@ import { RouteSkeleton } from "./components/RouteSkeleton";
 import { HomePage } from "./pages/HomePage";
 import { testConnection } from "./lib/firebase";
 import { routeLoaders, scheduleIdlePrefetch } from "./utils/routePrefetch";
+import {
+  attemptChunkReloadOnce,
+  clearChunkReloadFlag,
+  isDynamicImportError,
+} from "./utils/chunkRecovery";
 
-const ShopPage = lazy(() => routeLoaders.shop().then((m) => ({ default: m.ShopPage })));
-const ProductPage = lazy(() => routeLoaders.product().then((m) => ({ default: m.ProductPage })));
-const ApproachPage = lazy(() => routeLoaders.approach().then((m) => ({ default: m.ApproachPage })));
-const CartPage = lazy(() => routeLoaders.cart().then((m) => ({ default: m.CartPage })));
-const CheckoutPage = lazy(() => routeLoaders.checkout().then((m) => ({ default: m.CheckoutPage })));
-const OrderConfirmationPage = lazy(() =>
+function lazyRoute<T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) {
+  return lazy(() =>
+    factory().catch((error) => {
+      if (isDynamicImportError(error) && attemptChunkReloadOnce()) {
+        // Keep Suspense visible while the browser reloads into the newest deployment
+        return new Promise<{ default: T }>(() => {});
+      }
+      throw error;
+    })
+  );
+}
+
+const ShopPage = lazyRoute(() => routeLoaders.shop().then((m) => ({ default: m.ShopPage })));
+const ProductPage = lazyRoute(() => routeLoaders.product().then((m) => ({ default: m.ProductPage })));
+const ApproachPage = lazyRoute(() => routeLoaders.approach().then((m) => ({ default: m.ApproachPage })));
+const CartPage = lazyRoute(() => routeLoaders.cart().then((m) => ({ default: m.CartPage })));
+const CheckoutPage = lazyRoute(() => routeLoaders.checkout().then((m) => ({ default: m.CheckoutPage })));
+const OrderConfirmationPage = lazyRoute(() =>
   routeLoaders.orderConfirmation().then((m) => ({ default: m.OrderConfirmationPage }))
 );
-const ShippingPage = lazy(() => routeLoaders.shipping().then((m) => ({ default: m.ShippingPage })));
-const AdminDashboardPage = lazy(() =>
+const ShippingPage = lazyRoute(() => routeLoaders.shipping().then((m) => ({ default: m.ShippingPage })));
+const AdminDashboardPage = lazyRoute(() =>
   routeLoaders.admin().then((m) => ({ default: m.AdminDashboardPage }))
 );
-const AdminShippingPage = lazy(() =>
+const AdminShippingPage = lazyRoute(() =>
   routeLoaders.adminShipping().then((m) => ({ default: m.AdminShippingPage }))
 );
-const LoginPage = lazy(() => routeLoaders.auth().then((m) => ({ default: m.LoginPage })));
-const SignupPage = lazy(() => routeLoaders.auth().then((m) => ({ default: m.SignupPage })));
-const ForgotPasswordPage = lazy(() =>
+const LoginPage = lazyRoute(() => routeLoaders.auth().then((m) => ({ default: m.LoginPage })));
+const SignupPage = lazyRoute(() => routeLoaders.auth().then((m) => ({ default: m.SignupPage })));
+const ForgotPasswordPage = lazyRoute(() =>
   routeLoaders.auth().then((m) => ({ default: m.ForgotPasswordPage }))
 );
-const ResetPasswordPage = lazy(() =>
+const ResetPasswordPage = lazyRoute(() =>
   routeLoaders.auth().then((m) => ({ default: m.ResetPasswordPage }))
 );
-const AuthActionPage = lazy(() =>
+const AuthActionPage = lazyRoute(() =>
   routeLoaders.auth().then((m) => ({ default: m.AuthActionPage }))
 );
-const AccountPage = lazy(() => routeLoaders.account().then((m) => ({ default: m.AccountPage })));
+const AccountPage = lazyRoute(() => routeLoaders.account().then((m) => ({ default: m.AccountPage })));
 
 function RequireAuth({
   children,
@@ -91,7 +108,12 @@ function DaymarkShell() {
 
   useEffect(() => {
     void testConnection();
-    return scheduleIdlePrefetch();
+    const timer = window.setTimeout(clearChunkReloadFlag, 3000);
+    const cancelPrefetch = scheduleIdlePrefetch();
+    return () => {
+      window.clearTimeout(timer);
+      cancelPrefetch();
+    };
   }, []);
 
   useEffect(() => {

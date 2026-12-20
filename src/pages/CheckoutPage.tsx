@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
   Banknote,
@@ -25,6 +26,7 @@ import type {
   PaymentOption,
   ShippingCalculationResult,
 } from "../../shared/shippingTypes";
+import { RouteSkeleton } from "../components/RouteSkeleton";
 import { formatPrice, formatWeightGrams, INDIAN_STATES } from "../data/products";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
@@ -73,6 +75,7 @@ export function CheckoutPage() {
   const {
     products,
     cartLines,
+    cartReady,
     itemCount,
     subtotal,
     freeShippingThreshold,
@@ -81,6 +84,7 @@ export function CheckoutPage() {
     savedPincode,
     setSavedPincode,
     navigate,
+    closeDrawer,
     completeOrder,
     showToast,
   } = useCart();
@@ -95,7 +99,7 @@ export function CheckoutPage() {
     forceInvalidateSession,
   } = useAuth();
 
-  const empty = cartLines.length === 0;
+  const empty = itemCount === 0 || cartLines.length === 0;
   useRevealObserver(`checkout-${empty}`);
 
   const [form, setForm] = useState<FormState>(() => {
@@ -141,6 +145,18 @@ export function CheckoutPage() {
     keyId: null,
   });
   const submitLockRef = useRef(false);
+  const orderCompletedRef = useRef(false);
+
+  // Redirect to Shopping Bag (/cart) whenever the cart is empty after hydration,
+  // including real-time removals (drawer/other tabs) and page refreshes on /checkout.
+  useEffect(() => {
+    if (!cartReady) return;
+    if (orderCompletedRef.current || submitLockRef.current || submitting) return;
+    if (empty) {
+      closeDrawer();
+      navigate("/cart", { replace: true });
+    }
+  }, [cartReady, empty, submitting, closeDrawer, navigate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -530,6 +546,7 @@ export function CheckoutPage() {
         razorpayMode: verifiedRazorpay?.mode,
       });
 
+      orderCompletedRef.current = true;
       completeOrder(orderRecord);
     } catch (err) {
       const invalidAuth =
@@ -606,11 +623,11 @@ export function CheckoutPage() {
           <div
             className="cart-shipping-fill"
             style={{
-              width: `${
+              transform: `scaleX(${
                 freeShippingThreshold > 0
-                  ? Math.min(100, Math.round((displayDiscounted / freeShippingThreshold) * 100))
-                  : 100
-              }%`,
+                  ? Math.max(0, Math.min(1, displayDiscounted / freeShippingThreshold))
+                  : 1
+              })`,
             }}
           />
         </div>
@@ -776,8 +793,20 @@ export function CheckoutPage() {
     </>
   );
 
+  const showStickyBar = cartReady && !empty;
+  const isSubmitDisabled =
+    submitting ||
+    stockIssues.length > 0 ||
+    !user ||
+    !isVerified ||
+    (validPinLength && quote !== null && !quote.serviceable);
+  const useRazorpayPrepaid = paymentOption !== "cod" && razorpayStatus.configured;
+  const stickyPayLabel = useRazorpayPrepaid
+    ? `Pay ${formatPrice(finalTotal)}${razorpayStatus.mode === "test" ? " (Test)" : ""}`
+    : `Place Order – ${formatPrice(finalTotal)}`;
+
   return (
-    <main id="checkoutPage" className="ck-page-v2">
+    <main id="checkoutPage" className={`ck-page-v2${showStickyBar ? " has-sticky-bar" : ""}`}>
       {/* Header & Progress Stepper */}
       <section className="ck-hero-v2">
         <div className="ck-container">
@@ -859,29 +888,8 @@ export function CheckoutPage() {
         </div>
       </section>
 
-      {empty ? (
-        <section className="ck-wrap-v2">
-          <div className="ck-container">
-            <div className="ck-card ck-empty-card">
-              <ShoppingBag size={36} strokeWidth={1.6} aria-hidden="true" style={{ color: "var(--dm-green)" }} />
-              <h2 className="bag-empty-title mt-3">Your shopping bag is empty</h2>
-              <p className="bag-empty-text">
-                Explore our small-batch coffees roasted Monday–Thursday and add your favorites before checking out.
-              </p>
-              <a
-                href="/shop"
-                className="btn-pill btn-pill-dark"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate("/shop");
-                }}
-              >
-                <span>Shop all coffee</span>
-                <ArrowRightIcon />
-              </a>
-            </div>
-          </div>
-        </section>
+      {!cartReady || empty ? (
+        <RouteSkeleton route="/cart" />
       ) : (
         <section className="ck-wrap-v2">
           <div className="ck-container">
@@ -1588,13 +1596,7 @@ export function CheckoutPage() {
                     <button
                       type="submit"
                       className="btn-pill btn-pill-dark w-full ck-place-btn"
-                      disabled={
-                        submitting ||
-                        stockIssues.length > 0 ||
-                        !user ||
-                        !isVerified ||
-                        (validPinLength && quote !== null && !quote.serviceable)
-                      }
+                      disabled={isSubmitDisabled}
                       aria-busy={submitting}
                     >
                       {submitting ? (
@@ -1606,7 +1608,7 @@ export function CheckoutPage() {
                               : "Placing your order…"}
                           </span>
                         </>
-                      ) : paymentOption !== "cod" && razorpayStatus.configured ? (
+                      ) : useRazorpayPrepaid ? (
                         <>
                           <span>
                             Pay {formatPrice(finalTotal)} with Razorpay
@@ -1616,7 +1618,7 @@ export function CheckoutPage() {
                         </>
                       ) : (
                         <>
-                          <span>Place Order · {formatPrice(finalTotal)}</span>
+                          <span>Place Order – {formatPrice(finalTotal)}</span>
                           <ArrowRightIcon />
                         </>
                       )}
@@ -1657,6 +1659,49 @@ export function CheckoutPage() {
           </div>
         </section>
       )}
+
+      {showStickyBar &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div className="ck-sticky-bar" role="region" aria-label="Checkout payment bar">
+            <div className="ck-container ck-sticky-bar-inner">
+              <div className="ck-sticky-total" aria-live="polite">
+                <span className="ck-sticky-label">
+                  Total payable
+                  <span className="ck-sticky-meta">
+                    {" "}· {itemCount} item{itemCount === 1 ? "" : "s"}
+                  </span>
+                </span>
+                <span className="ck-sticky-amount tabular-nums">{formatPrice(finalTotal)}</span>
+              </div>
+
+              <button
+                type="button"
+                className="btn-pill btn-pill-dark ck-sticky-pay-btn"
+                disabled={isSubmitDisabled}
+                aria-busy={submitting}
+                onClick={() => void handleSubmit()}
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 size={17} className="admin-spin shrink-0" aria-hidden="true" />
+                    <span>
+                      {submitStage === "paying"
+                        ? "Verifying…"
+                        : "Placing order…"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span>{stickyPayLabel}</span>
+                    <ArrowRightIcon />
+                  </>
+                )}
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
     </main>
   );
 }

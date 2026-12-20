@@ -1,7 +1,9 @@
 import React from "react";
+import { attemptChunkReloadOnce, isDynamicImportError } from "../utils/chunkRecovery";
 
 interface ErrorBoundaryState {
   hasError: boolean;
+  isChunkError: boolean;
   message: string;
 }
 
@@ -11,10 +13,19 @@ export class ErrorBoundary extends React.Component<
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, message: "" };
+    this.state = { hasError: false, isChunkError: false, message: "" };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    if (isDynamicImportError(error)) {
+      return {
+        hasError: true,
+        isChunkError: true,
+        message:
+          "A fresh version of DAYMARK was just published, or this page couldn't finish loading. Reload to get the latest version.",
+      };
+    }
+
     let readable = error.message || "An unexpected error occurred.";
     try {
       const parsed = JSON.parse(readable) as { error?: string; operationType?: string; path?: string };
@@ -24,7 +35,13 @@ export class ErrorBoundary extends React.Component<
     } catch {
       /* keep raw message */
     }
-    return { hasError: true, message: readable };
+    return { hasError: true, isChunkError: false, message: readable };
+  }
+
+  override componentDidCatch(error: Error): void {
+    if (isDynamicImportError(error)) {
+      attemptChunkReloadOnce();
+    }
   }
 
   override render() {
@@ -32,9 +49,13 @@ export class ErrorBoundary extends React.Component<
       return (
         <main className="dm-container" style={{ paddingBlock: "5rem" }}>
           <div className="admin-card" style={{ maxWidth: "40rem", marginInline: "auto" }}>
-            <p className="eyebrow eyebrow-muted">Something went wrong</p>
+            <p className="eyebrow eyebrow-muted">
+              {this.state.isChunkError ? "Update available" : "Something went wrong"}
+            </p>
             <h1 className="section-title" style={{ fontSize: "2rem" }}>
-              We hit a snag loading this view.
+              {this.state.isChunkError
+                ? "Refreshing to the latest version."
+                : "We hit a snag loading this view."}
             </h1>
             <p className="approach-text mt-2">{this.state.message}</p>
             <div className="benefit-hero-actions mt-4">

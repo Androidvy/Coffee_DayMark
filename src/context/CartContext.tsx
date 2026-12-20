@@ -120,6 +120,7 @@ interface CartContextValue {
   refreshStorefront: () => Promise<void>;
   cart: Record<string, number>;
   cartLines: CartLine[];
+  cartReady: boolean;
   itemCount: number;
   subtotal: number;
   netWeightGrams: number;
@@ -605,6 +606,13 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     return lines;
   }, [cart, productMap]);
 
+  const cartReady = useMemo(
+    () =>
+      authReady &&
+      (!user || !isVerified || (cartSyncedUid === user.uid && catalogLoaded)),
+    [authReady, user, isVerified, cartSyncedUid, catalogLoaded]
+  );
+
   const itemCount = useMemo(
     () => cartLines.reduce((sum, line) => sum + line.qty, 0),
     [cartLines]
@@ -692,6 +700,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       refreshStorefront,
       cart,
       cartLines,
+      cartReady,
       itemCount,
       subtotal,
       netWeightGrams,
@@ -733,6 +742,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       refreshStorefront,
       cart,
       cartLines,
+      cartReady,
       itemCount,
       subtotal,
       netWeightGrams,
