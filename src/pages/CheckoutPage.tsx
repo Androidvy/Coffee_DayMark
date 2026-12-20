@@ -1,14 +1,47 @@
-import { FormEvent, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Info, Lock, MapPin, Package, RefreshCw, Truck } from "lucide-react";
-import type { PaymentMethod, ShippingCalculationResult } from "../../shared/shippingTypes";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Banknote,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CreditCard,
+  Info,
+  Loader2,
+  Lock,
+  MapPin,
+  Package,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  ShoppingBag,
+  Smartphone,
+  Tag,
+  Truck,
+} from "lucide-react";
+import type {
+  PaymentMethod,
+  PaymentOption,
+  ShippingCalculationResult,
+} from "../../shared/shippingTypes";
 import { formatPrice, formatWeightGrams, INDIAN_STATES } from "../data/products";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
-import { fetchUserAddresses, type CustomerAddress } from "../services/firebaseStore";
+import {
+  fetchUserAddresses,
+  saveUserAddress,
+  type CustomerAddress,
+} from "../services/firebaseStore";
 import { ArrowLeftIcon, ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
 import { calculateShippingApi, submitOrderApi } from "../services/shippingApi";
+import {
+  fetchRazorpayStatus,
+  openRazorpayPaymentFlow,
+  type RazorpayStatusResponse,
+} from "../services/razorpayClient";
 import {
   AuthSessionError,
   buildInvalidSessionLoginUrl,
@@ -28,6 +61,13 @@ interface FormState {
 }
 
 type FormErrors = Partial<Record<keyof FormState, string>>;
+
+const CHECKOUT_STEPS = [
+  { id: "bag", label: "Bag" },
+  { id: "delivery", label: "Delivery" },
+  { id: "payment", label: "Payment" },
+  { id: "confirmation", label: "Confirmation" },
+] as const;
 
 export function CheckoutPage() {
   const {
@@ -58,70 +98,128 @@ export function CheckoutPage() {
   const empty = cartLines.length === 0;
   useRevealObserver(`checkout-${empty}`);
 
-  const [form, setForm] = useState<FormState>({
-    email: user?.email || "",
-    phone: profile?.phone || "",
-    firstName: "",
-    lastName: "",
-    address: "",
-    apartment: "",
-    city: "",
-    state: "",
-    postal: savedPincode || profile?.defaultPincode || "",
+  const [form, setForm] = useState<FormState>(() => {
+    const nameParts = (profile?.displayName || user?.displayName || "").trim().split(/\s+/);
+    return {
+      email: user?.email || "",
+      phone: profile?.phone || "",
+      firstName: nameParts[0] || "",
+      lastName: nameParts.slice(1).join(" ") || "",
+      address: "",
+      apartment: "",
+      city: "",
+      state: "",
+      postal: savedPincode || profile?.defaultPincode || "",
+    };
   });
   const [errors, setErrors] = useState<FormErrors>({});
   const [savedAddresses, setSavedAddresses] = useState<CustomerAddress[]>([]);
+  const [addressesLoading, setAddressesLoading] = useState(false);
+  const [selectedAddressId, setSelectedAddressId] = useState<string>("new");
+  const [showNewAddressForm, setShowNewAddressForm] = useState(true);
+  const [saveNewAddress, setSaveNewAddress] = useState(true);
+  const [newAddressLabel, setNewAddressLabel] = useState("Home");
+  const addressesLoadedUidRef = useRef<string | null>(null);
 
   const [promoInput, setPromoInput] = useState("");
   const [appliedPromo, setAppliedPromo] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("prepaid");
+  const [paymentOption, setPaymentOption] = useState<PaymentOption>("upi");
+  const paymentMethod: PaymentMethod = paymentOption === "cod" ? "cod" : "prepaid";
   const [selectedCourierId, setSelectedCourierId] = useState("");
   const [quote, setQuote] = useState<ShippingCalculationResult | null>(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
 
-  // Hydrate contact & saved addresses for verified signed-in user
+  const [weightExpanded, setWeightExpanded] = useState(false);
+  const [mobileSummaryOpen, setMobileSummaryOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitStage, setSubmitStage] = useState<"idle" | "paying" | "saving">("idle");
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [razorpayStatus, setRazorpayStatus] = useState<RazorpayStatusResponse>({
+    configured: false,
+    mode: null,
+    keyId: null,
+  });
+  const submitLockRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchRazorpayStatus().then((status) => {
+      if (!cancelled) setRazorpayStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Hydrate contact & saved addresses once per verified signed-in user
   useEffect(() => {
     if (!user) return;
+    const nameParts = (profile?.displayName || user.displayName || "").trim().split(/\s+/);
     setForm((prev) => ({
       ...prev,
       email: prev.email || user.email || "",
       phone: prev.phone || profile?.phone || "",
+      firstName: prev.firstName || nameParts[0] || "",
+      lastName: prev.lastName || nameParts.slice(1).join(" ") || "",
       postal: prev.postal || profile?.defaultPincode || "",
     }));
 
-    if (isVerified) {
+    if (isVerified && addressesLoadedUidRef.current !== user.uid) {
+      addressesLoadedUidRef.current = user.uid;
+      setAddressesLoading(true);
       fetchUserAddresses(user.uid)
         .then((addrs) => {
           setSavedAddresses(addrs);
           const def = addrs.find((a) => a.isDefault) || addrs[0];
           if (def) {
-            setForm((prev) => {
-              if (prev.address) return prev;
-              return {
-                ...prev,
-                firstName: def.firstName,
-                lastName: def.lastName,
-                phone: def.phone || prev.phone,
-                address: def.address,
-                apartment: def.apartment || "",
-                city: def.city,
-                state: def.state,
-                postal: def.postal,
-              };
-            });
+            setSelectedAddressId(def.id);
+            setShowNewAddressForm(false);
+            setForm((prev) => ({
+              ...prev,
+              firstName: def.firstName,
+              lastName: def.lastName,
+              phone: def.phone || prev.phone,
+              address: def.address,
+              apartment: def.apartment || "",
+              city: def.city,
+              state: def.state,
+              postal: def.postal,
+            }));
+          } else {
+            setSelectedAddressId("new");
+            setShowNewAddressForm(true);
           }
         })
-        .catch(() => undefined);
+        .catch(() => {
+          addressesLoadedUidRef.current = null;
+        })
+        .finally(() => setAddressesLoading(false));
     }
   }, [user, isVerified, profile]);
 
-  const itemPayload = cartLines.map((l) => ({ id: l.product.id, qty: l.qty }));
-  const itemKey = JSON.stringify(itemPayload);
+  const itemPayload = useMemo(
+    () => cartLines.map((l) => ({ id: l.product.id, qty: l.qty })),
+    [cartLines]
+  );
+  const itemKey = useMemo(() => JSON.stringify(itemPayload), [itemPayload]);
   const cleanPostal = form.postal.replace(/\D/g, "").slice(0, 6);
-  const validPinLength = cleanPostal.length === 6;
+  const validPinLength = cleanPostal.length === 6 && /^[1-9]/.test(cleanPostal);
 
+  // Live stock issues detected from real-time Firestore products listener (zero extra reads)
+  const stockIssues = useMemo(
+    () =>
+      cartLines
+        .filter((line) => !line.product.isAvailable || line.product.stock < line.qty)
+        .map((line) =>
+          !line.product.isAvailable || line.product.stock <= 0
+            ? `${line.product.name} is currently out of stock.`
+            : `${line.product.name} only has ${line.product.stock} bag${line.product.stock === 1 ? "" : "s"} left (you have ${line.qty} in bag).`
+        ),
+    [cartLines]
+  );
+
+  // Debounced shipping quote calculation
   useEffect(() => {
     if (empty) {
       setQuote(null);
@@ -129,48 +227,82 @@ export function CheckoutPage() {
     }
 
     let cancelled = false;
-    const pinToCheck = validPinLength ? cleanPostal : "";
-    if (validPinLength) {
-      setSavedPincode(cleanPostal);
-    }
+    const timer = window.setTimeout(() => {
+      const pinToCheck = validPinLength ? cleanPostal : "";
+      if (validPinLength) {
+        setSavedPincode(cleanPostal);
+      }
 
-    setQuoteLoading(true);
-    setQuoteError(null);
+      setQuoteLoading(true);
+      setQuoteError(null);
 
-    calculateShippingApi({
-      items: itemPayload,
-      destinationPincode: pinToCheck,
-      discountCode: appliedPromo,
-      paymentMethod,
-      selectedCourierId: selectedCourierId || undefined,
-      products,
-    })
-      .then((res) => {
-        if (cancelled) return;
-        setQuote(res);
-        if (res.selectedCourierId && res.selectedCourierId !== selectedCourierId) {
-          setSelectedCourierId(res.selectedCourierId);
-        }
-        if (paymentMethod === "cod" && !res.codAvailable && res.destinationPincode) {
-          setPaymentMethod("prepaid");
-        }
+      calculateShippingApi({
+        items: itemPayload,
+        destinationPincode: pinToCheck,
+        discountCode: appliedPromo,
+        paymentMethod,
+        selectedCourierId: selectedCourierId || undefined,
+        products,
       })
-      .catch((err) => {
-        if (cancelled) return;
-        setQuoteError(err instanceof Error ? err.message : "Could not calculate shipping rate.");
-      })
-      .finally(() => {
-        if (!cancelled) setQuoteLoading(false);
-      });
+        .then((res) => {
+          if (cancelled) return;
+          setQuote(res);
+          if (res.selectedCourierId && res.selectedCourierId !== selectedCourierId) {
+            setSelectedCourierId(res.selectedCourierId);
+          }
+          if (paymentOption === "cod" && !res.codAvailable && res.destinationPincode) {
+            setPaymentOption("upi");
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setQuoteError(err instanceof Error ? err.message : "Could not calculate shipping rate.");
+        })
+        .finally(() => {
+          if (!cancelled) setQuoteLoading(false);
+        });
+    }, validPinLength ? 160 : 0);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemKey, validPinLength ? cleanPostal : "", appliedPromo, paymentMethod, selectedCourierId, empty, products.length]);
 
+  const validateSingleField = (key: keyof FormState, value: string): string | undefined => {
+    const clean = value.trim();
+    switch (key) {
+      case "email":
+        return !clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)
+          ? "Enter a valid email address."
+          : undefined;
+      case "phone":
+        return clean && !/^[6-9][0-9]{9}$/.test(clean)
+          ? "Enter a valid 10-digit Indian mobile number."
+          : undefined;
+      case "firstName":
+        return !clean ? "First name is required." : undefined;
+      case "lastName":
+        return !clean ? "Last name is required." : undefined;
+      case "address":
+        return !clean ? "Street address is required." : undefined;
+      case "city":
+        return !clean ? "City is required." : undefined;
+      case "state":
+        return !clean ? "Select a state or union territory." : undefined;
+      case "postal":
+        return !/^[1-9][0-9]{5}$/.test(value.replace(/\D/g, ""))
+          ? "Enter a valid 6-digit Indian PIN code."
+          : undefined;
+      default:
+        return undefined;
+    }
+  };
+
   const updateField = (key: keyof FormState, value: string) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+    setSubmitError(null);
     if (errors[key]) {
       setErrors((prev) => {
         const next = { ...prev };
@@ -180,7 +312,20 @@ export function CheckoutPage() {
     }
   };
 
-  const applySavedAddress = (addr: CustomerAddress) => {
+  const handleBlur = (key: keyof FormState) => {
+    const msg = validateSingleField(key, form[key]);
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (msg) next[key] = msg;
+      else delete next[key];
+      return next;
+    });
+  };
+
+  const selectSavedAddress = (addr: CustomerAddress) => {
+    setSelectedAddressId(addr.id);
+    setShowNewAddressForm(false);
+    setSubmitError(null);
     setForm((prev) => ({
       ...prev,
       firstName: addr.firstName,
@@ -195,66 +340,170 @@ export function CheckoutPage() {
     setErrors({});
   };
 
+  const openNewAddressEntry = () => {
+    setSelectedAddressId("new");
+    setShowNewAddressForm(true);
+    setSubmitError(null);
+    const nameParts = (profile?.displayName || user?.displayName || "").trim().split(/\s+/);
+    setForm((prev) => ({
+      ...prev,
+      firstName: nameParts[0] || "",
+      lastName: nameParts.slice(1).join(" ") || "",
+      address: "",
+      apartment: "",
+      city: "",
+      state: "",
+      postal: "",
+    }));
+    setErrors({});
+  };
+
   const handleApplyPromo = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = promoInput.trim().toUpperCase();
-    if (!trimmed) {
-      setAppliedPromo("");
-      return;
-    }
     setAppliedPromo(trimmed);
   };
 
   const validate = (): FormErrors => {
+    const keys: (keyof FormState)[] = [
+      "email",
+      "phone",
+      "firstName",
+      "lastName",
+      "address",
+      "city",
+      "state",
+      "postal",
+    ];
     const next: FormErrors = {};
-    if (!form.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-      next.email = "Enter a valid email address.";
-    }
-    if (form.phone.trim() && !/^[6-9][0-9]{9}$/.test(form.phone.trim())) {
-      next.phone = "Enter a valid 10-digit Indian mobile number.";
-    }
-    if (!form.firstName.trim()) next.firstName = "First name is required.";
-    if (!form.lastName.trim()) next.lastName = "Last name is required.";
-    if (!form.address.trim()) next.address = "Delivery address is required.";
-    if (!form.city.trim()) next.city = "City is required.";
-    if (!form.state.trim()) next.state = "Select a state or union territory.";
-    if (!/^[1-9][0-9]{5}$/.test(cleanPostal)) {
-      next.postal = "Enter a valid 6-digit Indian PIN code.";
-    }
+    keys.forEach((k) => {
+      const msg = validateSingleField(k, form[k]);
+      if (msg) next[k] = msg;
+    });
     return next;
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const scrollToFirstError = (nextErrors: FormErrors) => {
+    const order: (keyof FormState)[] = [
+      "email",
+      "phone",
+      "firstName",
+      "lastName",
+      "address",
+      "city",
+      "state",
+      "postal",
+    ];
+    const idMap: Record<keyof FormState, string> = {
+      email: "ckEmail",
+      phone: "ckPhone",
+      firstName: "ckFirst",
+      lastName: "ckLast",
+      address: "ckAddress",
+      apartment: "ckApt",
+      city: "ckCity",
+      state: "ckState",
+      postal: "ckZip",
+    };
+    const firstKey = order.find((k) => nextErrors[k]);
+    if (!firstKey) return;
+    if (firstKey !== "email" && firstKey !== "phone") {
+      setShowNewAddressForm(true);
+    }
+    window.setTimeout(() => {
+      const el = document.getElementById(idMap[firstKey]);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.focus({ preventScroll: true });
+      }
+    }, 40);
+  };
+
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (submitLockRef.current || submitting) return;
+
+    setSubmitError(null);
     if (empty) {
-      showToast("Your bag is empty.");
+      setSubmitError("Your shopping bag is empty. Add coffee before placing an order.");
       return;
     }
     if (!user || !isVerified) {
-      showToast("Please sign in with a verified account to place your order.");
+      setSubmitError("Please sign in with a verified account to place your order.");
+      return;
+    }
+    if (stockIssues.length > 0) {
+      setSubmitError(stockIssues[0]);
+      showToast(stockIssues[0]);
       return;
     }
     const nextErrors = validate();
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
+      scrollToFirstError(nextErrors);
       showToast("Please check the highlighted fields.");
       return;
     }
     if (quote && !quote.serviceable) {
-      showToast(quote.unavailableReason || "Delivery is unavailable for this PIN code.");
+      const msg = quote.unavailableReason || "Delivery is unavailable for this PIN code.";
+      setSubmitError(msg);
+      showToast(msg);
       return;
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
+    setSubmitStage(paymentOption !== "cod" && razorpayStatus.configured ? "paying" : "saving");
     try {
-      // Live check against Firebase Auth servers right before creating the order
       const authCheck = await verifyActiveAuthSession({ requireVerified: true });
       if (!authCheck.ok) {
         showToast(authCheck.message);
         if (authCheck.code !== "AUTH_UNVERIFIED") {
           navigate(buildInvalidSessionLoginUrl("/checkout", authCheck.code), { replace: true });
+        } else {
+          setSubmitError(authCheck.message);
         }
         return;
+      }
+
+      let verifiedRazorpay:
+        | { orderId: string; paymentId: string; mode: "test" | "live" }
+        | undefined;
+
+      if (paymentOption !== "cod" && razorpayStatus.configured) {
+        const idToken = await authCheck.user.getIdToken();
+        const paymentResult = await openRazorpayPaymentFlow({
+          idToken,
+          amountInRupees: finalTotal,
+          receipt: `dm-${Date.now().toString(36)}`,
+          paymentOption,
+          customerName: `${form.firstName.trim()} ${form.lastName.trim()}`.trim() || "DAYMARK Customer",
+          customerEmail: form.email.trim(),
+          customerPhone: form.phone.trim() || undefined,
+          description: `${itemCount} DAYMARK coffee item${itemCount === 1 ? "" : "s"}`,
+        });
+        verifiedRazorpay = {
+          orderId: paymentResult.orderId,
+          paymentId: paymentResult.paymentId,
+          mode: paymentResult.mode,
+        };
+        setSubmitStage("saving");
+      }
+
+      // Optionally save new address to customer's account in Firestore
+      if (selectedAddressId === "new" && saveNewAddress) {
+        await saveUserAddress(authCheck.user.uid, {
+          label: newAddressLabel.trim() || "Home",
+          firstName: form.firstName.trim(),
+          lastName: form.lastName.trim(),
+          phone: form.phone.trim(),
+          address: form.address.trim(),
+          apartment: form.apartment.trim(),
+          city: form.city.trim(),
+          state: form.state.trim(),
+          postal: cleanPostal,
+          isDefault: savedAddresses.length === 0,
+        }).catch(() => undefined);
       }
 
       const orderRecord = await submitOrderApi({
@@ -273,17 +522,21 @@ export function CheckoutPage() {
         items: itemPayload,
         discountCode: appliedPromo || undefined,
         paymentMethod,
+        paymentOption,
         selectedCourierId: selectedCourierId || undefined,
         products,
+        razorpayOrderId: verifiedRazorpay?.orderId,
+        razorpayPaymentId: verifiedRazorpay?.paymentId,
+        razorpayMode: verifiedRazorpay?.mode,
       });
+
       completeOrder(orderRecord);
     } catch (err) {
       const invalidAuth =
-        err instanceof AuthSessionError
-          ? err
-          : classifyInvalidAuthError(err);
+        err instanceof AuthSessionError ? err : classifyInvalidAuthError(err);
       if (invalidAuth) {
         if (invalidAuth.code === "AUTH_UNVERIFIED") {
+          setSubmitError(invalidAuth.message);
           showToast(invalidAuth.message);
         } else {
           await forceInvalidateSession();
@@ -292,9 +545,16 @@ export function CheckoutPage() {
         }
         return;
       }
-      showToast(err instanceof Error ? err.message : "Could not complete your order.");
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "We couldn't complete your order right now. Your details are saved—please try again.";
+      setSubmitError(msg);
+      showToast(msg);
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
+      setSubmitStage("idle");
     }
   };
 
@@ -313,82 +573,373 @@ export function CheckoutPage() {
 
   const shippingDisplay = (() => {
     if (!validPinLength) {
-      return qualifiesFree ? "FREE SHIPPING" : "Enter 6-digit PIN";
+      return qualifiesFree ? "Free" : "Enter PIN";
     }
     if (quoteLoading && !quote) return "Calculating…";
     if (!quote?.serviceable) return "Unavailable";
-    if (qualifiesFree) return "FREE SHIPPING";
+    if (qualifiesFree) return "Free";
     return formatPrice(quote.shippingCharge);
   })();
 
   const finalTotal = quote?.finalTotal ?? displayDiscounted;
+  const deliveryComplete =
+    Boolean(form.firstName.trim() && form.lastName.trim() && form.address.trim() && form.city.trim() && form.state.trim() && validPinLength) &&
+    (!quote || quote.serviceable);
+
+  const orderSummaryContent = (
+    <>
+      <div className="cart-shipping-meter cart-shipping-meter-inline mb-4" aria-live="polite">
+        <p className="cart-shipping-text">
+          {qualifiesFree ? (
+            <>
+              <CheckCircle2 size={14} className="inline mr-1" style={{ color: "var(--dm-green)" }} aria-hidden="true" />
+              <strong>Free shipping unlocked</strong> ({freeShippingLabel})
+            </>
+          ) : (
+            <>
+              Add <strong className="tabular-nums">{formatPrice(amountRemaining)}</strong> more for{" "}
+              <strong>free shipping</strong>
+            </>
+          )}
+        </p>
+        <div className="cart-shipping-track" aria-hidden="true">
+          <div
+            className="cart-shipping-fill"
+            style={{
+              width: `${
+                freeShippingThreshold > 0
+                  ? Math.min(100, Math.round((displayDiscounted / freeShippingThreshold) * 100))
+                  : 100
+              }%`,
+            }}
+          />
+        </div>
+      </div>
+
+      <ul className="ck-items-v2">
+        {cartLines.map(({ product, qty }) => {
+          const lowStock = !product.isAvailable || product.stock < qty;
+          return (
+            <li className="ck-item-v2" key={product.id}>
+              <span className="ck-thumb-v2" style={{ background: product.bg }}>
+                <ResilientImage
+                  src={product.image}
+                  fallbackSrc={product.fallbackImage}
+                  alt={product.name}
+                  width={76}
+                  height={76}
+                  loading="lazy"
+                />
+                <span className="ck-qty-v2 tabular-nums">{qty}</span>
+              </span>
+              <span className="ck-item-info-v2">
+                <span className="ck-item-name-v2">{product.name}</span>
+                <span className="ck-item-meta-v2">
+                  {product.category} · {formatWeightGrams(product.grossWeightGrams * qty)}
+                </span>
+                <span className="ck-item-unit-v2 tabular-nums">
+                  {qty} × {formatPrice(product.price)}
+                </span>
+                {lowStock && (
+                  <span className="ck-item-stock-warn">
+                    {!product.isAvailable || product.stock <= 0
+                      ? "Out of stock"
+                      : `Only ${product.stock} left`}
+                  </span>
+                )}
+              </span>
+              <span className="ck-item-total-v2 tabular-nums">
+                {formatPrice(product.price * qty)}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+
+      {/* Promo Code */}
+      <form className="ck-promo-v2" onSubmit={handleApplyPromo}>
+        <label htmlFor="ckPromoCode" className="ck-label">
+          <Tag size={13} className="inline mr-1" aria-hidden="true" />
+          Discount code
+        </label>
+        <div className="ck-promo-row-v2">
+          <input
+            id="ckPromoCode"
+            type="text"
+            className="ck-input-v2"
+            placeholder="e.g. MORNING10 or FIRST100"
+            value={promoInput}
+            onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+          />
+          <button type="submit" className="btn-pill btn-pill-outline ck-promo-btn-v2">
+            Apply
+          </button>
+        </div>
+        {quote?.discountNotice && (
+          <p className={`ck-promo-msg${quote.discountAmount > 0 ? " is-applied" : " is-invalid"}`}>
+            {quote.discountNotice}
+          </p>
+        )}
+        {appliedPromo && quote && quote.discountAmount > 0 && (
+          <button
+            type="button"
+            className="remove-btn mt-1"
+            onClick={() => {
+              setPromoInput("");
+              setAppliedPromo("");
+            }}
+          >
+            Remove code {appliedPromo}
+          </button>
+        )}
+      </form>
+
+      {/* Expandable Shipping & Weight Calculation */}
+      {quote?.weightBreakdown && (
+        <div className="ck-accordion">
+          <button
+            type="button"
+            className="ck-accordion-trigger"
+            aria-expanded={weightExpanded}
+            aria-controls="ckWeightPanel"
+            onClick={() => setWeightExpanded((v) => !v)}
+          >
+            <span className="flex items-center gap-2">
+              <Package size={16} aria-hidden="true" />
+              <span>Shipping &amp; weight calculation</span>
+            </span>
+            <span className="flex items-center gap-2 tabular-nums ck-accordion-meta">
+              {quote.weightBreakdown.chargeableKg.toFixed(2)} kg
+              {weightExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </span>
+          </button>
+          {weightExpanded && (
+            <div className="ck-accordion-body" id="ckWeightPanel">
+              <div className="ck-weight-row-v2">
+                <span>Products + box ({quote.weightBreakdown.boxName})</span>
+                <span className="tabular-nums">
+                  {formatWeightGrams(quote.weightBreakdown.actualWeightGrams)}
+                </span>
+              </div>
+              <div className="ck-weight-row-v2">
+                <span>
+                  Volumetric ({quote.weightBreakdown.dimensionsCm.length}×
+                  {quote.weightBreakdown.dimensionsCm.width}×
+                  {quote.weightBreakdown.dimensionsCm.height} cm)
+                </span>
+                <span className="tabular-nums">
+                  {formatWeightGrams(quote.weightBreakdown.volumetricWeightGrams)}
+                </span>
+              </div>
+              <div className="ck-weight-row-v2 is-total">
+                <span>
+                  Chargeable ({quote.weightBreakdown.weightBasis === "volumetric" ? "Volumetric" : "Actual"})
+                </span>
+                <span className="tabular-nums">
+                  {quote.weightBreakdown.chargeableKg.toFixed(2)} kg ({quote.weightBreakdown.slabCount500g * 0.5} kg slab)
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Totals */}
+      <div className="ck-totals-v2">
+        <div className="ck-total-row">
+          <span>Subtotal</span>
+          <span className="tabular-nums">{formatPrice(displaySubtotal)}</span>
+        </div>
+        <div className="ck-total-row">
+          <span>Discount{quote?.discountCode ? ` (${quote.discountCode})` : ""}</span>
+          <span className={`tabular-nums${displayDiscount > 0 ? " is-discount" : ""}`}>
+            {displayDiscount > 0 ? `−${formatPrice(displayDiscount)}` : formatPrice(0)}
+          </span>
+        </div>
+        <div className="ck-total-row">
+          <span>Shipping</span>
+          <span className={`tabular-nums${qualifiesFree && validPinLength ? " is-discount" : ""}`}>
+            {shippingDisplay}
+          </span>
+        </div>
+        {paymentOption === "cod" && quote?.codAvailable && (
+          <div className="ck-total-row">
+            <span>Cash on Delivery fee</span>
+            <span className="tabular-nums">{formatPrice(quote.codFee)}</span>
+          </div>
+        )}
+        <div className="ck-total-row is-grand">
+          <span>Total</span>
+          <span className="tabular-nums">{formatPrice(finalTotal)}</span>
+        </div>
+      </div>
+    </>
+  );
 
   return (
-    <main id="checkoutPage">
-      <section className="ck-hero">
-        <div className="dm-container">
-          <nav className="breadcrumb-dm fade-up" aria-label="Breadcrumb">
-            <a
-              href="/"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("/");
-              }}
-            >
-              Home
-            </a>
-            <span aria-hidden="true">/</span>
-            <a
-              href="/cart"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("/cart");
-              }}
-            >
-              Shopping bag
-            </a>
-            <span aria-hidden="true">/</span>
-            <span aria-current="page">Checkout</span>
-          </nav>
-          <h1 className="ck-title fade-up delay-1">Checkout.</h1>
+    <main id="checkoutPage" className="ck-page-v2">
+      {/* Header & Progress Stepper */}
+      <section className="ck-hero-v2">
+        <div className="ck-container">
+          <div className="ck-hero-top">
+            <div>
+              <nav className="breadcrumb-dm" aria-label="Breadcrumb">
+                <a
+                  href="/"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate("/");
+                  }}
+                >
+                  Home
+                </a>
+                <span aria-hidden="true">/</span>
+                <a
+                  href="/cart"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate("/cart");
+                  }}
+                >
+                  Shopping bag
+                </a>
+                <span aria-hidden="true">/</span>
+                <span aria-current="page">Checkout</span>
+              </nav>
+              <h1 className="ck-title-v2">Checkout</h1>
+            </div>
+            <div className="ck-secure-badge">
+              <ShieldCheck size={16} aria-hidden="true" />
+              <span>Secure Firebase Checkout</span>
+            </div>
+          </div>
+
+          <ol className="ck-stepper" aria-label="Checkout progress">
+            {CHECKOUT_STEPS.map((step, idx) => {
+              const isDone =
+                step.id === "bag" ||
+                (step.id === "delivery" && deliveryComplete);
+              const isCurrent =
+                step.id === "delivery" && !deliveryComplete
+                  ? true
+                  : step.id === "payment" && deliveryComplete;
+              const clickable = step.id === "bag";
+              return (
+                <li
+                  key={step.id}
+                  className={`ck-step${isDone ? " is-done" : ""}${isCurrent ? " is-current" : ""}`}
+                >
+                  {clickable ? (
+                    <button
+                      type="button"
+                      className="ck-step-btn"
+                      onClick={() => navigate("/cart")}
+                    >
+                      <span className="ck-step-dot">
+                        <Check size={13} strokeWidth={2.5} aria-hidden="true" />
+                      </span>
+                      <span className="ck-step-label">{step.label}</span>
+                    </button>
+                  ) : (
+                    <div className="ck-step-btn is-static">
+                      <span className="ck-step-dot">
+                        {isDone ? (
+                          <Check size={13} strokeWidth={2.5} aria-hidden="true" />
+                        ) : (
+                          idx + 1
+                        )}
+                      </span>
+                      <span className="ck-step-label">{step.label}</span>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
         </div>
       </section>
 
       {empty ? (
-        <section className="ck-wrap">
-          <div className="dm-container">
-            <div className="bag-empty">
-              <p className="bag-empty-title">Your bag is empty.</p>
-              <p className="bag-empty-text">Add a coffee to your bag before checking out.</p>
+        <section className="ck-wrap-v2">
+          <div className="ck-container">
+            <div className="ck-card ck-empty-card">
+              <ShoppingBag size={36} strokeWidth={1.6} aria-hidden="true" style={{ color: "var(--dm-green)" }} />
+              <h2 className="bag-empty-title mt-3">Your shopping bag is empty</h2>
+              <p className="bag-empty-text">
+                Explore our small-batch coffees roasted Monday–Thursday and add your favorites before checking out.
+              </p>
               <a
                 href="/shop"
-                className="btn-pill btn-pill-outline"
+                className="btn-pill btn-pill-dark"
                 onClick={(e) => {
                   e.preventDefault();
                   navigate("/shop");
                 }}
               >
-                Shop all coffee
+                <span>Shop all coffee</span>
                 <ArrowRightIcon />
               </a>
             </div>
           </div>
         </section>
       ) : (
-        <section className="ck-wrap">
-          <div className="dm-container">
-            <div className="ck-grid">
-              <div>
-                {!user && (
-                  <div className="admin-card mb-6 reveal">
-                    <div className="admin-auth-head">
-                      <Lock size={18} aria-hidden="true" />
-                      <h2>Sign in to place &amp; track your order</h2>
+        <section className="ck-wrap-v2">
+          <div className="ck-container">
+            {/* Mobile Collapsible Order Summary */}
+            <div className="ck-mobile-summary-wrap">
+              <button
+                type="button"
+                className="ck-mobile-summary-toggle"
+                aria-expanded={mobileSummaryOpen}
+                aria-controls="ckMobileSummaryPanel"
+                onClick={() => setMobileSummaryOpen((v) => !v)}
+              >
+                <span className="flex items-center gap-2 font-bold">
+                  <ShoppingBag size={18} aria-hidden="true" />
+                  <span>
+                    {mobileSummaryOpen ? "Hide order summary" : "Show order summary"} ({itemCount})
+                  </span>
+                  {mobileSummaryOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                </span>
+                <span className="font-black text-base tabular-nums">{formatPrice(finalTotal)}</span>
+              </button>
+              {mobileSummaryOpen && (
+                <div className="ck-mobile-summary-panel" id="ckMobileSummaryPanel">
+                  {orderSummaryContent}
+                </div>
+              )}
+            </div>
+
+            <div className="ck-grid-v2">
+              {/* LEFT: Form Cards */}
+              <div className="ck-form-col">
+                {stockIssues.length > 0 && (
+                  <div className="ck-alert-v2 is-error mb-5" role="alert">
+                    <AlertCircle size={20} className="shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="flex-1 min-w-0">
+                      <strong>Stock updated in your bag</strong>
+                      <p className="mt-1 mb-2">{stockIssues.join(" ")}</p>
+                      <button
+                        type="button"
+                        className="btn-pill btn-pill-outline"
+                        onClick={() => navigate("/cart")}
+                      >
+                        Update bag quantities
+                      </button>
                     </div>
-                    <p className="admin-card-sub mt-2">
-                      Orders are saved to your DAYMARK account in Firestore so you can track roast &amp; delivery status anytime.
+                  </div>
+                )}
+
+                {!user && (
+                  <div className="ck-card mb-5">
+                    <div className="flex items-center gap-2 mb-2">
+                      <Lock size={18} style={{ color: "var(--dm-green)" }} aria-hidden="true" />
+                      <h2 className="ck-card-heading mb-0">Sign in to place &amp; track your order</h2>
+                    </div>
+                    <p className="ck-card-sub">
+                      Orders are linked securely to your DAYMARK account in Firestore so you can track roast and delivery status anytime.
                     </p>
-                    <div className="flex flex-wrap gap-3">
+                    <div className="flex flex-wrap gap-3 mt-4">
                       <button
                         type="button"
                         className="btn-pill btn-pill-dark"
@@ -401,13 +952,13 @@ export function CheckoutPage() {
                           }
                         }}
                       >
-                        Continue with Google
+                        <span>Continue with Google</span>
                         <ArrowRightIcon />
                       </button>
                       <button
                         type="button"
                         className="btn-pill btn-pill-outline"
-                        onClick={() => navigate("/login")}
+                        onClick={() => navigate("/login?redirect=/checkout")}
                       >
                         Email sign in / Register
                       </button>
@@ -416,12 +967,12 @@ export function CheckoutPage() {
                 )}
 
                 {user && !isVerified && (
-                  <div className="admin-card mb-6 reveal">
-                    <h2 className="admin-card-title">Verify your email before placing order</h2>
-                    <p className="admin-card-sub">
-                      Please click the verification link sent to <strong>{user.email}</strong> and refresh, or use Google Sign-In.
+                  <div className="ck-card mb-5">
+                    <h2 className="ck-card-heading">Verify your email to continue</h2>
+                    <p className="ck-card-sub">
+                      Click the verification link sent to <strong>{user.email}</strong>, then refresh below or continue with Google.
                     </p>
-                    <div className="flex flex-wrap gap-3">
+                    <div className="flex flex-wrap gap-3 mt-4">
                       <button
                         type="button"
                         className="btn-pill btn-pill-dark"
@@ -430,7 +981,7 @@ export function CheckoutPage() {
                             const ok = await refreshAuthUser();
                             showToast(ok ? "Email verified!" : "Not verified yet — check your inbox.");
                           } catch (err) {
-                            showToast(err instanceof Error ? err.message : "Could not refresh verification status.");
+                            showToast(err instanceof Error ? err.message : "Could not refresh status.");
                           }
                         }}
                       >
@@ -451,34 +1002,32 @@ export function CheckoutPage() {
                       >
                         Resend email
                       </button>
-                      <button
-                        type="button"
-                        className="btn-pill btn-pill-outline"
-                        onClick={async () => {
-                          try {
-                            await loginWithGoogle();
-                            showToast("Signed in with Google.");
-                          } catch (err) {
-                            showToast(err instanceof Error ? err.message : "Google sign-in failed.");
-                          }
-                        }}
-                      >
-                        Continue with Google
-                      </button>
                     </div>
                   </div>
                 )}
 
-                <form className="ck-form" onSubmit={handleSubmit} noValidate>
-                  <fieldset className="ck-section reveal">
-                    <legend className="ck-legend">Contact</legend>
-                    <div className="ck-fields">
+                <form className="ck-form-v2" onSubmit={handleSubmit} noValidate>
+                  {/* 1. Contact Details */}
+                  <section className="ck-card" aria-labelledby="ckContactHeading">
+                    <div className="ck-card-head">
+                      <span className="ck-card-num">1</span>
+                      <div>
+                        <h2 id="ckContactHeading" className="ck-card-heading mb-0">
+                          Contact details
+                        </h2>
+                        <p className="ck-card-sub mb-0">
+                          We&apos;ll send order confirmation and delivery updates here.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ck-fields-v2 ck-fields-2">
                       <div>
                         <label className="ck-label" htmlFor="ckEmail">
-                          Email
+                          Email address
                         </label>
                         <input
-                          className={`ck-input${errors.email ? " is-invalid" : ""}`}
+                          className={`ck-input-v2${errors.email ? " is-invalid" : ""}`}
                           id="ckEmail"
                           name="email"
                           type="email"
@@ -486,6 +1035,8 @@ export function CheckoutPage() {
                           placeholder="you@example.com"
                           value={form.email}
                           onChange={(e) => updateField("email", e.target.value)}
+                          onBlur={() => handleBlur("email")}
+                          aria-invalid={Boolean(errors.email)}
                           required
                         />
                         {errors.email && <span className="ck-error">{errors.email}</span>}
@@ -493,209 +1044,322 @@ export function CheckoutPage() {
 
                       <div>
                         <label className="ck-label" htmlFor="ckPhone">
-                          Mobile number <span className="ck-optional">(optional)</span>
+                          Mobile number <span className="ck-optional">(for delivery alerts)</span>
                         </label>
-                        <div className="ck-phone">
-                          <span className="ck-prefix" aria-hidden="true">
+                        <div className="ck-phone-v2">
+                          <span className="ck-prefix-v2" aria-hidden="true">
                             +91
                           </span>
                           <input
-                            className={`ck-input${errors.phone ? " is-invalid" : ""}`}
+                            className={`ck-input-v2${errors.phone ? " is-invalid" : ""}`}
                             id="ckPhone"
                             name="phone"
                             type="tel"
                             inputMode="numeric"
                             autoComplete="tel-national"
                             maxLength={10}
-                            placeholder="10-digit mobile number"
+                            placeholder="9876543210"
                             value={form.phone}
                             onChange={(e) => updateField("phone", e.target.value.replace(/\D/g, ""))}
+                            onBlur={() => handleBlur("phone")}
+                            aria-invalid={Boolean(errors.phone)}
                           />
                         </div>
                         {errors.phone && <span className="ck-error">{errors.phone}</span>}
                       </div>
                     </div>
-                  </fieldset>
+                  </section>
 
-                  <fieldset className="ck-section reveal">
-                    <legend className="ck-legend">Delivery address</legend>
+                  {/* 2. Delivery Address */}
+                  <section className="ck-card" aria-labelledby="ckAddressHeading">
+                    <div className="ck-card-head">
+                      <span className="ck-card-num">2</span>
+                      <div className="flex-1 min-w-0">
+                        <h2 id="ckAddressHeading" className="ck-card-heading mb-0">
+                          Delivery address
+                        </h2>
+                        <p className="ck-card-sub mb-0">
+                          Choose a saved address or enter a new destination in India.
+                        </p>
+                      </div>
+                    </div>
 
-                    {savedAddresses.length > 0 && (
-                      <div className="mb-3 flex flex-wrap gap-2">
-                        {savedAddresses.map((addr) => (
-                          <button
-                            key={addr.id}
-                            type="button"
-                            className="filter-chip"
-                            onClick={() => applySavedAddress(addr)}
-                          >
-                            <MapPin size={13} className="inline mr-1" aria-hidden="true" />
-                            Use {addr.label} ({addr.postal})
-                          </button>
-                        ))}
+                    {addressesLoading && (
+                      <div className="ck-inline-loading mb-4">
+                        <Loader2 size={16} className="admin-spin" aria-hidden="true" />
+                        <span>Loading your saved addresses…</span>
                       </div>
                     )}
 
-                    <div className="ck-fields">
-                      <div className="ck-fields ck-fields-2">
-                        <div>
-                          <label className="ck-label" htmlFor="ckFirst">
-                            First name
-                          </label>
-                          <input
-                            className={`ck-input${errors.firstName ? " is-invalid" : ""}`}
-                            id="ckFirst"
-                            name="firstName"
-                            type="text"
-                            autoComplete="given-name"
-                            value={form.firstName}
-                            onChange={(e) => updateField("firstName", e.target.value)}
-                            required
-                          />
-                          {errors.firstName && <span className="ck-error">{errors.firstName}</span>}
-                        </div>
+                    {savedAddresses.length > 0 && (
+                      <div className="ck-addr-grid" role="radiogroup" aria-label="Saved delivery addresses">
+                        {savedAddresses.map((addr) => {
+                          const isSelected = selectedAddressId === addr.id && !showNewAddressForm;
+                          return (
+                            <button
+                              key={addr.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              className={`ck-addr-card${isSelected ? " is-selected" : ""}`}
+                              onClick={() => selectSavedAddress(addr)}
+                            >
+                              <div className="ck-addr-top">
+                                <span className="ck-addr-label">
+                                  <MapPin size={14} aria-hidden="true" />
+                                  <span>{addr.label}</span>
+                                  {addr.isDefault && <span className="ck-addr-default">Default</span>}
+                                </span>
+                                <span className="ck-radio-circle" aria-hidden="true">
+                                  {isSelected && <Check size={12} strokeWidth={3} />}
+                                </span>
+                              </div>
+                              <p className="ck-addr-name">
+                                {addr.firstName} {addr.lastName}
+                              </p>
+                              <p className="ck-addr-line">
+                                {addr.address}
+                                {addr.apartment ? `, ${addr.apartment}` : ""}
+                              </p>
+                              <p className="ck-addr-line tabular-nums">
+                                {addr.city}, {addr.state} — {addr.postal}
+                              </p>
+                              {addr.phone && (
+                                <p className="ck-addr-line tabular-nums">+91 {addr.phone}</p>
+                              )}
+                            </button>
+                          );
+                        })}
 
-                        <div>
-                          <label className="ck-label" htmlFor="ckLast">
-                            Last name
-                          </label>
-                          <input
-                            className={`ck-input${errors.lastName ? " is-invalid" : ""}`}
-                            id="ckLast"
-                            name="lastName"
-                            type="text"
-                            autoComplete="family-name"
-                            value={form.lastName}
-                            onChange={(e) => updateField("lastName", e.target.value)}
-                            required
-                          />
-                          {errors.lastName && <span className="ck-error">{errors.lastName}</span>}
-                        </div>
+                        <button
+                          type="button"
+                          className={`ck-addr-card is-add${showNewAddressForm ? " is-selected" : ""}`}
+                          onClick={openNewAddressEntry}
+                        >
+                          <Plus size={20} aria-hidden="true" />
+                          <span className="font-bold">Add new address</span>
+                          <span className="ck-addr-line">Enter a different delivery location</span>
+                        </button>
                       </div>
+                    )}
 
+                    {(showNewAddressForm || savedAddresses.length === 0) && (
+                      <div className="ck-fields-v2 mt-4">
+                        <div className="ck-fields-v2 ck-fields-2">
+                          <div>
+                            <label className="ck-label" htmlFor="ckFirst">
+                              First name
+                            </label>
+                            <input
+                              className={`ck-input-v2${errors.firstName ? " is-invalid" : ""}`}
+                              id="ckFirst"
+                              name="firstName"
+                              type="text"
+                              autoComplete="given-name"
+                              placeholder="Aarav"
+                              value={form.firstName}
+                              onChange={(e) => updateField("firstName", e.target.value)}
+                              onBlur={() => handleBlur("firstName")}
+                              aria-invalid={Boolean(errors.firstName)}
+                              required
+                            />
+                            {errors.firstName && <span className="ck-error">{errors.firstName}</span>}
+                          </div>
+
+                          <div>
+                            <label className="ck-label" htmlFor="ckLast">
+                              Last name
+                            </label>
+                            <input
+                              className={`ck-input-v2${errors.lastName ? " is-invalid" : ""}`}
+                              id="ckLast"
+                              name="lastName"
+                              type="text"
+                              autoComplete="family-name"
+                              placeholder="Sharma"
+                              value={form.lastName}
+                              onChange={(e) => updateField("lastName", e.target.value)}
+                              onBlur={() => handleBlur("lastName")}
+                              aria-invalid={Boolean(errors.lastName)}
+                              required
+                            />
+                            {errors.lastName && <span className="ck-error">{errors.lastName}</span>}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="ck-label" htmlFor="ckAddress">
+                            Street address
+                          </label>
+                          <input
+                            className={`ck-input-v2${errors.address ? " is-invalid" : ""}`}
+                            id="ckAddress"
+                            name="address"
+                            type="text"
+                            autoComplete="address-line1"
+                            placeholder="House no., building name, street"
+                            value={form.address}
+                            onChange={(e) => updateField("address", e.target.value)}
+                            onBlur={() => handleBlur("address")}
+                            aria-invalid={Boolean(errors.address)}
+                            required
+                          />
+                          {errors.address && <span className="ck-error">{errors.address}</span>}
+                        </div>
+
+                        <div>
+                          <label className="ck-label" htmlFor="ckApt">
+                            Apartment, landmark, suite <span className="ck-optional">(optional)</span>
+                          </label>
+                          <input
+                            className="ck-input-v2"
+                            id="ckApt"
+                            name="apartment"
+                            type="text"
+                            autoComplete="address-line2"
+                            placeholder="Floor, apartment, or nearby landmark"
+                            value={form.apartment}
+                            onChange={(e) => updateField("apartment", e.target.value)}
+                          />
+                        </div>
+
+                        <div className="ck-fields-v2 ck-fields-addr-v2">
+                          <div>
+                            <label className="ck-label" htmlFor="ckCity">
+                              City
+                            </label>
+                            <input
+                              className={`ck-input-v2${errors.city ? " is-invalid" : ""}`}
+                              id="ckCity"
+                              name="city"
+                              type="text"
+                              autoComplete="address-level2"
+                              placeholder="Bengaluru"
+                              value={form.city}
+                              onChange={(e) => updateField("city", e.target.value)}
+                              onBlur={() => handleBlur("city")}
+                              aria-invalid={Boolean(errors.city)}
+                              required
+                            />
+                            {errors.city && <span className="ck-error">{errors.city}</span>}
+                          </div>
+
+                          <div>
+                            <label className="ck-label" htmlFor="ckState">
+                              State / Union territory
+                            </label>
+                            <select
+                              className={`ck-input-v2${errors.state ? " is-invalid" : ""}`}
+                              id="ckState"
+                              name="state"
+                              autoComplete="address-level1"
+                              value={form.state}
+                              onChange={(e) => updateField("state", e.target.value)}
+                              onBlur={() => handleBlur("state")}
+                              aria-invalid={Boolean(errors.state)}
+                              required
+                            >
+                              <option value="">Select state</option>
+                              {INDIAN_STATES.map((stateName) => (
+                                <option key={stateName} value={stateName}>
+                                  {stateName}
+                                </option>
+                              ))}
+                            </select>
+                            {errors.state && <span className="ck-error">{errors.state}</span>}
+                          </div>
+
+                          <div>
+                            <label className="ck-label" htmlFor="ckZip">
+                              PIN code
+                            </label>
+                            <input
+                              className={`ck-input-v2 tabular-nums${errors.postal ? " is-invalid" : ""}`}
+                              id="ckZip"
+                              name="postal"
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete="postal-code"
+                              maxLength={6}
+                              placeholder="560001"
+                              value={form.postal}
+                              onChange={(e) => updateField("postal", e.target.value.replace(/\D/g, ""))}
+                              onBlur={() => handleBlur("postal")}
+                              aria-invalid={Boolean(errors.postal)}
+                              required
+                            />
+                            {errors.postal && <span className="ck-error">{errors.postal}</span>}
+                          </div>
+                        </div>
+
+                        {user && isVerified && (
+                          <div className="ck-save-addr-row">
+                            <label className="ck-checkbox-label">
+                              <input
+                                type="checkbox"
+                                checked={saveNewAddress}
+                                onChange={(e) => setSaveNewAddress(e.target.checked)}
+                              />
+                              <span>Save this address to my account</span>
+                            </label>
+                            {saveNewAddress && (
+                              <select
+                                className="ck-mini-select"
+                                aria-label="Address label"
+                                value={newAddressLabel}
+                                onChange={(e) => setNewAddressLabel(e.target.value)}
+                              >
+                                <option value="Home">Home</option>
+                                <option value="Work">Work</option>
+                                <option value="Other">Other</option>
+                              </select>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 3. Shipping & Courier */}
+                  <section className="ck-card" aria-labelledby="ckShippingHeading">
+                    <div className="ck-card-head">
+                      <span className="ck-card-num">3</span>
                       <div>
-                        <label className="ck-label" htmlFor="ckAddress">
-                          Address
-                        </label>
-                        <input
-                          className={`ck-input${errors.address ? " is-invalid" : ""}`}
-                          id="ckAddress"
-                          name="address"
-                          type="text"
-                          autoComplete="address-line1"
-                          value={form.address}
-                          onChange={(e) => updateField("address", e.target.value)}
-                          required
-                        />
-                        {errors.address && <span className="ck-error">{errors.address}</span>}
-                      </div>
-
-                      <div>
-                        <label className="ck-label" htmlFor="ckApt">
-                          Apartment, suite, etc. <span className="ck-optional">(optional)</span>
-                        </label>
-                        <input
-                          className="ck-input"
-                          id="ckApt"
-                          name="apartment"
-                          type="text"
-                          autoComplete="address-line2"
-                          value={form.apartment}
-                          onChange={(e) => updateField("apartment", e.target.value)}
-                        />
-                      </div>
-
-                      <div className="ck-fields ck-fields-addr">
-                        <div>
-                          <label className="ck-label" htmlFor="ckCity">
-                            City
-                          </label>
-                          <input
-                            className={`ck-input${errors.city ? " is-invalid" : ""}`}
-                            id="ckCity"
-                            name="city"
-                            type="text"
-                            autoComplete="address-level2"
-                            value={form.city}
-                            onChange={(e) => updateField("city", e.target.value)}
-                            required
-                          />
-                          {errors.city && <span className="ck-error">{errors.city}</span>}
-                        </div>
-
-                        <div>
-                          <label className="ck-label" htmlFor="ckState">
-                            State / Union territory
-                          </label>
-                          <select
-                            className={`ck-input${errors.state ? " is-invalid" : ""}`}
-                            id="ckState"
-                            name="state"
-                            autoComplete="address-level1"
-                            value={form.state}
-                            onChange={(e) => updateField("state", e.target.value)}
-                            required
-                          >
-                            <option value="">Select state or union territory</option>
-                            {INDIAN_STATES.map((stateName) => (
-                              <option key={stateName} value={stateName}>
-                                {stateName}
-                              </option>
-                            ))}
-                          </select>
-                          {errors.state && <span className="ck-error">{errors.state}</span>}
-                        </div>
-
-                        <div>
-                          <label className="ck-label" htmlFor="ckZip">
-                            PIN code
-                          </label>
-                          <input
-                            className={`ck-input${errors.postal ? " is-invalid" : ""}`}
-                            id="ckZip"
-                            name="postal"
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="postal-code"
-                            maxLength={6}
-                            placeholder="6-digit PIN code"
-                            value={form.postal}
-                            onChange={(e) => updateField("postal", e.target.value.replace(/\D/g, ""))}
-                            required
-                          />
-                          {errors.postal && <span className="ck-error">{errors.postal}</span>}
-                        </div>
+                        <h2 id="ckShippingHeading" className="ck-card-heading mb-0">
+                          Shipping method
+                        </h2>
+                        <p className="ck-card-sub mb-0">
+                          Calculated live from {shippingConfig.pickupCity} ({shippingConfig.pickupPincode}) to your PIN code.
+                        </p>
                       </div>
                     </div>
-                  </fieldset>
-
-                  {/* Dynamic Shipping & Courier Options */}
-                  <fieldset className="ck-section reveal">
-                    <legend className="ck-legend">Shipping &amp; courier options</legend>
 
                     {quoteError && (
-                      <div className="ck-alert is-error" role="alert">
-                        <AlertCircle size={18} aria-hidden="true" />
+                      <div className="ck-alert-v2 is-error" role="alert">
+                        <AlertCircle size={18} className="shrink-0" aria-hidden="true" />
                         <span>{quoteError}</span>
                       </div>
                     )}
 
                     {!validPinLength && (
-                      <div className="ck-alert is-info">
-                        <Info size={18} aria-hidden="true" />
+                      <div className="ck-alert-v2 is-info">
+                        <Info size={18} className="shrink-0" aria-hidden="true" />
                         <span>
-                          Enter a valid 6-digit delivery PIN code above to verify serviceability from{" "}
-                          <strong>
-                            {shippingConfig.pickupCity} ({shippingConfig.pickupPincode})
-                          </strong>{" "}
-                          and calculate weight-based courier charges.
+                          Enter a valid 6-digit PIN code above to check delivery serviceability, estimated transit days, and courier options.
                         </span>
                       </div>
                     )}
 
+                    {validPinLength && quoteLoading && !quote && (
+                      <div className="ck-inline-loading">
+                        <Loader2 size={16} className="admin-spin" aria-hidden="true" />
+                        <span>Checking courier rates for {cleanPostal}…</span>
+                      </div>
+                    )}
+
                     {validPinLength && quote && !quote.serviceable && (
-                      <div className="ck-alert is-error" role="alert">
-                        <AlertCircle size={18} aria-hidden="true" />
+                      <div className="ck-alert-v2 is-error" role="alert">
+                        <AlertCircle size={18} className="shrink-0" aria-hidden="true" />
                         <div>
                           <strong>Delivery unavailable for PIN {quote.destinationPincode}</strong>
                           <p className="mt-1 mb-0">{quote.unavailableReason}</p>
@@ -705,37 +1369,38 @@ export function CheckoutPage() {
 
                     {validPinLength && quote && quote.serviceable && (
                       <div className="ck-shipping-results">
-                        <div className="ck-zone-bar">
-                          <span className="ck-zone-tag">
-                            <Truck size={15} aria-hidden="true" />
-                            {quote.pickupPincode} &rarr; {quote.destinationPincode} · {quote.zoneLabel}
+                        <div className="ck-zone-bar-v2">
+                          <span className="flex items-center gap-2 font-bold">
+                            <Truck size={15} style={{ color: "var(--dm-green)" }} aria-hidden="true" />
+                            <span className="tabular-nums">
+                              {quote.pickupPincode} → {quote.destinationPincode}
+                            </span>
+                            <span className="ck-zone-sep">·</span>
+                            <span>{quote.zoneLabel}</span>
                           </span>
-                          <span className="ck-source-pill">
-                            {quote.rateSource === "free_shipping"
-                              ? "Free Shipping Applied"
-                              : "Zone & Weight Calculation"}
+                          <span className="ck-zone-tag-v2">
+                            {quote.rateSource === "free_shipping" ? "Free shipping" : "Zone & weight"}
                           </span>
                         </div>
 
                         {qualifiesFree ? (
-                          <div className="ck-alert is-success">
-                            <CheckCircle2 size={18} aria-hidden="true" />
+                          <div className="ck-alert-v2 is-success">
+                            <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
                             <div>
-                              <strong>FREE SHIPPING unlocked ({freeShippingLabel})</strong>
+                              <strong>Free standard shipping applied ({freeShippingLabel})</strong>
                               <p className="mt-1 mb-0">
-                                Your order meets the {formatPrice(freeShippingThreshold)} threshold.
-                                Estimated delivery: <strong>{quote.estimatedDeliveryLabel}</strong>.
+                                Estimated delivery: <strong>{quote.estimatedDeliveryLabel}</strong>
                               </p>
                             </div>
                           </div>
                         ) : (
-                          <div className="ck-courier-list">
+                          <div className="ck-option-stack">
                             {quote.courierOptions.map((option) => {
                               const active = option.id === quote.selectedCourierId;
                               return (
                                 <label
                                   key={option.id}
-                                  className={`ck-option${active ? " is-selected" : ""}`}
+                                  className={`ck-choice-card${active ? " is-selected" : ""}`}
                                 >
                                   <input
                                     type="radio"
@@ -744,16 +1409,16 @@ export function CheckoutPage() {
                                     checked={active}
                                     onChange={() => setSelectedCourierId(option.id)}
                                   />
-                                  <span className="ck-option-body">
-                                    <span className="ck-option-top">
-                                      <span className="ck-option-title">{option.name}</span>
-                                      <span className="ck-option-price tabular-nums">
+                                  <span className="ck-choice-body">
+                                    <span className="ck-choice-top">
+                                      <span className="ck-choice-title">{option.name}</span>
+                                      <span className="ck-choice-price tabular-nums">
                                         {formatPrice(option.shippingCharge)}
                                       </span>
                                     </span>
-                                    <span className="ck-option-text">
-                                      {option.mode} · Est. delivery: {option.etdLabel}
-                                      {option.codSupported ? " · COD available" : " · Prepaid only"}
+                                    <span className="ck-choice-desc">
+                                      {option.mode} · Est. {option.etdLabel}
+                                      {option.codSupported ? " · COD eligible" : " · Prepaid only"}
                                     </span>
                                   </span>
                                 </label>
@@ -761,283 +1426,231 @@ export function CheckoutPage() {
                             })}
                           </div>
                         )}
-
-                        {quote.apiNotice && (
-                          <p className="ck-api-notice">{quote.apiNotice}</p>
-                        )}
                       </div>
                     )}
-                  </fieldset>
+                  </section>
 
-                  {/* Payment Method (Prepaid vs COD) */}
-                  <fieldset className="ck-section reveal">
-                    <legend className="ck-legend">Payment method</legend>
-                    <div className="ck-courier-list">
-                      <label className={`ck-option${paymentMethod === "prepaid" ? " is-selected" : ""}`}>
+                  {/* 4. Payment Method */}
+                  <section className="ck-card" aria-labelledby="ckPaymentHeading">
+                    <div className="ck-card-head">
+                      <span className="ck-card-num">4</span>
+                      <div>
+                        <h2 id="ckPaymentHeading" className="ck-card-heading mb-0">
+                          Payment method
+                        </h2>
+                        <p className="ck-card-sub mb-0">
+                          Choose how you&apos;d like to pay for your order.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ck-option-stack">
+                      <label className={`ck-choice-card${paymentOption === "upi" ? " is-selected" : ""}`}>
                         <input
                           type="radio"
-                          name="paymentMethod"
-                          value="prepaid"
-                          checked={paymentMethod === "prepaid"}
-                          onChange={() => setPaymentMethod("prepaid")}
+                          name="paymentOption"
+                          value="upi"
+                          checked={paymentOption === "upi"}
+                          onChange={() => setPaymentOption("upi")}
                         />
-                        <span className="ck-option-body">
-                          <span className="ck-option-top">
-                            <span className="ck-option-title">Prepaid (UPI / Card / NetBanking)</span>
-                            <span className="ck-option-price tabular-nums">₹0 fee</span>
+                        <span className="ck-choice-icon" aria-hidden="true">
+                          <Smartphone size={20} />
+                        </span>
+                        <span className="ck-choice-body">
+                          <span className="ck-choice-top">
+                            <span className="ck-choice-title">UPI</span>
+                            <span className="ck-choice-fee is-free">₹0 fee</span>
                           </span>
-                          <span className="ck-option-text">
-                            Instant confirmation with zero Cash on Delivery fee.
+                          <span className="ck-choice-desc">
+                            Google Pay, PhonePe, Paytm, or any UPI app. No COD surcharge.
+                          </span>
+                        </span>
+                      </label>
+
+                      <label className={`ck-choice-card${paymentOption === "card" ? " is-selected" : ""}`}>
+                        <input
+                          type="radio"
+                          name="paymentOption"
+                          value="card"
+                          checked={paymentOption === "card"}
+                          onChange={() => setPaymentOption("card")}
+                        />
+                        <span className="ck-choice-icon" aria-hidden="true">
+                          <CreditCard size={20} />
+                        </span>
+                        <span className="ck-choice-body">
+                          <span className="ck-choice-top">
+                            <span className="ck-choice-title">Credit / Debit Card</span>
+                            <span className="ck-choice-fee is-free">₹0 fee</span>
+                          </span>
+                          <span className="ck-choice-desc">
+                            Visa, Mastercard, RuPay, and NetBanking supported once live gateway is enabled.
                           </span>
                         </span>
                       </label>
 
                       <label
-                        className={`ck-option${paymentMethod === "cod" ? " is-selected" : ""}${
+                        className={`ck-choice-card${paymentOption === "cod" ? " is-selected" : ""}${
                           quote && !quote.codAvailable ? " is-disabled" : ""
                         }`}
                       >
                         <input
                           type="radio"
-                          name="paymentMethod"
+                          name="paymentOption"
                           value="cod"
-                          checked={paymentMethod === "cod"}
+                          checked={paymentOption === "cod"}
                           disabled={Boolean(quote && !quote.codAvailable)}
-                          onChange={() => setPaymentMethod("cod")}
+                          onChange={() => setPaymentOption("cod")}
                         />
-                        <span className="ck-option-body">
-                          <span className="ck-option-top">
-                            <span className="ck-option-title">Cash on Delivery (COD)</span>
-                            <span className="ck-option-price tabular-nums">
+                        <span className="ck-choice-icon" aria-hidden="true">
+                          <Banknote size={20} />
+                        </span>
+                        <span className="ck-choice-body">
+                          <span className="ck-choice-top">
+                            <span className="ck-choice-title">Cash on Delivery (COD)</span>
+                            <span className="ck-choice-fee tabular-nums">
                               {quote && !quote.codAvailable
                                 ? "Unavailable"
                                 : selectedCourier
                                   ? `+${formatPrice(selectedCourier.codFee)}`
-                                  : "Fee calculated by PIN"}
+                                  : "Fee by PIN"}
                             </span>
                           </span>
-                          <span className="ck-option-text">
+                          <span className="ck-choice-desc">
                             {quote && !quote.codAvailable
-                              ? quote.codUnavailableReason || "Not supported for this destination or order total."
-                              : "Pay in cash or UPI upon delivery where courier COD is supported."}
+                              ? quote.codUnavailableReason ||
+                                "COD isn't available for this destination or order total."
+                              : "Pay in cash or UPI at your doorstep upon delivery."}
                           </span>
                         </span>
                       </label>
                     </div>
-                  </fieldset>
 
-                  <p className="ck-note reveal">
-                    Placing an order records your order in Cloud Firestore, updates roast inventory,
-                    and assigns live delivery tracking to your account.
-                  </p>
-
-                  <div className="ck-submit reveal">
-                    <button
-                      type="submit"
-                      className="btn-pill btn-pill-dark w-full justify-center"
-                      disabled={
-                        submitting ||
-                        !user ||
-                        !isVerified ||
-                        (validPinLength && quote !== null && !quote.serviceable)
-                      }
-                    >
-                      {submitting ? "Placing order…" : "Place order"}
-                      <ArrowRightIcon />
-                    </button>
-                    <a
-                      href="/cart"
-                      className="back-link justify-center w-full mt-3"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        navigate("/cart");
-                      }}
-                    >
-                      <ArrowLeftIcon />
-                      Return to shopping bag
-                    </a>
-                  </div>
-                </form>
-              </div>
-
-              <div>
-                <aside className="ck-summary reveal" aria-label="Order summary">
-                  <div className="ck-summary-head">
-                    <h2 className="bag-summary-title">Order summary</h2>
-                    <span className="bag-count tabular-nums">
-                      {itemCount} item{itemCount === 1 ? "" : "s"}
-                    </span>
-                  </div>
-
-                  {/* Free shipping status meter */}
-                  <div className="cart-shipping-meter cart-shipping-meter-inline mb-4" aria-live="polite">
-                    <p className="cart-shipping-text">
-                      {qualifiesFree ? (
-                        <>
-                          <strong>FREE SHIPPING</strong> ({freeShippingLabel})
-                        </>
+                    {(paymentOption === "upi" || paymentOption === "card") ? (
+                      razorpayStatus.configured ? (
+                        razorpayStatus.mode === "test" ? (
+                          <div className="ck-alert-v2 is-success mt-4">
+                            <ShieldCheck size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>
+                              <strong>Razorpay Test Mode connected:</strong> No real money will be charged. In the popup, use test UPI <strong>success@razorpay</strong> or a Razorpay test card to verify payment end-to-end.
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="ck-alert-v2 is-success mt-4">
+                            <ShieldCheck size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>
+                              <strong>Secured by Razorpay:</strong> Complete your payment securely via UPI, card, or NetBanking with server-side signature verification.
+                            </span>
+                          </div>
+                        )
                       ) : (
-                        <>
-                          Add{" "}
-                          <strong className="tabular-nums">{formatPrice(amountRemaining)}</strong>{" "}
-                          more for FREE SHIPPING
-                        </>
-                      )}
-                    </p>
-                    <div className="cart-shipping-track" aria-hidden="true">
-                      <div
-                        className="cart-shipping-fill"
-                        style={{
-                          width: `${
-                            freeShippingThreshold > 0
-                              ? Math.min(100, Math.round((displayDiscounted / freeShippingThreshold) * 100))
-                              : 100
-                          }%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <ul className="ck-items">
-                    {cartLines.map(({ product, qty }) => (
-                      <li className="ck-item" key={product.id}>
-                        <span className="ck-thumb" style={{ background: product.bg }}>
-                          <ResilientImage
-                            src={product.image}
-                            fallbackSrc={product.fallbackImage}
-                            alt=""
-                            width={64}
-                            height={64}
-                            loading="lazy"
-                          />
-                          <span className="ck-qty">{qty}</span>
-                        </span>
-                        <span className="ck-item-info">
-                          <span className="ck-item-name">{product.name}</span>
-                          <span className="ck-item-notes">
-                            {product.category} · {formatWeightGrams(product.grossWeightGrams * qty)}
+                        <div className="ck-alert-v2 is-info mt-4">
+                          <Info size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>
+                            <strong>Razorpay gateway pending on this host:</strong> Test checkout runs on your deployed Vercel site once <strong>RAZORPAY_KEY_ID</strong> and <strong>RAZORPAY_KEY_SECRET</strong> are set. Placing an order here saves it with status <strong>Pending Payment</strong> (no money charged).
                           </span>
+                        </div>
+                      )
+                    ) : (
+                      <div className="ck-alert-v2 is-success mt-4">
+                        <CheckCircle2 size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          Total payable on delivery:{" "}
+                          <strong className="tabular-nums">{formatPrice(finalTotal)}</strong>
+                          {quote?.codFee ? ` (includes ${formatPrice(quote.codFee)} COD fee)` : ""}.
                         </span>
-                        <span className="ck-item-total tabular-nums">
-                          {formatPrice(product.price * qty)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  {/* Discount / Promo Code */}
-                  <form className="ck-promo-form" onSubmit={handleApplyPromo}>
-                    <label htmlFor="ckPromoCode" className="ck-label">
-                      Discount code
-                    </label>
-                    <div className="ck-promo-row">
-                      <input
-                        id="ckPromoCode"
-                        type="text"
-                        className="ck-input ck-promo-input"
-                        placeholder="e.g. MORNING10 or FIRST100"
-                        value={promoInput}
-                        onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
-                      />
-                      <button type="submit" className="btn-pill btn-pill-outline ck-promo-btn">
-                        Apply
-                      </button>
-                    </div>
-                    {quote?.discountNotice && (
-                      <p
-                        className={`ck-promo-msg${
-                          quote.discountAmount > 0 ? " is-applied" : " is-invalid"
-                        }`}
-                      >
-                        {quote.discountNotice}
-                      </p>
-                    )}
-                    {appliedPromo && quote && quote.discountAmount > 0 && (
-                      <button
-                        type="button"
-                        className="ck-promo-clear"
-                        onClick={() => {
-                          setPromoInput("");
-                          setAppliedPromo("");
-                        }}
-                      >
-                        Remove {appliedPromo}
-                      </button>
-                    )}
-                  </form>
-
-                  {/* Weight & Packaging Calculation */}
-                  {quote?.weightBreakdown && (
-                    <div className="ck-weight-box">
-                      <div className="ck-weight-title">
-                        <Package size={15} aria-hidden="true" />
-                        <span>Shipment Weight Calculation</span>
                       </div>
-                      <div className="ck-weight-rows">
-                        <div className="ck-weight-row">
-                          <span>Products + Packaging ({quote.weightBreakdown.boxName})</span>
-                          <span className="tabular-nums">
-                            {formatWeightGrams(quote.weightBreakdown.actualWeightGrams)}
-                          </span>
-                        </div>
-                        <div className="ck-weight-row">
-                          <span>
-                            Volumetric ({quote.weightBreakdown.dimensionsCm.length}×
-                            {quote.weightBreakdown.dimensionsCm.width}×
-                            {quote.weightBreakdown.dimensionsCm.height} cm)
-                          </span>
-                          <span className="tabular-nums">
-                            {formatWeightGrams(quote.weightBreakdown.volumetricWeightGrams)}
-                          </span>
-                        </div>
-                        <div className="ck-weight-row is-chargeable">
-                          <span>
-                            Chargeable weight (
-                            {quote.weightBreakdown.weightBasis === "volumetric"
-                              ? "Volumetric higher"
-                              : "Actual higher"}
-                            )
-                          </span>
-                          <span className="tabular-nums">
-                            {quote.weightBreakdown.chargeableKg.toFixed(2)} kg (
-                            {quote.weightBreakdown.slabCount500g * 0.5} kg slab)
-                          </span>
-                        </div>
+                    )}
+                  </section>
+
+                  {/* Submit Error & Retry */}
+                  {submitError && (
+                    <div className="ck-alert-v2 is-error" role="alert">
+                      <AlertCircle size={19} className="shrink-0 mt-0.5" aria-hidden="true" />
+                      <div className="flex-1 min-w-0">
+                        <strong>Order could not be placed</strong>
+                        <p className="mt-1 mb-2">{submitError}</p>
+                        <button
+                          type="button"
+                          className="btn-pill btn-pill-outline"
+                          disabled={submitting}
+                          onClick={() => void handleSubmit()}
+                        >
+                          <RefreshCw size={14} aria-hidden="true" />
+                          <span>Try again</span>
+                        </button>
                       </div>
                     </div>
                   )}
 
-                  {/* Transparent Price Breakdown */}
-                  <div className="ck-totals">
-                    <div className="summary-row">
-                      <span>Product Subtotal</span>
-                      <span className="tabular-nums">{formatPrice(displaySubtotal)}</span>
-                    </div>
-                    <div className="summary-row">
+                  {/* Place Order CTA */}
+                  <div className="ck-submit-card">
+                    <button
+                      type="submit"
+                      className="btn-pill btn-pill-dark w-full ck-place-btn"
+                      disabled={
+                        submitting ||
+                        stockIssues.length > 0 ||
+                        !user ||
+                        !isVerified ||
+                        (validPinLength && quote !== null && !quote.serviceable)
+                      }
+                      aria-busy={submitting}
+                    >
+                      {submitting ? (
+                        <>
+                          <Loader2 size={18} className="admin-spin" aria-hidden="true" />
+                          <span>
+                            {submitStage === "paying"
+                              ? "Verifying with Razorpay…"
+                              : "Placing your order…"}
+                          </span>
+                        </>
+                      ) : paymentOption !== "cod" && razorpayStatus.configured ? (
+                        <>
+                          <span>
+                            Pay {formatPrice(finalTotal)} with Razorpay
+                            {razorpayStatus.mode === "test" ? " (Test)" : ""}
+                          </span>
+                          <ArrowRightIcon />
+                        </>
+                      ) : (
+                        <>
+                          <span>Place Order · {formatPrice(finalTotal)}</span>
+                          <ArrowRightIcon />
+                        </>
+                      )}
+                    </button>
+                    <div className="ck-submit-meta">
                       <span>
-                        Discount{quote?.discountCode ? ` (${quote.discountCode})` : ""}
+                        <Lock size={13} aria-hidden="true" /> Stock verified &amp; synced live in Firestore
                       </span>
-                      <span className="tabular-nums">
-                        {displayDiscount > 0 ? `−${formatPrice(displayDiscount)}` : formatPrice(0)}
-                      </span>
-                    </div>
-                    <div className="summary-row">
-                      <span>Shipping Charge</span>
-                      <span className="tabular-nums">{shippingDisplay}</span>
-                    </div>
-                    <div className="summary-row">
-                      <span>COD Fee</span>
-                      <span className="tabular-nums">
-                        {paymentMethod === "cod" && quote?.codAvailable
-                          ? formatPrice(quote.codFee)
-                          : formatPrice(0)}
-                      </span>
-                    </div>
-                    <div className="summary-row summary-total">
-                      <span>Final Order Total</span>
-                      <span className="tabular-nums">{formatPrice(finalTotal)}</span>
+                      <a
+                        href="/cart"
+                        className="back-link"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigate("/cart");
+                        }}
+                      >
+                        <ArrowLeftIcon />
+                        <span>Return to bag</span>
+                      </a>
                     </div>
                   </div>
+                </form>
+              </div>
+
+              {/* RIGHT: Sticky Desktop Order Summary */}
+              <div className="ck-summary-col">
+                <aside className="ck-summary-v2" aria-label="Order summary">
+                  <div className="ck-summary-head-v2">
+                    <h2 className="ck-summary-title">Order summary</h2>
+                    <span className="ck-summary-count tabular-nums">
+                      {itemCount} item{itemCount === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  {orderSummaryContent}
                 </aside>
               </div>
             </div>

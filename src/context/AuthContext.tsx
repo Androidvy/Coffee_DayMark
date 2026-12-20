@@ -220,7 +220,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         checkAdminAccess(currentUser),
       ]);
 
-      setProfile(profResult.status === "fulfilled" ? profResult.value : null);
+      if (profResult.status === "fulfilled" && profResult.value) {
+        setProfile(profResult.value);
+      } else {
+        setProfile((prev) => (prev && prev.uid === currentUser.uid ? prev : null));
+      }
       setIsAdmin(adminResult.status === "fulfilled" ? adminResult.value : false);
       return { verified: true, invalidated: false };
     },
@@ -317,13 +321,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       lastFocusCheckRef.current = now;
       void verifyActiveAuthSession({ requireVerified: false });
     };
+    const handleOnline = () => {
+      if (isVerified && !profile && auth.currentUser) {
+        void hydrateUserState(auth.currentUser, false, false);
+      }
+    };
     window.addEventListener("focus", handleCheck);
+    window.addEventListener("online", handleOnline);
     document.addEventListener("visibilitychange", handleCheck);
     return () => {
       window.removeEventListener("focus", handleCheck);
+      window.removeEventListener("online", handleOnline);
       document.removeEventListener("visibilitychange", handleCheck);
     };
-  }, [authReady, user, verifyActiveAuthSession]);
+  }, [authReady, user, isVerified, profile, hydrateUserState, verifyActiveAuthSession]);
 
   const loginWithGoogle = useCallback(async () => {
     try {

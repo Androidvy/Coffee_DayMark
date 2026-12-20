@@ -9,6 +9,7 @@ import { Footer } from "./components/Footer";
 import { CartDrawer } from "./components/CartDrawer";
 import { RouteSkeleton } from "./components/RouteSkeleton";
 import { HomePage } from "./pages/HomePage";
+import { testConnection } from "./lib/firebase";
 import { routeLoaders, scheduleIdlePrefetch } from "./utils/routePrefetch";
 
 const ShopPage = lazy(() => routeLoaders.shop().then((m) => ({ default: m.ShopPage })));
@@ -89,6 +90,7 @@ function DaymarkShell() {
   const { route, search, freeShippingLabel, productMap, toastMessage } = useCart();
 
   useEffect(() => {
+    void testConnection();
     return scheduleIdlePrefetch();
   }, []);
 

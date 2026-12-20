@@ -1679,8 +1679,31 @@ export function AccountPage() {
                   <dl className="acct-detail-list is-tight">
                     <div className="acct-detail-row">
                       <dt>Method</dt>
-                      <dd>{selectedOrder.paymentMethod === "cod" ? "Cash on Delivery" : "Prepaid"}</dd>
+                      <dd>
+                        {selectedOrder.paymentOption === "upi"
+                          ? "UPI"
+                          : selectedOrder.paymentOption === "card"
+                            ? "Credit / Debit Card"
+                            : selectedOrder.paymentMethod === "cod"
+                              ? "Cash on Delivery"
+                              : "Prepaid"}
+                      </dd>
                     </div>
+                    {selectedOrder.paymentStatus && (
+                      <div className="acct-detail-row">
+                        <dt>Payment status</dt>
+                        <dd>
+                          {selectedOrder.paymentStatus}
+                          {selectedOrder.razorpayMode === "test" ? " (Test Mode)" : ""}
+                        </dd>
+                      </div>
+                    )}
+                    {selectedOrder.razorpayPaymentId && (
+                      <div className="acct-detail-row">
+                        <dt>Razorpay ID</dt>
+                        <dd className="tabular-nums">{selectedOrder.razorpayPaymentId}</dd>
+                      </div>
+                    )}
                     <div className="acct-detail-row">
                       <dt>Subtotal</dt>
                       <dd className="tabular-nums">{formatPrice(selectedOrder.productSubtotal)}</dd>

@@ -280,7 +280,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'orderNumber', 'userId', 'email', 'phone', 'address', 'items',
-          'paymentMethod', 'courierId', 'courierName', 'rateSource', 'zone',
+          'paymentMethod', 'paymentOption', 'paymentStatus',
+          'razorpayOrderId', 'razorpayPaymentId', 'razorpayMode',
+          'courierId', 'courierName', 'rateSource', 'zone',
           'zoneLabel', 'weightBreakdown', 'productSubtotal', 'discountCode',
           'discountAmount', 'shippingCharge', 'codFee', 'finalTotal',
           'estimatedDeliveryLabel', 'deliveryStatus', 'trackingNumber',
@@ -304,6 +306,11 @@ service cloud.firestore {
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 30
         && data.items[0] is map
         && data.paymentMethod in ['prepaid', 'cod']
+        && (!('paymentOption' in data) || data.paymentOption in ['upi', 'card', 'cod'])
+        && (!('paymentStatus' in data) || data.paymentStatus in ['Pending Payment', 'Paid', 'COD Due', 'Payment Failed'])
+        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 64 && data.razorpayOrderId.matches('^order_[A-Za-z0-9]+$')))
+        && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 64 && data.razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$')))
+        && (!('razorpayMode' in data) || data.razorpayMode in ['test', 'live'])
         && data.courierId is string && data.courierId.size() <= 64
         && data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120
         && data.rateSource in ['free_shipping', 'shiprocket_live', 'rule_estimate', 'unavailable']
@@ -540,6 +547,7 @@ service cloud.firestore {
           (
             incoming().userId == request.auth.uid
             && incoming().deliveryStatus == 'Order Placed'
+            && (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['Pending Payment', 'COD Due'])
             && hasActiveUserProfile(request.auth.uid)
           )
         );
@@ -552,7 +560,7 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'trackingNumber', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'trackingNumber', 'paymentStatus', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(orderId);
     }
 

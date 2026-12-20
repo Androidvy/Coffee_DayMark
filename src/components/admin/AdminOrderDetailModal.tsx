@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, Coffee, Mail, MapPin, PackageCheck, Phone, Truck, X } from "lucide-react";
-import type { DeliveryStatus } from "../../../shared/shippingTypes";
+import type { DeliveryStatus, PaymentStatus } from "../../../shared/shippingTypes";
 import { formatPrice } from "../../data/products";
 import type { AdminOrderRecord, CatalogProduct } from "../../services/firebaseStore";
 import { ResilientImage } from "../ResilientImage";
@@ -11,6 +11,13 @@ const DELIVERY_STATUSES: DeliveryStatus[] = [
   "Dispatched",
   "Out for Delivery",
   "Delivered",
+];
+
+const PAYMENT_STATUSES: PaymentStatus[] = [
+  "Pending Payment",
+  "Paid",
+  "COD Due",
+  "Payment Failed",
 ];
 
 function formatDateTime(iso: string): string {
@@ -37,16 +44,23 @@ export function AdminOrderDetailModal({
   onUpdateOrder: (
     order: AdminOrderRecord,
     nextStatus: DeliveryStatus,
-    trackingNumber: string
+    trackingNumber: string,
+    nextPaymentStatus?: PaymentStatus
   ) => Promise<void>;
 }) {
   const [status, setStatus] = useState<DeliveryStatus>(order.deliveryStatus);
   const [tracking, setTracking] = useState<string>(order.trackingNumber || "");
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>(
+    order.paymentStatus || (order.paymentMethod === "cod" ? "COD Due" : "Pending Payment")
+  );
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setStatus(order.deliveryStatus);
     setTracking(order.trackingNumber || "");
+    setPaymentStatus(
+      order.paymentStatus || (order.paymentMethod === "cod" ? "COD Due" : "Pending Payment")
+    );
   }, [order]);
 
   useEffect(() => {
@@ -60,7 +74,7 @@ export function AdminOrderDetailModal({
   const handleSave = async () => {
     setSaving(true);
     try {
-      await onUpdateOrder(order, status, tracking.trim());
+      await onUpdateOrder(order, status, tracking.trim(), paymentStatus);
     } finally {
       setSaving(false);
     }
@@ -87,8 +101,22 @@ export function AdminOrderDetailModal({
             </h2>
             <p className="admin-panel-sub mb-0">
               Placed {formatDateTime(order.createdAt)} &middot;{" "}
-              {order.paymentMethod === "cod" ? "Cash on Delivery" : "Prepaid"}
+              {order.paymentOption === "upi"
+                ? "UPI"
+                : order.paymentOption === "card"
+                  ? "Card"
+                  : order.paymentMethod === "cod"
+                    ? "Cash on Delivery"
+                    : "Prepaid"}
+              {order.paymentStatus ? ` · ${order.paymentStatus}` : ""}
+              {order.razorpayMode === "test" ? " (Test)" : ""}
             </p>
+            {order.razorpayPaymentId && (
+              <p className="admin-panel-sub mb-0 tabular-nums text-xs">
+                Razorpay ID: <strong>{order.razorpayPaymentId}</strong>
+                {order.razorpayOrderId ? ` · ${order.razorpayOrderId}` : ""}
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -152,6 +180,23 @@ export function AdminOrderDetailModal({
                   value={tracking}
                   onChange={(e) => setTracking(e.target.value)}
                 />
+              </div>
+              <div>
+                <label className="ck-label" htmlFor="modalOrderPaymentStatus">
+                  Payment status
+                </label>
+                <select
+                  id="modalOrderPaymentStatus"
+                  className="ck-input"
+                  value={paymentStatus}
+                  onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
+                >
+                  {PAYMENT_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
               </div>
               <button
                 type="button"

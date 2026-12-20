@@ -4,6 +4,10 @@ export type CourierMode = "rule_engine" | "shiprocket";
 
 export type PaymentMethod = "prepaid" | "cod";
 
+export type PaymentOption = "upi" | "card" | "cod";
+
+export type PaymentStatus = "Pending Payment" | "Paid" | "COD Due" | "Payment Failed";
+
 export type DeliveryStatus =
   | "Order Placed"
   | "Roasted & Packed"
@@ -158,6 +162,7 @@ export interface ShippingCalculationResult {
 }
 
 export interface StoredOrderRecord {
+  id?: string;
   orderNumber: string;
   createdAt: string;
   email: string;
@@ -173,6 +178,11 @@ export interface StoredOrderRecord {
   };
   items: { id: string; name: string; qty: number; unitPrice: number; weightGrams: number }[];
   paymentMethod: PaymentMethod;
+  paymentOption?: PaymentOption;
+  paymentStatus?: PaymentStatus;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  razorpayMode?: "test" | "live";
   courierId: string;
   courierName: string;
   rateSource: ShippingCalculationResult["rateSource"];

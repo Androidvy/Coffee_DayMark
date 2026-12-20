@@ -1,43 +1,75 @@
+import { useEffect, useState } from "react";
+import { Check, CheckCircle2, CreditCard, MapPin, Package, Truck } from "lucide-react";
+import type { DeliveryStatus } from "../../shared/shippingTypes";
 import { formatPrice, formatWeightGrams } from "../data/products";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
+import { subscribeCustomerOrderById, type AdminOrderRecord } from "../services/firebaseStore";
 import { ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
 
+const CHECKOUT_STEPS = ["Bag", "Delivery", "Payment", "Confirmation"] as const;
+const TRACKING_STAGES: DeliveryStatus[] = [
+  "Order Placed",
+  "Roasted & Packed",
+  "Dispatched",
+  "Out for Delivery",
+  "Delivered",
+];
+
 export function OrderConfirmationPage() {
   const { lastOrder, navigate, productMap, siteContent } = useCart();
+  const [liveOrder, setLiveOrder] = useState<AdminOrderRecord | null>(null);
+
+  // Subscribe to live Firestore updates for this order so status & AWB update automatically
+  useEffect(() => {
+    const orderId = lastOrder?.id;
+    if (!orderId) {
+      setLiveOrder(null);
+      return;
+    }
+    const unsub = subscribeCustomerOrderById(
+      orderId,
+      (remote) => {
+        if (remote) setLiveOrder(remote);
+      },
+      () => undefined
+    );
+    return () => unsub();
+  }, [lastOrder?.id]);
+
+  const order = liveOrder || lastOrder;
 
   const items =
-    lastOrder && Array.isArray(lastOrder.items)
-      ? lastOrder.items
-          .map((item) => {
-            const product = productMap.get(item.id);
-            const qty = Math.max(1, Math.floor(Number(item.qty)) || 1);
-            return {
-              id: item.id,
-              name: product?.name || item.name,
-              price: product?.price ?? item.unitPrice,
-              bg: product?.bg || "#F9CB55",
-              image: product?.image || "/images/first-light.svg",
-              fallbackImage: product?.fallbackImage || "/images/first-light.svg",
-              qty,
-            };
-          })
+    order && Array.isArray(order.items)
+      ? order.items.map((item) => {
+          const product = productMap.get(item.id);
+          const qty = Math.max(1, Math.floor(Number(item.qty)) || 1);
+          return {
+            id: item.id,
+            name: product?.name || item.name,
+            price: item.unitPrice ?? product?.price ?? 0,
+            bg: product?.bg || "#F9CB55",
+            image: product?.image || "/images/first-light.svg",
+            fallbackImage: product?.fallbackImage || "/images/first-light.svg",
+            qty,
+          };
+        })
       : [];
 
-  const hasOrder = Boolean(lastOrder && items.length > 0);
+  const hasOrder = Boolean(order && items.length > 0);
   useRevealObserver(`order-${hasOrder}`);
 
   const subtotal =
-    lastOrder?.productSubtotal ??
-    items.reduce((sum, item) => sum + item.price * item.qty, 0);
-  const discountAmount = lastOrder?.discountAmount ?? 0;
-  const shippingCharge = lastOrder?.shippingCharge ?? 0;
-  const codFee = lastOrder?.codFee ?? 0;
-  const finalTotal = lastOrder?.finalTotal ?? Math.max(0, subtotal - discountAmount + shippingCharge + codFee);
+    order?.productSubtotal ?? items.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const discountAmount = order?.discountAmount ?? 0;
+  const shippingCharge = order?.shippingCharge ?? 0;
+  const codFee = order?.codFee ?? 0;
+  const finalTotal =
+    order?.finalTotal ?? Math.max(0, subtotal - discountAmount + shippingCharge + codFee);
   const count = items.reduce((sum, { qty }) => sum + qty, 0);
 
-  const addr = lastOrder?.address;
+  const addr = order?.address;
   const addressLines = addr
     ? [
         [addr.firstName, addr.lastName].filter(Boolean).join(" "),
@@ -47,83 +79,152 @@ export function OrderConfirmationPage() {
       ].filter((line): line is string => Boolean(line))
     : [];
 
+  const activeStageIdx = Math.max(
+    0,
+    TRACKING_STAGES.indexOf(order?.deliveryStatus || "Order Placed")
+  );
+  const paymentMethodLabel =
+    order?.paymentOption === "upi"
+      ? "UPI"
+      : order?.paymentOption === "card"
+        ? "Credit / Debit Card"
+        : order?.paymentMethod === "cod"
+          ? "Cash on Delivery (COD)"
+          : "Prepaid";
+
   return (
-    <main id="orderPage">
-      <section className="oc-hero">
-        <div className="dm-container">
-          <nav className="breadcrumb-dm fade-up" aria-label="Breadcrumb">
-            <a
-              href="/"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("/");
-              }}
-            >
-              Home
-            </a>
-            <span aria-hidden="true">/</span>
-            <span aria-current="page">Order confirmation</span>
-          </nav>
-          <h1 className="oc-title fade-up delay-1">Thank you.</h1>
-          <p className="oc-lead fade-up delay-2">
-            {lastOrder?.orderNumber ? `Order ${lastOrder.orderNumber}` : "Order confirmation"}
-          </p>
-          {lastOrder?.email && (
-            <p className="oc-lead oc-sub fade-up delay-3">
-              Confirmation recorded for {lastOrder.email}.
-            </p>
-          )}
+    <main id="orderPage" className="ck-page-v2">
+      <section className="oc-hero-v2">
+        <div className="ck-container">
+          <ol className="ck-stepper mb-6" aria-label="Checkout progress">
+            {CHECKOUT_STEPS.map((label) => (
+              <li key={label} className="ck-step is-done">
+                <div className="ck-step-btn is-static">
+                  <span className="ck-step-dot">
+                    <Check size={13} strokeWidth={2.5} aria-hidden="true" />
+                  </span>
+                  <span className="ck-step-label">{label}</span>
+                </div>
+              </li>
+            ))}
+          </ol>
+
+          <div className="oc-hero-content">
+            <div className="oc-check-badge" aria-hidden="true">
+              <CheckCircle2 size={30} strokeWidth={2.2} />
+            </div>
+            <div>
+              <p className="eyebrow mb-1">Order confirmed</p>
+              <h1 className="oc-title-v2">
+                Thank you for your order{addr?.firstName ? `, ${addr.firstName}` : ""}.
+              </h1>
+              <p className="oc-lead-v2">
+                {order?.orderNumber ? (
+                  <>
+                    Order <strong className="tabular-nums">{order.orderNumber}</strong>
+                    {order.email ? ` · Confirmation saved for ${order.email}` : ""}
+                  </>
+                ) : (
+                  "Your recent order details appear below."
+                )}
+              </p>
+            </div>
+          </div>
         </div>
       </section>
 
       {!hasOrder ? (
-        <section className="oc-wrap">
-          <div className="dm-container">
-            <div className="oc-empty reveal">
-              <p className="oc-empty-title">We don&apos;t have a recent order to show.</p>
-              <p className="oc-empty-text">
-                Once an order is placed, its confirmation appears here.
+        <section className="ck-wrap-v2">
+          <div className="ck-container">
+            <div className="ck-card ck-empty-card">
+              <Package size={36} strokeWidth={1.6} aria-hidden="true" style={{ color: "var(--dm-green)" }} />
+              <h2 className="bag-empty-title mt-3">No recent order found</h2>
+              <p className="bag-empty-text">
+                Once you place an order, its receipt and live tracking appear here.
               </p>
-              <div className="oc-actions">
+              <div className="flex flex-wrap justify-center gap-3">
+                <a
+                  href="/account"
+                  className="btn-pill btn-pill-dark"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate("/account");
+                  }}
+                >
+                  <span>View my orders</span>
+                  <ArrowRightIcon />
+                </a>
                 <a
                   href="/shop"
-                  className="btn-pill"
+                  className="btn-pill btn-pill-outline"
                   onClick={(e) => {
                     e.preventDefault();
                     navigate("/shop");
                   }}
                 >
                   Shop all coffee
-                  <ArrowRightIcon />
-                </a>
-                <a
-                  href="/"
-                  className="btn-pill btn-pill-outline"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigate("/");
-                  }}
-                >
-                  Back to home
                 </a>
               </div>
             </div>
           </div>
         </section>
       ) : (
-        <section className="oc-wrap">
-          <div className="dm-container">
-            <div className="ck-grid">
-              <div>
-                <div className="oc-card reveal">
-                  <h2 className="oc-card-title">Your coffee</h2>
-                  <ul className="oc-items">
+        <section className="ck-wrap-v2">
+          <div className="ck-container">
+            <div className="ck-grid-v2">
+              <div className="ck-form-col">
+                {/* Live Tracking Timeline */}
+                <div className="ck-card">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                    <div>
+                      <h2 className="ck-card-heading mb-0">Live order tracking</h2>
+                      <p className="ck-card-sub mb-0">
+                        Updates automatically from our roastery in Firestore.
+                      </p>
+                    </div>
+                    <span className="admin-pill-badge is-sage">
+                      {order?.deliveryStatus || "Order Placed"}
+                    </span>
+                  </div>
+
+                  <ol className="oc-track-list" aria-label="Order fulfillment progress">
+                    {TRACKING_STAGES.map((stage, idx) => {
+                      const done = idx <= activeStageIdx;
+                      const current = idx === activeStageIdx;
+                      return (
+                        <li
+                          key={stage}
+                          className={`oc-track-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}
+                        >
+                          <span className="oc-track-dot" aria-hidden="true">
+                            {idx < activeStageIdx ? <Check size={12} strokeWidth={2.5} /> : idx + 1}
+                          </span>
+                          <span className="oc-track-label">{stage}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+
+                  {liveOrder?.trackingNumber && (
+                    <div className="ck-alert-v2 is-info mt-4">
+                      <Truck size={17} className="shrink-0" aria-hidden="true" />
+                      <span>
+                        Tracking number: <strong className="tabular-nums">{liveOrder.trackingNumber}</strong>
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Items Ordered */}
+                <div className="ck-card">
+                  <h2 className="ck-card-heading mb-4">Items ordered ({count})</h2>
+                  <ul className="ck-items-v2 mb-0">
                     {items.map((item) => {
                       const productUrl = `/product?id=${item.id}`;
                       return (
-                        <li className="oc-item" key={item.id}>
+                        <li className="ck-item-v2" key={item.id}>
                           <a
-                            className="oc-thumb"
+                            className="ck-thumb-v2"
                             href={productUrl}
                             style={{ background: item.bg }}
                             aria-label={`View ${item.name}`}
@@ -135,15 +236,16 @@ export function OrderConfirmationPage() {
                             <ResilientImage
                               src={item.image}
                               fallbackSrc={item.fallbackImage}
-                              alt=""
-                              width={72}
-                              height={72}
+                              alt={item.name}
+                              width={76}
+                              height={76}
                               loading="lazy"
                             />
+                            <span className="ck-qty-v2 tabular-nums">{item.qty}</span>
                           </a>
-                          <div className="oc-item-info">
+                          <div className="ck-item-info-v2">
                             <a
-                              className="oc-item-name"
+                              className="ck-item-name-v2 hover:underline"
                               href={productUrl}
                               onClick={(e) => {
                                 e.preventDefault();
@@ -152,11 +254,11 @@ export function OrderConfirmationPage() {
                             >
                               {item.name}
                             </a>
-                            <span className="oc-item-notes">
-                              {item.qty} &times; {formatPrice(item.price)}
+                            <span className="ck-item-unit-v2 tabular-nums">
+                              {item.qty} × {formatPrice(item.price)}
                             </span>
                           </div>
-                          <span className="oc-item-total tabular-nums">
+                          <span className="ck-item-total-v2 tabular-nums">
                             {formatPrice(item.price * item.qty)}
                           </span>
                         </li>
@@ -165,97 +267,126 @@ export function OrderConfirmationPage() {
                   </ul>
                 </div>
 
-                <div className="oc-card reveal mt-4">
-                  <h2 className="oc-card-title">Delivery &amp; shipping details</h2>
-                  <address className="oc-address">
-                    {addressLines.map((line, i) => (
-                      <span key={i}>{line}</span>
-                    ))}
-                  </address>
-                  {lastOrder && (
-                    <div className="oc-shipping-meta">
-                      <p>
-                        <strong>Courier:</strong> {lastOrder.courierName}
-                      </p>
-                      <p>
-                        <strong>Zone:</strong> {lastOrder.zoneLabel}
-                      </p>
-                      <p>
-                        <strong>Estimated delivery:</strong> {lastOrder.estimatedDeliveryLabel}
-                      </p>
-                      <p>
-                        <strong>Chargeable package weight:</strong>{" "}
-                        {formatWeightGrams(lastOrder.weightBreakdown.chargeableWeightGrams)} (Actual:{" "}
-                        {formatWeightGrams(lastOrder.weightBreakdown.actualWeightGrams)} / Volumetric:{" "}
-                        {formatWeightGrams(lastOrder.weightBreakdown.volumetricWeightGrams)})
-                      </p>
-                      <p>
-                        <strong>Payment:</strong>{" "}
-                        {lastOrder.paymentMethod === "cod" ? "Cash on Delivery (COD)" : "Prepaid"} ·{" "}
-                        <strong>Status:</strong> {lastOrder.deliveryStatus}
-                      </p>
+                {/* Delivery & Payment Info */}
+                <div className="oc-info-grid">
+                  <div className="ck-card">
+                    <div className="flex items-center gap-2 mb-3">
+                      <MapPin size={17} style={{ color: "var(--dm-green)" }} aria-hidden="true" />
+                      <h2 className="ck-card-heading mb-0">Delivery address</h2>
                     </div>
-                  )}
+                    <address className="oc-address-v2">
+                      {addressLines.map((line, i) => (
+                        <span key={i}>{line}</span>
+                      ))}
+                      {order?.phone && <span className="tabular-nums">+91 {order.phone}</span>}
+                    </address>
+                    {order && (
+                      <p className="ck-choice-desc mt-3 mb-0">
+                        Estimated delivery: <strong>{order.estimatedDeliveryLabel}</strong>
+                        <br />
+                        Courier: {order.courierName} ({order.zoneLabel})
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="ck-card">
+                    <div className="flex items-center gap-2 mb-3">
+                      <CreditCard size={17} style={{ color: "var(--dm-green)" }} aria-hidden="true" />
+                      <h2 className="ck-card-heading mb-0">Payment details</h2>
+                    </div>
+                    <p className="font-bold mb-1" style={{ color: "var(--dm-ink)" }}>
+                      {paymentMethodLabel}
+                    </p>
+                    <p className="ck-choice-desc mb-2">
+                      Status:{" "}
+                      <strong>
+                        {order?.paymentStatus ||
+                          (order?.paymentMethod === "cod" ? "COD Due" : "Pending Payment")}
+                      </strong>
+                      {order?.razorpayMode === "test" ? " · Test Mode" : ""}
+                    </p>
+                    {order?.razorpayPaymentId && (
+                      <div className="ck-alert-v2 is-success mt-2 mb-2">
+                        <CheckCircle2 size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span className="tabular-nums text-xs">
+                          <strong>Verified by Razorpay</strong>
+                          <br />
+                          Payment ID: {order.razorpayPaymentId}
+                          {order.razorpayOrderId ? (
+                            <>
+                              <br />
+                              Order ID: {order.razorpayOrderId}
+                            </>
+                          ) : null}
+                        </span>
+                      </div>
+                    )}
+                    {order?.weightBreakdown && (
+                      <p className="ck-choice-desc mb-0 tabular-nums">
+                        Chargeable weight: {formatWeightGrams(order.weightBreakdown.chargeableWeightGrams)}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
-                <aside className="roast-note roast-note-inline mt-4 reveal" aria-label="Roasting schedule">
+                <aside className="roast-note roast-note-inline" aria-label="Roasting schedule">
                   <span className="roast-label">Roasted to order</span>
                   <span className="roast-text">{siteContent.roastScheduleNote}</span>
                 </aside>
               </div>
 
-              <div>
-                <aside className="bag-summary reveal" aria-label="Order summary">
-                  <div className="ck-summary-head">
-                    <h2 className="bag-summary-title">Order total</h2>
-                    <span className="bag-count tabular-nums">
-                      {count} item{count === 1 ? "" : "s"}
-                    </span>
-                  </div>
-                  <div className="summary-row">
-                    <span>Product Subtotal</span>
-                    <span className="tabular-nums">{formatPrice(subtotal)}</span>
-                  </div>
-                  <div className="summary-row">
-                    <span>
-                      Discount{lastOrder?.discountCode ? ` (${lastOrder.discountCode})` : ""}
-                    </span>
-                    <span className="tabular-nums">
-                      {discountAmount > 0 ? `−${formatPrice(discountAmount)}` : formatPrice(0)}
-                    </span>
-                  </div>
-                  <div className="summary-row">
-                    <span>Shipping Charge</span>
-                    <span className="tabular-nums">
-                      {lastOrder?.rateSource === "free_shipping"
-                        ? "FREE SHIPPING"
-                        : formatPrice(shippingCharge)}
-                    </span>
-                  </div>
-                  <div className="summary-row">
-                    <span>COD Fee</span>
-                    <span className="tabular-nums">{formatPrice(codFee)}</span>
-                  </div>
-                  <div className="summary-row summary-total">
-                    <span>Final Order Total</span>
-                    <span className="tabular-nums">{formatPrice(finalTotal)}</span>
+              {/* Sticky Order Total Card */}
+              <div className="ck-summary-col">
+                <aside className="ck-summary-v2" aria-label="Order total">
+                  <div className="ck-summary-head-v2">
+                    <h2 className="ck-summary-title">Order summary</h2>
+                    <span className="ck-summary-count tabular-nums">{order?.orderNumber}</span>
                   </div>
 
-                  <div className="oc-actions oc-actions-stack">
+                  <div className="ck-totals-v2 mt-0 pt-0 border-t-0">
+                    <div className="ck-total-row">
+                      <span>Subtotal</span>
+                      <span className="tabular-nums">{formatPrice(subtotal)}</span>
+                    </div>
+                    <div className="ck-total-row">
+                      <span>Discount{order?.discountCode ? ` (${order.discountCode})` : ""}</span>
+                      <span className={`tabular-nums${discountAmount > 0 ? " is-discount" : ""}`}>
+                        {discountAmount > 0 ? `−${formatPrice(discountAmount)}` : formatPrice(0)}
+                      </span>
+                    </div>
+                    <div className="ck-total-row">
+                      <span>Shipping</span>
+                      <span className="tabular-nums">
+                        {order?.rateSource === "free_shipping" ? "Free" : formatPrice(shippingCharge)}
+                      </span>
+                    </div>
+                    {codFee > 0 && (
+                      <div className="ck-total-row">
+                        <span>Cash on Delivery fee</span>
+                        <span className="tabular-nums">{formatPrice(codFee)}</span>
+                      </div>
+                    )}
+                    <div className="ck-total-row is-grand">
+                      <span>Total</span>
+                      <span className="tabular-nums">{formatPrice(finalTotal)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-3 mt-5">
                     <a
                       href="/account"
-                      className="btn-pill btn-pill-dark w-full justify-center"
+                      className="btn-pill btn-pill-dark w-full"
                       onClick={(e) => {
                         e.preventDefault();
                         navigate("/account");
                       }}
                     >
-                      Track in My Account
+                      <span>Track in My Account</span>
                       <ArrowRightIcon />
                     </a>
                     <a
                       href="/shop"
-                      className="btn-pill btn-pill-outline w-full justify-center"
+                      className="btn-pill btn-pill-outline w-full"
                       onClick={(e) => {
                         e.preventDefault();
                         navigate("/shop");

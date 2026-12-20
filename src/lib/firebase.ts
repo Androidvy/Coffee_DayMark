@@ -15,8 +15,8 @@ export const db = (() => {
       app,
       typeof window !== "undefined"
         ? {
-            experimentalForceLongPolling: true,
-            experimentalLongPollingOptions: { timeoutSeconds: 15 },
+            experimentalAutoDetectLongPolling: true,
+            experimentalLongPollingOptions: { timeoutSeconds: 30 },
           }
         : {},
       firebaseConfig.firestoreDatabaseId

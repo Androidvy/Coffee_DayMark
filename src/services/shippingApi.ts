@@ -1,4 +1,4 @@
-import { DEFAULT_SHIPPING_SETTINGS, type DeliveryStatus, type PaymentMethod, type PublicShippingConfig, type ShippingCalculationResult, type ShippingSettings, type StoredOrderRecord } from "../../shared/shippingTypes";
+import { DEFAULT_SHIPPING_SETTINGS, type DeliveryStatus, type PaymentMethod, type PaymentOption, type PublicShippingConfig, type ShippingCalculationResult, type ShippingSettings, type StoredOrderRecord } from "../../shared/shippingTypes";
 import { PRODUCT_MAP, type Product } from "../data/products";
 import {
   fetchAllOrdersAdmin,
@@ -41,8 +41,12 @@ export interface PlaceOrderPayload {
   items: { id: string; qty: number }[];
   discountCode?: string;
   paymentMethod: PaymentMethod;
+  paymentOption?: PaymentOption;
   selectedCourierId?: string;
   products?: Product[];
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  razorpayMode?: "test" | "live";
 }
 
 const SETTINGS_TTL_MS = 60_000;
@@ -180,6 +184,16 @@ export async function submitOrderApi(payload: PlaceOrderPayload): Promise<AdminO
     },
     items: validItems,
     paymentMethod: quote.paymentMethod,
+    paymentOption:
+      quote.paymentMethod === "cod"
+        ? "cod"
+        : payload.paymentOption === "card"
+          ? "card"
+          : "upi",
+    paymentStatus: quote.paymentMethod === "cod" ? "COD Due" : "Pending Payment",
+    razorpayOrderId: payload.razorpayOrderId,
+    razorpayPaymentId: payload.razorpayPaymentId,
+    razorpayMode: payload.razorpayMode,
     courierId: quote.selectedCourierId || "standard",
     courierName: quote.qualifiesForFreeShipping
       ? `Free Shipping (${selectedCourier?.name || "Standard"})`

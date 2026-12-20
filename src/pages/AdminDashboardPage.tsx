@@ -41,6 +41,7 @@ import type {
   DeliveryStatus,
   DeliveryZoneKey,
   PaymentMethod,
+  PaymentStatus,
   ShippingCalculationResult,
   ShippingSettings,
 } from "../../shared/shippingTypes";
@@ -801,21 +802,33 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   const handleOrderUpdate = async (
     order: AdminOrderRecord,
     nextStatus: DeliveryStatus,
-    trackingOverride?: string
+    trackingOverride?: string,
+    nextPaymentStatus?: PaymentStatus
   ) => {
     const tracking =
       typeof trackingOverride === "string"
         ? trackingOverride
         : (trackingDrafts[order.id] ?? order.trackingNumber ?? "");
     try {
-      await updateOrderStatusAdmin(order.id, nextStatus, tracking);
+      await updateOrderStatusAdmin(order.id, nextStatus, tracking, nextPaymentStatus);
       setTrackingDrafts((prev) => ({ ...prev, [order.id]: tracking }));
       setOrders((prev) =>
         prev.map((o) =>
-          o.id === order.id ? { ...o, deliveryStatus: nextStatus, trackingNumber: tracking } : o
+          o.id === order.id
+            ? {
+                ...o,
+                deliveryStatus: nextStatus,
+                trackingNumber: tracking,
+                ...(nextPaymentStatus ? { paymentStatus: nextPaymentStatus } : {}),
+              }
+            : o
         )
       );
-      showToast(`Order ${order.orderNumber} updated to ${nextStatus}.`);
+      showToast(
+        `Order ${order.orderNumber} updated to ${nextStatus}${
+          nextPaymentStatus ? ` · ${nextPaymentStatus}` : ""
+        }.`
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not update order status.");
     }

@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
   getDocs,
   limit,
@@ -23,6 +24,8 @@ import {
   DEFAULT_SHIPPING_SETTINGS,
   isValidIndianPincode,
   type DeliveryStatus,
+  type PaymentOption,
+  type PaymentStatus,
   type PublicShippingConfig,
   type ShippingSettings,
   type StoredOrderRecord,
@@ -371,6 +374,7 @@ export async function fetchProductsFromFirestore(): Promise<CatalogProduct[]> {
     if (snap.empty) return [];
     return snap.docs.map((d, i) => normalizeProductDoc(d.id, d.data() as Record<string, unknown>, i));
   } catch (error) {
+    if (isFirestoreOfflineError(error)) return [];
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -532,6 +536,7 @@ export async function fetchReviewsFromFirestore(): Promise<ReviewRecord[]> {
       .filter((r) => r.userId !== "daymark-curated")
       .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   } catch (error) {
+    if (isFirestoreOfflineError(error)) return [];
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -641,7 +646,24 @@ export async function ensureUserProfile(user: User): Promise<CustomerProfile | n
         return mapUserProfileDoc(user.uid, user, snap.data() as Record<string, unknown>);
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
+      if (isFirestoreOfflineError(error)) {
+        try {
+          await enableNetwork(db).catch(() => undefined);
+          await new Promise((resolve) => globalThis.setTimeout(resolve, 800));
+          const retrySnap = await getDoc(docRef);
+          if (retrySnap.exists()) {
+            return mapUserProfileDoc(user.uid, user, retrySnap.data() as Record<string, unknown>);
+          }
+          // Continue to creation flow only if retry succeeded and doc truly does not exist
+        } catch (retryError) {
+          if (isFirestoreOfflineError(retryError)) {
+            return null;
+          }
+          handleFirestoreError(retryError, OperationType.GET, path);
+        }
+      } else {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
     }
 
     let savedPref: "whole-bean" | "ground" = "whole-bean";
@@ -684,6 +706,9 @@ export async function ensureUserProfile(user: User): Promise<CustomerProfile | n
         };
       });
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        return null;
+      }
       // If another tab created the document concurrently, read it once cleanly
       const retrySnap = await getDoc(docRef).catch(() => null);
       if (retrySnap && retrySnap.exists()) {
@@ -1018,11 +1043,18 @@ export async function placeFirestoreOrder(params: {
 
       for (const { item, pRef, pSnap } of productSnaps) {
         if (pSnap.exists()) {
-          const currentStock = Math.max(0, Math.floor(Number(pSnap.data().stock) || 0));
-          const isAvail = Boolean(pSnap.data().isAvailable);
+          const pData = pSnap.data();
+          const currentStock = Math.max(0, Math.floor(Number(pData.stock) || 0));
+          const isAvail = Boolean(pData.isAvailable);
+          const livePrice = Number(pData.price);
           if (!isAvail || currentStock < item.qty) {
             throw new Error(
               `${item.name} only has ${currentStock} bag${currentStock === 1 ? "" : "s"} left in stock.`
+            );
+          }
+          if (Number.isFinite(livePrice) && Math.abs(livePrice - item.unitPrice) >= 1) {
+            throw new Error(
+              `Price for ${item.name} updated to ₹${Math.round(livePrice).toLocaleString("en-IN")}. Please review your refreshed total and try again.`
             );
           }
           const nextStock = currentStock - item.qty;
@@ -1034,7 +1066,16 @@ export async function placeFirestoreOrder(params: {
         }
       }
 
-      const orderDocPayload = {
+      const resolvedPaymentOption: PaymentOption =
+        order.paymentMethod === "cod"
+          ? "cod"
+          : order.paymentOption === "card"
+            ? "card"
+            : "upi";
+      const resolvedPaymentStatus: PaymentStatus =
+        order.paymentMethod === "cod" ? "COD Due" : "Pending Payment";
+
+      const orderDocPayload: Record<string, unknown> = {
         id: orderId,
         orderNumber: clampStr(order.orderNumber, 24),
         userId: uid,
@@ -1051,6 +1092,8 @@ export async function placeFirestoreOrder(params: {
         },
         items: order.items.slice(0, 30),
         paymentMethod: order.paymentMethod,
+        paymentOption: resolvedPaymentOption,
+        paymentStatus: resolvedPaymentStatus,
         courierId: clampStr(order.courierId, 64),
         courierName: clampStr(order.courierName, 120),
         rateSource: order.rateSource,
@@ -1070,6 +1113,16 @@ export async function placeFirestoreOrder(params: {
         updatedAt: serverTimestamp(),
       };
 
+      if (order.razorpayOrderId && /^order_[A-Za-z0-9]+$/.test(order.razorpayOrderId)) {
+        orderDocPayload.razorpayOrderId = order.razorpayOrderId.slice(0, 64);
+      }
+      if (order.razorpayPaymentId && /^pay_[A-Za-z0-9]+$/.test(order.razorpayPaymentId)) {
+        orderDocPayload.razorpayPaymentId = order.razorpayPaymentId.slice(0, 64);
+      }
+      if (order.razorpayMode === "test" || order.razorpayMode === "live") {
+        orderDocPayload.razorpayMode = order.razorpayMode;
+      }
+
       tx.set(doc(db, "orders", orderId), orderDocPayload);
     });
 
@@ -1078,10 +1131,24 @@ export async function placeFirestoreOrder(params: {
       order.items.map((i) => i.id)
     );
 
+    const finalPaymentOption: PaymentOption =
+      order.paymentMethod === "cod"
+        ? "cod"
+        : order.paymentOption === "card"
+          ? "card"
+          : "upi";
+    const finalPaymentStatus: PaymentStatus =
+      order.paymentMethod === "cod" ? "COD Due" : "Pending Payment";
+
     return {
       ...order,
       id: orderId,
       userId: uid,
+      paymentOption: finalPaymentOption,
+      paymentStatus: finalPaymentStatus,
+      razorpayOrderId: order.razorpayOrderId,
+      razorpayPaymentId: order.razorpayPaymentId,
+      razorpayMode: order.razorpayMode,
       trackingNumber: "",
       deliveryStatus: "Order Placed",
       updatedAt: new Date().toISOString(),
@@ -1096,6 +1163,7 @@ export async function placeFirestoreOrder(params: {
       isAuthNetworkError(error) ||
       (error instanceof Error &&
         (error.message.includes("left in stock") ||
+          error.message.includes("Price for ") ||
           error.message.includes("Unable to verify your account right now")))
     ) {
       throw error;
@@ -1142,10 +1210,50 @@ export function subscribeCustomerOrders(
   );
 }
 
+export function subscribeCustomerOrderById(
+  orderId: string,
+  onData: (order: AdminOrderRecord | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const cleanId = orderId.trim();
+  if (!cleanId) {
+    onData(null);
+    return () => undefined;
+  }
+  const ref = doc(db, "orders", cleanId);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(mapOrderDoc(snap.id, snap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
+}
+
 function mapOrderDoc(id: string, data: Record<string, unknown>): AdminOrderRecord {
   const addr = (data.address && typeof data.address === "object"
     ? data.address
     : {}) as Record<string, unknown>;
+  const paymentMethod = data.paymentMethod === "cod" ? "cod" : "prepaid";
+  const rawOption = data.paymentOption;
+  const paymentOption: PaymentOption | undefined =
+    rawOption === "upi" || rawOption === "card" || rawOption === "cod"
+      ? rawOption
+      : undefined;
+  const rawPayStatus = data.paymentStatus;
+  const paymentStatus: PaymentStatus | undefined =
+    rawPayStatus === "Pending Payment" ||
+    rawPayStatus === "Paid" ||
+    rawPayStatus === "COD Due" ||
+    rawPayStatus === "Payment Failed"
+      ? rawPayStatus
+      : undefined;
   return {
     id,
     userId: String(data.userId || ""),
@@ -1164,7 +1272,21 @@ function mapOrderDoc(id: string, data: Record<string, unknown>): AdminOrderRecor
       postal: String(addr.postal || ""),
     },
     items: Array.isArray(data.items) ? (data.items as StoredOrderRecord["items"]) : [],
-    paymentMethod: data.paymentMethod === "cod" ? "cod" : "prepaid",
+    paymentMethod,
+    paymentOption,
+    paymentStatus,
+    razorpayOrderId:
+      typeof data.razorpayOrderId === "string" && data.razorpayOrderId
+        ? data.razorpayOrderId
+        : undefined,
+    razorpayPaymentId:
+      typeof data.razorpayPaymentId === "string" && data.razorpayPaymentId
+        ? data.razorpayPaymentId
+        : undefined,
+    razorpayMode:
+      data.razorpayMode === "live" || data.razorpayMode === "test"
+        ? data.razorpayMode
+        : undefined,
     courierId: String(data.courierId || ""),
     courierName: String(data.courierName || ""),
     rateSource: (data.rateSource as StoredOrderRecord["rateSource"]) || "rule_estimate",
@@ -1681,7 +1803,8 @@ export function subscribeAllOrdersAdmin(
 export async function updateOrderStatusAdmin(
   orderId: string,
   deliveryStatus: DeliveryStatus,
-  trackingNumber?: string
+  trackingNumber?: string,
+  paymentStatus?: PaymentStatus
 ): Promise<void> {
   const path = `orders/${orderId}`;
   try {
@@ -1691,6 +1814,9 @@ export async function updateOrderStatusAdmin(
     };
     if (typeof trackingNumber === "string") {
       patch.trackingNumber = clampStr(trackingNumber, 64);
+    }
+    if (paymentStatus) {
+      patch.paymentStatus = paymentStatus;
     }
     await updateDoc(doc(db, "orders", orderId), patch);
   } catch (error) {
