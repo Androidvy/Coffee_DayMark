@@ -1128,14 +1128,94 @@ export async function clearUserCartFirestore(uid: string, productIds: string[]):
 
 // ---------- Orders & Customer Reviews & Newsletter ----------
 
-const SAFE_ORDER_ID_RE = /^ord-[a-z0-9-]{4,48}$/;
+const SAFE_ORDER_ID_RE = /^ord-[a-zA-Z0-9-]{4,48}$/;
+const RZP_PAYMENT_ID_STRICT_RE = /^pay_[A-Za-z0-9]+$/;
+const RZP_ORDER_ID_STRICT_RE = /^order_[A-Za-z0-9]+$/;
+
+/**
+ * Derives a deterministic, case-preserving Firestore order document ID from a
+ * Razorpay Payment ID so retries, refreshes, or webhook/admin recoveries can
+ * never create duplicate orders for the same captured payment.
+ */
+export function deriveRazorpayOrderDocId(paymentId: string): string {
+  const clean = paymentId.trim().replace(/^pay_/, "").replace(/[^A-Za-z0-9]/g, "");
+  if (!clean) return "";
+  const candidate = `ord-rzp-${clean}`.slice(0, 52);
+  return SAFE_ORDER_ID_RE.test(candidate) ? candidate : "";
+}
+
+export async function findExistingOrderByRazorpayPaymentId(
+  uid: string,
+  paymentId: string
+): Promise<AdminOrderRecord | null> {
+  const cleanPayId = paymentId.trim();
+  if (!uid || !cleanPayId) return null;
+  const derivedId = deriveRazorpayOrderDocId(cleanPayId);
+  try {
+    const q = query(collection(db, "orders"), where("userId", "==", uid), limit(50));
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      if (data.razorpayPaymentId === cleanPayId || (derivedId && d.id === derivedId)) {
+        return mapOrderDoc(d.id, data);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function findExistingOrderByRazorpayPaymentIdAdmin(
+  paymentId: string
+): Promise<AdminOrderRecord | null> {
+  const cleanPayId = paymentId.trim();
+  if (!cleanPayId) return null;
+  const derivedId = deriveRazorpayOrderDocId(cleanPayId);
+  try {
+    if (derivedId) {
+      const directSnap = await getDoc(doc(db, "orders", derivedId)).catch(() => null);
+      if (directSnap?.exists()) {
+        return mapOrderDoc(directSnap.id, directSnap.data() as Record<string, unknown>);
+      }
+    }
+    const q = query(
+      collection(db, "orders"),
+      where("razorpayPaymentId", "==", cleanPayId),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const first = snap.docs[0];
+      return mapOrderDoc(first.id, first.data() as Record<string, unknown>);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveInitialPaymentStatus(order: StoredOrderRecord): PaymentStatus {
+  if (order.paymentMethod === "cod") return "COD Due";
+  if (
+    order.paymentStatus === "Paid" &&
+    RZP_PAYMENT_ID_STRICT_RE.test(order.razorpayPaymentId || "") &&
+    RZP_ORDER_ID_STRICT_RE.test(order.razorpayOrderId || "")
+  ) {
+    return "Paid";
+  }
+  return "Pending Payment";
+}
 
 export async function placeFirestoreOrder(params: {
   uid: string;
   order: StoredOrderRecord;
   idempotencyOrderId?: string;
 }): Promise<AdminOrderRecord> {
-  const candidateId = params.idempotencyOrderId?.trim() || "";
+  const derivedFromPay = params.order.razorpayPaymentId
+    ? deriveRazorpayOrderDocId(params.order.razorpayPaymentId)
+    : "";
+  const candidateId = derivedFromPay || params.idempotencyOrderId?.trim() || "";
   const orderId = SAFE_ORDER_ID_RE.test(candidateId)
     ? candidateId
     : `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1145,6 +1225,18 @@ export async function placeFirestoreOrder(params: {
   // CRITICAL: Always force a live Firebase Auth check (reload + fresh ID token)
   // right before creating any order so deleted, disabled, or revoked accounts are blocked immediately.
   await requireActiveVerifiedAuthUser(uid, { forceFresh: true });
+
+  // Prevent duplicate orders if this Razorpay payment ID already created an order
+  if (order.razorpayPaymentId && RZP_PAYMENT_ID_STRICT_RE.test(order.razorpayPaymentId)) {
+    const existingByPay = await findExistingOrderByRazorpayPaymentId(uid, order.razorpayPaymentId);
+    if (existingByPay) {
+      await clearUserCartFirestore(
+        uid,
+        existingByPay.items.map((i) => i.id)
+      ).catch(() => undefined);
+      return existingByPay;
+    }
+  }
 
   // Aggregate quantities per unique productId so duplicate line items cannot bypass stock checks
   const aggregatedItems = new Map<
@@ -1169,6 +1261,8 @@ export async function placeFirestoreOrder(params: {
   if (aggregatedItems.size === 0) {
     throw new Error("Your bag has no valid items.");
   }
+
+  const resolvedPaymentStatus: PaymentStatus = resolveInitialPaymentStatus(order);
 
   try {
     await runTransaction(db, async (tx) => {
@@ -1226,8 +1320,6 @@ export async function placeFirestoreOrder(params: {
           : order.paymentOption === "card"
             ? "card"
             : "upi";
-      const resolvedPaymentStatus: PaymentStatus =
-        order.paymentMethod === "cod" ? "COD Due" : "Pending Payment";
 
       const orderDocPayload: Record<string, unknown> = {
         id: orderId,
@@ -1267,10 +1359,10 @@ export async function placeFirestoreOrder(params: {
         updatedAt: serverTimestamp(),
       };
 
-      if (order.razorpayOrderId && /^order_[A-Za-z0-9]+$/.test(order.razorpayOrderId)) {
+      if (order.razorpayOrderId && RZP_ORDER_ID_STRICT_RE.test(order.razorpayOrderId)) {
         orderDocPayload.razorpayOrderId = order.razorpayOrderId.slice(0, 64);
       }
-      if (order.razorpayPaymentId && /^pay_[A-Za-z0-9]+$/.test(order.razorpayPaymentId)) {
+      if (order.razorpayPaymentId && RZP_PAYMENT_ID_STRICT_RE.test(order.razorpayPaymentId)) {
         orderDocPayload.razorpayPaymentId = order.razorpayPaymentId.slice(0, 64);
       }
       if (order.razorpayMode === "test" || order.razorpayMode === "live") {
@@ -1285,7 +1377,7 @@ export async function placeFirestoreOrder(params: {
     await clearUserCartFirestore(
       uid,
       Array.from(aggregatedItems.keys())
-    );
+    ).catch(() => undefined);
 
     const finalPaymentOption: PaymentOption =
       order.paymentMethod === "cod"
@@ -1293,15 +1385,13 @@ export async function placeFirestoreOrder(params: {
         : order.paymentOption === "card"
           ? "card"
           : "upi";
-    const finalPaymentStatus: PaymentStatus =
-      order.paymentMethod === "cod" ? "COD Due" : "Pending Payment";
 
     return {
       ...order,
       id: orderId,
       userId: uid,
       paymentOption: finalPaymentOption,
-      paymentStatus: finalPaymentStatus,
+      paymentStatus: resolvedPaymentStatus,
       razorpayOrderId: order.razorpayOrderId,
       razorpayPaymentId: order.razorpayPaymentId,
       razorpayMode: order.razorpayMode,
@@ -1342,6 +1432,165 @@ export async function placeFirestoreOrder(params: {
     ) {
       throw error;
     }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Admin-only order recovery for a verified captured Razorpay payment where
+ * order creation timed out on the customer's device. Uses the deterministic
+ * `ord-rzp-{paymentId}` document ID and checks existing orders first so
+ * duplicate orders can never be created.
+ */
+export async function createRecoveredOrderAdmin(params: {
+  customerUid: string;
+  order: StoredOrderRecord;
+}): Promise<{ order: AdminOrderRecord; alreadyExisted: boolean }> {
+  const { customerUid, order } = params;
+  const adminUser = auth.currentUser;
+  if (!adminUser || !adminUser.emailVerified) {
+    throw new Error("Admin session must be signed in and verified to recover orders.");
+  }
+  const paymentId = order.razorpayPaymentId?.trim() || "";
+  const razorpayOrderId = order.razorpayOrderId?.trim() || "";
+  if (!RZP_PAYMENT_ID_STRICT_RE.test(paymentId) || !RZP_ORDER_ID_STRICT_RE.test(razorpayOrderId)) {
+    throw new Error("Valid verified Razorpay Payment ID and Order ID are required.");
+  }
+
+  const existing = await findExistingOrderByRazorpayPaymentIdAdmin(paymentId);
+  if (existing) {
+    return { order: existing, alreadyExisted: true };
+  }
+
+  const orderId = deriveRazorpayOrderDocId(paymentId);
+  if (!orderId) {
+    throw new Error("Could not derive a valid order ID from the Razorpay Payment ID.");
+  }
+
+  const aggregatedItems = new Map<
+    string,
+    { id: string; name: string; totalQty: number; unitPrice: number }
+  >();
+  for (const item of order.items) {
+    const qty = Math.max(0, Math.floor(Number(item.qty) || 0));
+    if (qty <= 0) continue;
+    const prev = aggregatedItems.get(item.id);
+    if (prev) prev.totalQty += qty;
+    else {
+      aggregatedItems.set(item.id, {
+        id: item.id,
+        name: item.name,
+        totalQty: qty,
+        unitPrice: item.unitPrice,
+      });
+    }
+  }
+  if (aggregatedItems.size === 0) {
+    throw new Error("Select at least one coffee product to recover this order.");
+  }
+
+  const resolvedPaymentOption: PaymentOption =
+    order.paymentOption === "card" ? "card" : "upi";
+  const path = `orders/${orderId}`;
+  let alreadyExisted = false;
+  let existingOrder: AdminOrderRecord | null = null;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, "orders", orderId);
+      const existingSnap = await tx.get(orderRef);
+      if (existingSnap.exists()) {
+        alreadyExisted = true;
+        existingOrder = mapOrderDoc(existingSnap.id, existingSnap.data() as Record<string, unknown>);
+        return;
+      }
+
+      const productSnaps = await Promise.all(
+        Array.from(aggregatedItems.values()).map(async (entry) => {
+          const pRef = doc(db, "products", entry.id);
+          const pSnap = await tx.get(pRef);
+          return { entry, pRef, pSnap };
+        })
+      );
+
+      for (const { entry, pRef, pSnap } of productSnaps) {
+        if (!pSnap.exists()) continue;
+        const pData = pSnap.data();
+        const currentStock = Math.max(0, Math.floor(Number(pData.stock) || 0));
+        const nextStock = Math.max(0, currentStock - entry.totalQty);
+        tx.update(pRef, {
+          stock: nextStock,
+          isAvailable: nextStock > 0,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const orderDocPayload: Record<string, unknown> = {
+        id: orderId,
+        orderNumber: clampStr(order.orderNumber, 24),
+        userId: clampStr(customerUid, 128),
+        email: clampStr(order.email, 160),
+        phone: clampStr(order.phone || "", 20),
+        address: {
+          firstName: clampStr(order.address.firstName, 60),
+          lastName: clampStr(order.address.lastName, 60),
+          address: clampStr(order.address.address, 200),
+          apartment: clampStr(order.address.apartment || "", 120),
+          city: clampStr(order.address.city, 80),
+          state: clampStr(order.address.state, 80),
+          postal: clampStr(order.address.postal, 6),
+        },
+        items: order.items.slice(0, 30),
+        paymentMethod: "prepaid",
+        paymentOption: resolvedPaymentOption,
+        paymentStatus: "Paid" as PaymentStatus,
+        razorpayOrderId: razorpayOrderId.slice(0, 64),
+        razorpayPaymentId: paymentId.slice(0, 64),
+        razorpayMode: order.razorpayMode === "live" ? "live" : "test",
+        courierId: clampStr(order.courierId, 64),
+        courierName: clampStr(order.courierName, 120),
+        rateSource: order.rateSource,
+        zone: order.zone,
+        zoneLabel: clampStr(order.zoneLabel, 120),
+        weightBreakdown: order.weightBreakdown,
+        productSubtotal: order.productSubtotal,
+        discountCode: clampStr(order.discountCode || "", 40),
+        discountAmount: order.discountAmount,
+        shippingCharge: order.shippingCharge,
+        codFee: order.codFee,
+        finalTotal: order.finalTotal,
+        estimatedDeliveryLabel: clampStr(order.estimatedDeliveryLabel, 80),
+        deliveryStatus: "Order Placed" as DeliveryStatus,
+        trackingNumber: "",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      tx.set(orderRef, orderDocPayload);
+    });
+
+    if (alreadyExisted && existingOrder) {
+      return { order: existingOrder, alreadyExisted: true };
+    }
+
+    return {
+      alreadyExisted: false,
+      order: {
+        ...order,
+        id: orderId,
+        userId: customerUid,
+        paymentMethod: "prepaid",
+        paymentOption: resolvedPaymentOption,
+        paymentStatus: "Paid",
+        razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpayMode: order.razorpayMode === "live" ? "live" : "test",
+        trackingNumber: "",
+        deliveryStatus: "Order Placed",
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

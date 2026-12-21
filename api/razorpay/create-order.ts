@@ -1,6 +1,7 @@
 import {
   applyCors,
   buildRazorpayAuthHeader,
+  fetchWithTimeoutAndRetry,
   getRazorpayConfig,
   readJsonBody,
   sendJson,
@@ -57,24 +58,28 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     body.paymentOption === "card" ? "card" : body.paymentOption === "upi" ? "upi" : "prepaid";
 
   try {
-    const rzpResp = await fetch("https://api.razorpay.com/v1/orders", {
-      method: "POST",
-      headers: {
-        Authorization: buildRazorpayAuthHeader(config.keyId, config.keySecret),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        amount: amountInPaise,
-        currency: "INR",
-        receipt,
-        notes: {
-          userId: caller.uid.slice(0, 64),
-          email: caller.email.slice(0, 120),
-          paymentOption,
-          store: "DAYMARK Specialty Coffee",
+    const rzpResp = await fetchWithTimeoutAndRetry(
+      "https://api.razorpay.com/v1/orders",
+      {
+        method: "POST",
+        headers: {
+          Authorization: buildRazorpayAuthHeader(config.keyId, config.keySecret),
+          "Content-Type": "application/json",
         },
-      }),
-    });
+        body: JSON.stringify({
+          amount: amountInPaise,
+          currency: "INR",
+          receipt,
+          notes: {
+            userId: caller.uid.slice(0, 64),
+            email: caller.email.slice(0, 120),
+            paymentOption,
+            store: "DAYMARK Specialty Coffee",
+          },
+        }),
+      },
+      { timeoutMs: 15_000, retries: 0 }
+    );
 
     const data = (await rzpResp.json().catch(() => ({}))) as {
       id?: string;

@@ -167,11 +167,54 @@ function getFirebaseProjectId(): string {
   throw new Error("Firebase project ID is not configured on the server.");
 }
 
+export interface FetchRetryOptions {
+  timeoutMs?: number;
+  retries?: number;
+  retryDelaysMs?: number[];
+}
+
+export async function fetchWithTimeoutAndRetry(
+  url: string,
+  init: RequestInit = {},
+  options: FetchRetryOptions = {}
+): Promise<Response> {
+  const timeoutMs = options.timeoutMs ?? 12_000;
+  const retryDelaysMs = options.retryDelaysMs ?? [500, 1200];
+  const maxRetries = options.retries ?? retryDelaysMs.length;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, { ...init, signal: controller.signal });
+      clearTimeout(timer);
+      const isRetryableStatus =
+        resp.status === 408 || resp.status === 429 || (resp.status >= 500 && resp.status <= 504);
+      if (isRetryableStatus && attempt < maxRetries) {
+        const delay = retryDelaysMs[attempt] ?? retryDelaysMs[retryDelaysMs.length - 1] ?? 1000;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      return resp;
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      if (attempt >= maxRetries) {
+        throw err;
+      }
+      const delay = retryDelaysMs[attempt] ?? retryDelaysMs[retryDelaysMs.length - 1] ?? 1000;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Upstream request timed out.");
+}
+
 async function getGooglePublicCerts(): Promise<Record<string, string>> {
   if (Date.now() < cachedCertsExpiresAt && Object.keys(cachedCerts).length > 0) {
     return cachedCerts;
   }
-  const resp = await fetch(FIREBASE_CERTS_URL);
+  const resp = await fetchWithTimeoutAndRetry(FIREBASE_CERTS_URL, {}, { timeoutMs: 10_000, retries: 2 });
   if (!resp.ok) {
     throw new Error("Unable to fetch Firebase authentication certificates.");
   }

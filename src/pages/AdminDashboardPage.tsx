@@ -101,6 +101,7 @@ import { AdminOrderDetailModal } from "../components/admin/AdminOrderDetailModal
 import { AdminCustomerDetailModal } from "../components/admin/AdminCustomerDetailModal";
 import { AdminPaymentsSection } from "../components/admin/AdminPaymentsSection";
 import { AdminPaymentDetailModal } from "../components/admin/AdminPaymentDetailModal";
+import { AdminRecoverPaymentModal } from "../components/admin/AdminRecoverPaymentModal";
 
 export type DashboardTab =
   | "overview"
@@ -206,6 +207,11 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   const [selectedPaymentId, setSelectedPaymentId] = useState<string | null>(null);
   const [reconcilingPaymentId, setReconcilingPaymentId] = useState<string | null>(null);
   const [verifyingPendingPayments, setVerifyingPendingPayments] = useState(false);
+  const [recoveryTarget, setRecoveryTarget] = useState<{
+    open: boolean;
+    paymentId: string;
+    attemptId?: string;
+  } | null>(null);
 
   const [customers, setCustomers] = useState<CustomerProfile[]>([]);
   const [customerSearch, setCustomerSearch] = useState("");
@@ -2656,6 +2662,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
               onSelectPayment={(p) => setSelectedPaymentId(p.id)}
               onReconcilePayment={handleReconcilePayment}
               onVerifyPending={handleVerifyAllPendingPayments}
+              onOpenRecovery={() => setRecoveryTarget({ open: true, paymentId: "" })}
               onRefresh={() => void handleRefreshPayments()}
             />
           )}
@@ -3988,9 +3995,49 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
           reconciling={reconcilingPaymentId === selectedPayment.id}
           onClose={() => setSelectedPaymentId(null)}
           onReconcile={handleReconcilePayment}
+          onRecoverPayment={(p) => {
+            setSelectedPaymentId(null);
+            setRecoveryTarget({ open: true, paymentId: p.paymentId, attemptId: p.id });
+          }}
           onViewOrder={(orderId) => {
             setSelectedPaymentId(null);
             setSelectedOrderId(orderId);
+          }}
+        />
+      )}
+
+      {/* Recover Captured Razorpay Payment Modal */}
+      {recoveryTarget?.open && user && (
+        <AdminRecoverPaymentModal
+          initialPaymentId={recoveryTarget.paymentId}
+          existingAttemptId={recoveryTarget.attemptId}
+          customers={customers}
+          orders={orders}
+          products={products}
+          getIdToken={() => user.getIdToken(true)}
+          onClose={() => setRecoveryTarget(null)}
+          onViewOrder={(orderId) => {
+            setRecoveryTarget(null);
+            setSelectedOrderId(orderId);
+          }}
+          onRecovered={(recoveredOrder, savedPayment, alreadyExisted) => {
+            setOrders((prev) =>
+              prev.some((o) => o.id === recoveredOrder.id)
+                ? prev.map((o) => (o.id === recoveredOrder.id ? recoveredOrder : o))
+                : [recoveredOrder, ...prev]
+            );
+            setPayments((prev) =>
+              prev.some((p) => p.id === savedPayment.id)
+                ? prev.map((p) => (p.id === savedPayment.id ? savedPayment : p))
+                : [savedPayment, ...prev]
+            );
+            setRecoveryTarget(null);
+            setSelectedOrderId(recoveredOrder.id);
+            showToast(
+              alreadyExisted
+                ? `Linked payment to existing order ${recoveredOrder.orderNumber}.`
+                : `Recovered order ${recoveredOrder.orderNumber} and linked payment!`
+            );
           }}
         />
       )}

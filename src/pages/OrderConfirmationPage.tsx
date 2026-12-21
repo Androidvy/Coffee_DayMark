@@ -30,13 +30,23 @@ import { formatPrice, formatWeightGrams } from "../data/products";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
-import { subscribeCustomerOrderById, type AdminOrderRecord } from "../services/firebaseStore";
 import {
+  deriveRazorpayOrderDocId,
+  findExistingOrderByRazorpayPaymentId,
+  subscribeCustomerOrderById,
+  type AdminOrderRecord,
+} from "../services/firebaseStore";
+import {
+  clearPendingPaymentRecovery,
+  linkPaymentAttemptToOrder,
   loadLastPaymentSession,
+  loadPendingPaymentRecovery,
   reconcilePendingPaymentForCustomer,
+  saveLastPaymentSession,
   subscribePaymentAttemptById,
   type LastPaymentSession,
 } from "../services/paymentStore";
+import { submitOrderApi } from "../services/shippingApi";
 import { ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
 
@@ -86,7 +96,8 @@ function getMethodIcon(method?: PaymentMethodLabel) {
 }
 
 export function OrderConfirmationPage() {
-  const { lastOrder, navigate, productMap, siteContent, showToast } = useCart();
+  const { lastOrder, navigate, productMap, products, siteContent, showToast, completeOrder } =
+    useCart();
   const { user } = useAuth();
 
   const urlParams = useMemo(() => {
@@ -99,7 +110,13 @@ export function OrderConfirmationPage() {
     []
   );
 
-  const activeAttemptId = urlParams.get("attempt") || sessionFallback?.attemptId || "";
+  const recoveryDraft = useMemo(
+    () => (user?.uid ? loadPendingPaymentRecovery(user.uid) : null),
+    [user?.uid]
+  );
+
+  const activeAttemptId =
+    urlParams.get("attempt") || sessionFallback?.attemptId || recoveryDraft?.attemptId || "";
   const activeOrderId =
     urlParams.get("order") || sessionFallback?.orderId || lastOrder?.id || "";
 
@@ -107,9 +124,11 @@ export function OrderConfirmationPage() {
   const [livePayment, setLivePayment] = useState<PaymentRecord | null>(null);
   const [loadingPayment, setLoadingPayment] = useState<boolean>(Boolean(activeAttemptId));
   const [checkingStatus, setCheckingStatus] = useState(false);
+  const [recoveringOrder, setRecoveringOrder] = useState(false);
   const [autoCheckCount, setAutoCheckCount] = useState(0);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const autoVerifyTimerRef = useRef<number | null>(null);
+  const autoRecoverOrderRef = useRef<string | null>(null);
 
   // Subscribe to live Firestore updates for the order
   useEffect(() => {
@@ -229,6 +248,87 @@ export function OrderConfirmationPage() {
       }
     };
   }, [paymentViewState, canVerifyWithGateway, autoCheckCount, runGatewayStatusCheck]);
+
+  // Automatically create and link the order idempotently if Razorpay verified the payment
+  // as Success but the order document wasn't created yet (e.g., timeout or page refresh).
+  useEffect(() => {
+    if (!user || !livePayment) return;
+    if (livePayment.status !== "Success" || !livePayment.verified) return;
+    if (livePayment.orderId || order || recoveringOrder) return;
+    if (products.length === 0) return;
+
+    const payId = livePayment.paymentId;
+    if (!payId || autoRecoverOrderRef.current === payId) return;
+
+    const draft = loadPendingPaymentRecovery(user.uid);
+    const draftMatches = Boolean(
+      draft &&
+        (draft.attemptId === livePayment.id ||
+          draft.razorpayPaymentId === payId ||
+          (livePayment.razorpayOrderId && draft.razorpayOrderId === livePayment.razorpayOrderId))
+    );
+
+    autoRecoverOrderRef.current = payId;
+    setRecoveringOrder(true);
+
+    void (async () => {
+      try {
+        const existing = await findExistingOrderByRazorpayPaymentId(user.uid, payId);
+        if (existing) {
+          await linkPaymentAttemptToOrder(livePayment.id, existing.id, existing.orderNumber).catch(
+            () => undefined
+          );
+          setLiveOrder(existing);
+          clearPendingPaymentRecovery(user.uid);
+          saveLastPaymentSession({
+            attemptId: livePayment.id,
+            orderId: existing.id,
+            items: draft?.itemSnapshots,
+            email: existing.email || draft?.email || livePayment.customerEmail,
+          });
+          completeOrder(existing, livePayment.id);
+          return;
+        }
+
+        if (!draftMatches || !draft) return;
+
+        const created = await submitOrderApi({
+          uid: user.uid,
+          email: draft.email,
+          phone: draft.phone,
+          address: draft.address,
+          items: draft.items,
+          discountCode: draft.discountCode,
+          paymentMethod: "prepaid",
+          paymentOption: draft.paymentOption,
+          selectedCourierId: draft.selectedCourierId,
+          products,
+          razorpayOrderId: livePayment.razorpayOrderId || draft.razorpayOrderId,
+          razorpayPaymentId: payId,
+          razorpayMode: livePayment.mode === "live" ? "live" : "test",
+          idempotencyOrderId: deriveRazorpayOrderDocId(payId),
+        });
+
+        await linkPaymentAttemptToOrder(livePayment.id, created.id, created.orderNumber).catch(
+          () => undefined
+        );
+        setLiveOrder(created);
+        clearPendingPaymentRecovery(user.uid);
+        saveLastPaymentSession({
+          attemptId: livePayment.id,
+          orderId: created.id,
+          items: draft.itemSnapshots,
+          email: draft.email,
+        });
+        showToast("Your order has been recovered and confirmed!");
+        completeOrder(created, livePayment.id);
+      } catch {
+        // Keep autoRecoverOrderRef set so we don't spam writes; user can refresh to retry
+      } finally {
+        setRecoveringOrder(false);
+      }
+    })();
+  }, [user, livePayment, order, recoveringOrder, products, completeOrder, showToast]);
 
   const items = useMemo(() => {
     if (order && Array.isArray(order.items) && order.items.length > 0) {

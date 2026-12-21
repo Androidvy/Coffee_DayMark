@@ -2,6 +2,7 @@ import {
   applyCors,
   buildRazorpayAuthHeader,
   extractSafeRazorpayPaymentDetails,
+  fetchWithTimeoutAndRetry,
   getRazorpayConfig,
   readJsonBody,
   sanitizeFailureReason,
@@ -22,6 +23,9 @@ interface RazorpayPaymentEntity {
   currency?: string;
   status?: string;
   method?: string;
+  email?: string;
+  contact?: string;
+  created_at?: number;
   vpa?: string;
   bank?: string;
   wallet?: string;
@@ -92,9 +96,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     let selected: RazorpayPaymentEntity | null = null;
 
     if (PAYMENT_ID_RE.test(paymentId)) {
-      const resp = await fetch(
+      const resp = await fetchWithTimeoutAndRetry(
         `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
-        { method: "GET", headers: { Authorization: authHeader } }
+        { method: "GET", headers: { Authorization: authHeader } },
+        { timeoutMs: 12_000, retries: 2, retryDelaysMs: [500, 1200] }
       );
       if (!resp.ok) {
         const errBody = (await resp.json().catch(() => ({}))) as { error?: { description?: string } };
@@ -105,9 +110,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       }
       selected = (await resp.json().catch(() => null)) as RazorpayPaymentEntity | null;
     } else {
-      const resp = await fetch(
+      const resp = await fetchWithTimeoutAndRetry(
         `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpayOrderId)}/payments`,
-        { method: "GET", headers: { Authorization: authHeader } }
+        { method: "GET", headers: { Authorization: authHeader } },
+        { timeoutMs: 12_000, retries: 2, retryDelaysMs: [500, 1200] }
       );
       if (!resp.ok) {
         const errBody = (await resp.json().catch(() => ({}))) as { error?: { description?: string } };
@@ -121,9 +127,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
       if (items.length === 0) {
         // Check order ownership before returning pending state
-        const orderResp = await fetch(
+        const orderResp = await fetchWithTimeoutAndRetry(
           `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpayOrderId)}`,
-          { method: "GET", headers: { Authorization: authHeader } }
+          { method: "GET", headers: { Authorization: authHeader } },
+          { timeoutMs: 12_000, retries: 1, retryDelaysMs: [500] }
         );
         const orderData = (await orderResp.json().catch(() => ({}))) as {
           notes?: Record<string, unknown>;
@@ -175,6 +182,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     const normalizedStatus = isSuccess ? "Success" : isFailed ? "Failed" : "Pending";
     const safeDetails = extractSafeRazorpayPaymentDetails(selected);
 
+    const noteEmail = typeof selected.notes?.email === "string" ? selected.notes.email.trim() : "";
+    const resolvedEmail = String(selected.email || noteEmail || "").trim().slice(0, 160);
+    const createdAtIso =
+      typeof selected.created_at === "number" && Number.isFinite(selected.created_at)
+        ? new Date(selected.created_at * 1000).toISOString()
+        : "";
+
     sendJson(res, 200, {
       verified: isSuccess,
       status: normalizedStatus,
@@ -187,7 +201,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       transactionRef: safeDetails.transactionRef,
       amountInRupees:
         typeof selected.amount === "number" ? Math.round(selected.amount) / 100 : null,
-      currency: "INR",
+      currency: String(selected.currency || "INR").toUpperCase(),
+      customerEmail: isBootstrapAdmin || !resolvedEmail ? resolvedEmail : caller.email,
+      noteUserId: isBootstrapAdmin || noteUid === caller.uid ? noteUid : "",
+      paymentCreatedAt: createdAtIso,
       failureReason: isFailed
         ? sanitizeFailureReason(
             selected.error_description || selected.error_reason || "Payment declined by gateway."
@@ -197,9 +214,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       mode: config.mode,
       checkedAt: new Date().toISOString(),
     });
-  } catch {
-    sendJson(res, 502, {
-      error: "Unable to reach Razorpay servers right now. Please retry shortly.",
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    sendJson(res, isAbort ? 504 : 502, {
+      error: isAbort
+        ? "Razorpay status check timed out. Please retry shortly."
+        : "Unable to reach Razorpay servers right now. Please retry shortly.",
+      retryable: true,
     });
   }
 }

@@ -10,6 +10,7 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
 } from "firebase/firestore";
 import {
   mapGatewayToPaymentStatus,
@@ -313,6 +314,10 @@ export interface GatewayStatusCheckResult {
   methodProvider: string;
   transactionRef: string;
   amountInRupees: number | null;
+  currency?: string;
+  customerEmail?: string;
+  noteUserId?: string;
+  paymentCreatedAt?: string;
   failureReason: string;
   failureCode: string;
   mode: "test" | "live";
@@ -323,17 +328,25 @@ export async function checkRazorpayPaymentStatusApi(
   idToken: string,
   params: { paymentId?: string; razorpayOrderId?: string }
 ): Promise<GatewayStatusCheckResult> {
-  const resp = await fetch("/api/razorpay/check-status", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      paymentId: params.paymentId || "",
-      razorpayOrderId: params.razorpayOrderId || "",
-    }),
-  });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 16_000);
+  let resp: Response;
+  try {
+    resp = await fetch("/api/razorpay/check-status", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        paymentId: params.paymentId || "",
+        razorpayOrderId: params.razorpayOrderId || "",
+      }),
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timer);
+  }
 
   const data = (await resp.json().catch(() => ({}))) as Partial<GatewayStatusCheckResult> & {
     error?: string;
@@ -359,6 +372,10 @@ export async function checkRazorpayPaymentStatusApi(
     methodProvider: clampStr(data.methodProvider, 60),
     transactionRef: sanitizeTransactionRef(data.transactionRef),
     amountInRupees: typeof data.amountInRupees === "number" ? data.amountInRupees : null,
+    currency: typeof data.currency === "string" ? data.currency : "INR",
+    customerEmail: typeof data.customerEmail === "string" ? data.customerEmail : "",
+    noteUserId: typeof data.noteUserId === "string" ? data.noteUserId : "",
+    paymentCreatedAt: typeof data.paymentCreatedAt === "string" ? data.paymentCreatedAt : "",
     failureReason: sanitizePaymentFailureReason(data.failureReason),
     failureCode: clampStr(data.failureCode, 64),
     mode: data.mode === "live" ? "live" : "test",
@@ -520,6 +537,141 @@ export async function reconcilePendingPaymentForCustomer(
   };
 }
 
+export async function upsertVerifiedPaymentAttemptAdmin(input: {
+  existingAttemptId?: string;
+  paymentId: string;
+  razorpayOrderId: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerEmail: string;
+  customerName: string;
+  amount: number;
+  method: PaymentMethodLabel;
+  paymentMethodDetail?: string;
+  methodProvider?: string;
+  transactionRef?: string;
+  rawGatewayStatus: PaymentGatewayStatus;
+  mode: "test" | "live";
+}): Promise<PaymentRecord> {
+  const safePaymentId = sanitizePaymentId(input.paymentId);
+  const safeRzpOrderId = sanitizeRazorpayOrderId(input.razorpayOrderId);
+  if (!safePaymentId || !safeRzpOrderId) {
+    throw new Error("Verified Razorpay Payment ID and Order ID are required.");
+  }
+
+  let targetId =
+    input.existingAttemptId && SAFE_ID_RE.test(input.existingAttemptId)
+      ? input.existingAttemptId
+      : "";
+
+  if (!targetId) {
+    try {
+      const byPaySnap = await getDocs(
+        query(collection(db, "payments"), where("paymentId", "==", safePaymentId), limit(1))
+      );
+      if (!byPaySnap.empty) {
+        targetId = byPaySnap.docs[0].id;
+      } else {
+        const byOrderSnap = await getDocs(
+          query(
+            collection(db, "payments"),
+            where("razorpayOrderId", "==", safeRzpOrderId),
+            limit(5)
+          )
+        );
+        const unlinked = byOrderSnap.docs.find((d) => {
+          const data = d.data();
+          return !data.orderId && (data.paymentId === safePaymentId || !data.paymentId);
+        });
+        if (unlinked) targetId = unlinked.id;
+      }
+    } catch {
+      /* fallback to deterministic record ID */
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const baseFields = {
+    paymentId: safePaymentId,
+    orderId: sanitizeSafeId(input.orderId),
+    orderNumber: clampStr(input.orderNumber, 24),
+    razorpayOrderId: safeRzpOrderId,
+    customerId: clampStr(input.customerId, 128),
+    customerEmail: clampStr(input.customerEmail, 160),
+    customerName: clampStr(input.customerName, 120),
+    amount: Math.max(0, Math.min(550000, Math.round(Number(input.amount) * 100) / 100 || 0)),
+    currency: "INR" as const,
+    method: normalizePaymentMethodLabel(input.method),
+    status: "Success" as const,
+    rawGatewayStatus: normalizeGatewayStatus(input.rawGatewayStatus),
+    failureReason: "",
+    failureCode: "",
+    verificationSource: "razorpay_status_check" as const,
+    verified: true,
+    mode: input.mode,
+    paymentMethodDetail: clampStr(input.paymentMethodDetail, 60),
+    methodProvider: clampStr(input.methodProvider, 60),
+    transactionRef: sanitizeTransactionRef(input.transactionRef),
+  };
+
+  if (targetId) {
+    const path = `payments/${targetId}`;
+    try {
+      await updateDoc(doc(db, "payments", targetId), {
+        paymentId: baseFields.paymentId,
+        orderId: baseFields.orderId,
+        orderNumber: baseFields.orderNumber,
+        method: baseFields.method,
+        status: baseFields.status,
+        rawGatewayStatus: baseFields.rawGatewayStatus,
+        failureReason: "",
+        failureCode: "",
+        verificationSource: baseFields.verificationSource,
+        verified: true,
+        mode: baseFields.mode,
+        paymentMethodDetail: baseFields.paymentMethodDetail,
+        methodProvider: baseFields.methodProvider,
+        transactionRef: baseFields.transactionRef,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        id: targetId,
+        ...baseFields,
+        attemptNumber: 1,
+        lastWebhookEventId: "",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  const newId = `payrec-${safePaymentId.replace(/^pay_/, "")}`.slice(0, 64);
+  const path = `payments/${newId}`;
+  try {
+    await setDoc(doc(db, "payments", newId), {
+      id: newId,
+      ...baseFields,
+      attemptNumber: 1,
+      lastWebhookEventId: "",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id: newId,
+      ...baseFields,
+      attemptNumber: 1,
+      lastWebhookEventId: "",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
 export interface AttemptedOrderItemSnapshot {
   id: string;
   name: string;
@@ -566,3 +718,92 @@ export function loadLastPaymentSession(): LastPaymentSession | null {
   }
 }
 
+export interface PendingPaymentRecoveryRecord {
+  attemptId: string;
+  uid: string;
+  razorpayOrderId: string;
+  razorpayPaymentId?: string;
+  amountInRupees: number;
+  paymentOption: "upi" | "card";
+  mode: "test" | "live";
+  email: string;
+  phone?: string;
+  address: {
+    firstName: string;
+    lastName: string;
+    address: string;
+    apartment?: string;
+    city: string;
+    state: string;
+    postal: string;
+  };
+  items: Array<{ id: string; qty: number }>;
+  itemSnapshots: AttemptedOrderItemSnapshot[];
+  discountCode?: string;
+  selectedCourierId?: string;
+  createdAt: string;
+}
+
+const PENDING_RECOVERY_KEY = "daymark-pending-payment-recovery";
+
+function readRecoveryMap(): Record<string, PendingPaymentRecoveryRecord> {
+  try {
+    const raw = window.localStorage.getItem(PENDING_RECOVERY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, PendingPaymentRecoveryRecord>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRecoveryMap(map: Record<string, PendingPaymentRecoveryRecord>): void {
+  try {
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(PENDING_RECOVERY_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_RECOVERY_KEY, JSON.stringify(map));
+    }
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export function savePendingPaymentRecovery(record: PendingPaymentRecoveryRecord): void {
+  if (!record.uid || !SAFE_ID_RE.test(record.attemptId)) return;
+  const map = readRecoveryMap();
+  map[record.uid] = record;
+  writeRecoveryMap(map);
+}
+
+export function loadPendingPaymentRecovery(uid: string): PendingPaymentRecoveryRecord | null {
+  if (!uid) return null;
+  const map = readRecoveryMap();
+  const entry = map[uid];
+  if (!entry || entry.uid !== uid || !SAFE_ID_RE.test(entry.attemptId)) return null;
+  if (!entry.razorpayOrderId && !entry.razorpayPaymentId) return null;
+  if (!Array.isArray(entry.items) || entry.items.length === 0) return null;
+  return entry;
+}
+
+export function updatePendingPaymentRecovery(
+  uid: string,
+  patch: Partial<Pick<PendingPaymentRecoveryRecord, "razorpayPaymentId" | "razorpayOrderId" | "attemptId">>
+): void {
+  if (!uid) return;
+  const map = readRecoveryMap();
+  const existing = map[uid];
+  if (!existing) return;
+  map[uid] = { ...existing, ...patch };
+  writeRecoveryMap(map);
+}
+
+export function clearPendingPaymentRecovery(uid: string): void {
+  if (!uid) return;
+  const map = readRecoveryMap();
+  if (!(uid in map)) return;
+  delete map[uid];
+  writeRecoveryMap(map);
+}

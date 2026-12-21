@@ -91,6 +91,7 @@ export function AdminPaymentsSection({
   onSelectPayment,
   onReconcilePayment,
   onVerifyPending,
+  onOpenRecovery,
   onRefresh,
 }: {
   payments: PaymentRecord[];
@@ -100,6 +101,7 @@ export function AdminPaymentsSection({
   onSelectPayment: (payment: PaymentRecord) => void;
   onReconcilePayment: (payment: PaymentRecord) => Promise<void>;
   onVerifyPending?: () => Promise<void>;
+  onOpenRecovery?: () => void;
   onRefresh: () => void;
 }) {
   const [search, setSearch] = useState("");
@@ -175,6 +177,15 @@ export function AdminPaymentsSection({
           </p>
         </div>
         <div className="admin-toolbar-controls">
+          {onOpenRecovery && (
+            <button
+              type="button"
+              className="acct-btn acct-btn-outline"
+              onClick={onOpenRecovery}
+            >
+              <span>Recover Payment</span>
+            </button>
+          )}
           {onVerifyPending && summary.pendingCount > 0 && (
             <button
               type="button"

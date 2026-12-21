@@ -99,12 +99,14 @@ export function AdminPaymentDetailModal({
   onClose,
   onReconcile,
   onViewOrder,
+  onRecoverPayment,
   reconciling = false,
 }: {
   payment: PaymentRecord;
   onClose: () => void;
   onReconcile: (payment: PaymentRecord) => Promise<void>;
   onViewOrder?: (orderId: string) => void;
+  onRecoverPayment?: (payment: PaymentRecord) => void;
   reconciling?: boolean;
 }) {
   useEffect(() => {
@@ -281,6 +283,16 @@ export function AdminPaymentDetailModal({
               >
                 <ReceiptText size={15} aria-hidden="true" />
                 <span>View linked order</span>
+              </button>
+            )}
+            {!payment.orderId && payment.mode !== "cod" && payment.paymentId && onRecoverPayment && (
+              <button
+                type="button"
+                className="btn-pill btn-pill-outline"
+                onClick={() => onRecoverPayment(payment)}
+              >
+                <ShieldCheck size={15} aria-hidden="true" />
+                <span>Recover &amp; Link Order</span>
               </button>
             )}
             <div className="flex flex-wrap gap-2 ml-auto">

@@ -2,6 +2,7 @@ import {
   applyCors,
   buildRazorpayAuthHeader,
   extractSafeRazorpayPaymentDetails,
+  fetchWithTimeoutAndRetry,
   getRazorpayConfig,
   readJsonBody,
   sendJson,
@@ -65,14 +66,15 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   try {
-    const rzpResp = await fetch(
+    const rzpResp = await fetchWithTimeoutAndRetry(
       `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
       {
         method: "GET",
         headers: {
           Authorization: buildRazorpayAuthHeader(config.keyId, config.keySecret),
         },
-      }
+      },
+      { timeoutMs: 12_000, retries: 2, retryDelaysMs: [500, 1200] }
     );
 
     const payment = (await rzpResp.json().catch(() => ({}))) as {
@@ -85,6 +87,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       vpa?: string;
       bank?: string;
       wallet?: string;
+      created_at?: number;
       card?: { type?: string; network?: string };
       upi?: { vpa?: string };
       acquirer_data?: {
@@ -102,6 +105,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     if (!rzpResp.ok || !payment.id) {
       sendJson(res, 502, {
         verified: false,
+        pending: true,
+        retryable: true,
         rawStatus: "pending",
         error: payment.error?.description || "Could not verify payment status with Razorpay.",
       });
@@ -175,12 +180,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       transactionRef: safeDetails.transactionRef,
       amount: payment.amount,
       mode: config.mode,
+      createdAt:
+        typeof payment.created_at === "number" && Number.isFinite(payment.created_at)
+          ? new Date(payment.created_at * 1000).toISOString()
+          : undefined,
     });
-  } catch {
-    sendJson(res, 502, {
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    sendJson(res, isAbort ? 504 : 502, {
       verified: false,
+      pending: true,
+      retryable: true,
       rawStatus: "pending",
-      error: "Unable to confirm payment with Razorpay right now. Please try again.",
+      error: isAbort
+        ? "Razorpay verification request timed out. Please retry status check."
+        : "Unable to confirm payment with Razorpay right now. Please try again.",
     });
   }
 }

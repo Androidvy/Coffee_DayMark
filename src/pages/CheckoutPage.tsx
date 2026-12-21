@@ -33,7 +33,9 @@ import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import {
+  deriveRazorpayOrderDocId,
   fetchUserAddresses,
+  findExistingOrderByRazorpayPaymentId,
   saveUserAddress,
   type CustomerAddress,
 } from "../services/firebaseStore";
@@ -43,14 +45,21 @@ import { calculateShippingApi, submitOrderApi } from "../services/shippingApi";
 import {
   fetchRazorpayStatus,
   openRazorpayPaymentFlow,
+  type RazorpayFlowError,
   type RazorpayStatusResponse,
 } from "../services/razorpayClient";
 import {
+  checkRazorpayPaymentStatusApi,
+  clearPendingPaymentRecovery,
   createPaymentAttempt,
   generatePaymentAttemptId,
   linkPaymentAttemptToOrder,
+  loadPendingPaymentRecovery,
   saveLastPaymentSession,
+  savePendingPaymentRecovery,
   updatePaymentAttemptOutcome,
+  updatePendingPaymentRecovery,
+  type PendingPaymentRecoveryRecord,
 } from "../services/paymentStore";
 import {
   AuthSessionError,
@@ -147,6 +156,10 @@ export function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitStage, setSubmitStage] = useState<"idle" | "paying" | "saving">("idle");
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitErrorPaymentId, setSubmitErrorPaymentId] = useState<string>("");
+  const [pendingRecovery, setPendingRecovery] = useState<PendingPaymentRecoveryRecord | null>(null);
+  const [recoveringPayment, setRecoveringPayment] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [razorpayStatus, setRazorpayStatus] = useState<RazorpayStatusResponse>({
     configured: false,
     mode: null,
@@ -154,6 +167,7 @@ export function CheckoutPage() {
   });
   const submitLockRef = useRef(false);
   const orderCompletedRef = useRef(false);
+  const autoRecoveryRanUidRef = useRef<string | null>(null);
   const idempotencyOrderIdRef = useRef<string>(
     `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   );
@@ -163,12 +177,13 @@ export function CheckoutPage() {
   // including real-time removals (drawer/other tabs) and page refreshes on /checkout.
   useEffect(() => {
     if (!cartReady) return;
-    if (orderCompletedRef.current || submitLockRef.current || submitting) return;
+    if (orderCompletedRef.current || submitLockRef.current || submitting || recoveringPayment) return;
+    if (pendingRecovery) return;
     if (empty) {
       closeDrawer();
       navigate("/cart", { replace: true });
     }
-  }, [cartReady, empty, submitting, closeDrawer, navigate]);
+  }, [cartReady, empty, submitting, recoveringPayment, pendingRecovery, closeDrawer, navigate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -179,6 +194,167 @@ export function CheckoutPage() {
       cancelled = true;
     };
   }, []);
+
+  const attemptRecoverPendingPayment = async (
+    record: PendingPaymentRecoveryRecord,
+    manual = false
+  ) => {
+    if (!user || !isVerified || recoveringPayment) return;
+    setRecoveringPayment(true);
+    setRecoveryNotice(null);
+    try {
+      // 1. Check if an order already exists for this payment ID (prevents duplicate orders)
+      if (record.razorpayPaymentId) {
+        const existingOrder = await findExistingOrderByRazorpayPaymentId(
+          user.uid,
+          record.razorpayPaymentId
+        );
+        if (existingOrder) {
+          await linkPaymentAttemptToOrder(
+            record.attemptId,
+            existingOrder.id,
+            existingOrder.orderNumber
+          ).catch(() => undefined);
+          saveLastPaymentSession({
+            attemptId: record.attemptId,
+            orderId: existingOrder.id,
+            items: record.itemSnapshots,
+            email: record.email,
+          });
+          clearPendingPaymentRecovery(user.uid);
+          setPendingRecovery(null);
+          orderCompletedRef.current = true;
+          completeOrder(existingOrder, record.attemptId);
+          return;
+        }
+      }
+
+      // 2. Verify authoritative status with Razorpay API
+      const idToken = await user.getIdToken(true);
+      const checked = await checkRazorpayPaymentStatusApi(idToken, {
+        paymentId: record.razorpayPaymentId,
+        razorpayOrderId: record.razorpayOrderId,
+      });
+
+      if (checked.verified && checked.status === "Success" && checked.paymentId) {
+        const verifiedPayId = checked.paymentId;
+        const verifiedRzpOrderId = checked.razorpayOrderId || record.razorpayOrderId;
+        await updatePaymentAttemptOutcome(record.attemptId, {
+          paymentId: verifiedPayId,
+          method: checked.method,
+          paymentMethodDetail: checked.paymentMethodDetail,
+          methodProvider: checked.methodProvider,
+          transactionRef: checked.transactionRef,
+          status: "Success",
+          rawGatewayStatus:
+            checked.rawGatewayStatus === "authorized" ? "authorized" : "captured",
+          verificationSource: "razorpay_status_check",
+          verified: true,
+          mode: checked.mode,
+        }).catch(() => undefined);
+
+        const existingAfterCheck = await findExistingOrderByRazorpayPaymentId(
+          user.uid,
+          verifiedPayId
+        );
+        const orderRecord =
+          existingAfterCheck ||
+          (await submitOrderApi({
+            uid: user.uid,
+            email: record.email,
+            phone: record.phone,
+            address: record.address,
+            items: record.items,
+            discountCode: record.discountCode,
+            paymentMethod: "prepaid",
+            paymentOption: record.paymentOption,
+            selectedCourierId: record.selectedCourierId,
+            products,
+            razorpayOrderId: verifiedRzpOrderId,
+            razorpayPaymentId: verifiedPayId,
+            razorpayMode: checked.mode,
+            idempotencyOrderId: deriveRazorpayOrderDocId(verifiedPayId),
+          }));
+
+        await linkPaymentAttemptToOrder(
+          record.attemptId,
+          orderRecord.id,
+          orderRecord.orderNumber
+        ).catch(() => undefined);
+
+        saveLastPaymentSession({
+          attemptId: record.attemptId,
+          orderId: orderRecord.id,
+          items: record.itemSnapshots,
+          email: record.email,
+        });
+        clearPendingPaymentRecovery(user.uid);
+        setPendingRecovery(null);
+        setSubmitError(null);
+        setSubmitErrorPaymentId("");
+        orderCompletedRef.current = true;
+        showToast("Payment verified and order recovered!");
+        completeOrder(orderRecord, record.attemptId);
+        return;
+      }
+
+      if (checked.status === "Failed") {
+        await updatePaymentAttemptOutcome(record.attemptId, {
+          paymentId: checked.paymentId || record.razorpayPaymentId,
+          method: checked.method,
+          paymentMethodDetail: checked.paymentMethodDetail,
+          methodProvider: checked.methodProvider,
+          transactionRef: checked.transactionRef,
+          status: "Failed",
+          rawGatewayStatus: "failed",
+          failureReason: checked.failureReason || "Payment declined by Razorpay.",
+          failureCode: checked.failureCode || "payment_failed",
+          verificationSource: "razorpay_status_check",
+          verified: false,
+        }).catch(() => undefined);
+        clearPendingPaymentRecovery(user.uid);
+        setPendingRecovery(null);
+        setSubmitError(null);
+        setSubmitErrorPaymentId("");
+        if (manual) {
+          showToast("Previous payment did not succeed. You can safely try again.");
+        }
+        return;
+      }
+
+      if (checked.paymentId && checked.paymentId !== record.razorpayPaymentId) {
+        updatePendingPaymentRecovery(user.uid, { razorpayPaymentId: checked.paymentId });
+        setPendingRecovery({ ...record, razorpayPaymentId: checked.paymentId });
+      }
+      if (manual) {
+        setRecoveryNotice(
+          "Payment is still awaiting confirmation from Razorpay. Do not pay again—check back shortly."
+        );
+      }
+    } catch (err) {
+      if (manual) {
+        setRecoveryNotice(
+          err instanceof Error
+            ? err.message
+            : "Could not verify your previous payment right now. Do not pay again—please retry shortly."
+        );
+      }
+    } finally {
+      setRecoveringPayment(false);
+    }
+  };
+
+  // Automatically check for an unrecovered Razorpay payment when a verified user lands on /checkout
+  useEffect(() => {
+    if (!user || !isVerified || products.length === 0) return;
+    const saved = loadPendingPaymentRecovery(user.uid);
+    if (!saved) return;
+    setPendingRecovery(saved);
+    if (autoRecoveryRanUidRef.current === `${user.uid}:${saved.attemptId}`) return;
+    autoRecoveryRanUidRef.current = `${user.uid}:${saved.attemptId}`;
+    void attemptRecoverPendingPayment(saved, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid, isVerified, products.length]);
 
   // Hydrate contact & saved addresses once per verified signed-in user
   useEffect(() => {
@@ -457,9 +633,14 @@ export function CheckoutPage() {
 
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (submitLockRef.current || submitting) return;
+    if (submitLockRef.current || submitting || recoveringPayment) return;
 
     setSubmitError(null);
+    setSubmitErrorPaymentId("");
+    if (pendingRecovery?.razorpayPaymentId) {
+      await attemptRecoverPendingPayment(pendingRecovery, true);
+      return;
+    }
     if (empty) {
       setSubmitError("Your shopping bag is empty. Add coffee before placing an order.");
       return;
@@ -527,6 +708,7 @@ export function CheckoutPage() {
 
         const paymentResult = await openRazorpayPaymentFlow({
           idToken,
+          getFreshIdToken: () => authCheck.user.getIdToken(true),
           amountInRupees: finalTotal,
           receipt: `dm-${Date.now().toString(36)}`,
           paymentOption,
@@ -536,6 +718,31 @@ export function CheckoutPage() {
           description: `${itemCount} DAYMARK coffee item${itemCount === 1 ? "" : "s"}`,
           callbacks: {
             onAttemptCreated: async ({ razorpayOrderId, amountInRupees, mode, method }) => {
+              const recoveryDraft: PendingPaymentRecoveryRecord = {
+                attemptId,
+                uid: authCheck.user.uid,
+                razorpayOrderId,
+                amountInRupees,
+                paymentOption: paymentOption === "card" ? "card" : "upi",
+                mode,
+                email: form.email.trim(),
+                phone: form.phone.trim() || undefined,
+                address: {
+                  firstName: form.firstName.trim(),
+                  lastName: form.lastName.trim(),
+                  address: form.address.trim(),
+                  apartment: form.apartment.trim() || undefined,
+                  city: form.city.trim(),
+                  state: form.state.trim(),
+                  postal: cleanPostal,
+                },
+                items: itemPayload,
+                itemSnapshots: attemptedItemsSnapshot,
+                discountCode: appliedPromo || undefined,
+                selectedCourierId: selectedCourierId || undefined,
+                createdAt: new Date().toISOString(),
+              };
+              savePendingPaymentRecovery(recoveryDraft);
               await createPaymentAttempt({
                 attemptId,
                 razorpayOrderId,
@@ -561,6 +768,7 @@ export function CheckoutPage() {
               methodProvider,
               transactionRef,
             }) => {
+              clearPendingPaymentRecovery(authCheck.user.uid);
               await updatePaymentAttemptOutcome(attemptId, {
                 paymentId,
                 method: normalizePaymentMethodLabel(method),
@@ -577,6 +785,7 @@ export function CheckoutPage() {
               });
             },
             onAttemptPending: async ({
+              razorpayOrderId,
               paymentId,
               rawGatewayStatus,
               method,
@@ -584,6 +793,10 @@ export function CheckoutPage() {
               methodProvider,
               transactionRef,
             }) => {
+              updatePendingPaymentRecovery(authCheck.user.uid, {
+                razorpayOrderId,
+                razorpayPaymentId: paymentId,
+              });
               await updatePaymentAttemptOutcome(attemptId, {
                 paymentId,
                 method: normalizePaymentMethodLabel(method),
@@ -597,6 +810,10 @@ export function CheckoutPage() {
               });
             },
             onAttemptVerified: async (verified) => {
+              updatePendingPaymentRecovery(authCheck.user.uid, {
+                razorpayOrderId: verified.orderId,
+                razorpayPaymentId: verified.paymentId,
+              });
               await updatePaymentAttemptOutcome(attemptId, {
                 paymentId: verified.paymentId,
                 method: normalizePaymentMethodLabel(verified.method),
@@ -611,9 +828,17 @@ export function CheckoutPage() {
               });
             },
           },
-        }).catch((payErr) => {
-          const payState = (payErr as { paymentState?: string })?.paymentState;
+        }).catch((payErr: RazorpayFlowError) => {
+          const payState = payErr?.paymentState;
           if (activePaymentAttemptId && (payState === "failed" || payState === "pending")) {
+            if (payState === "pending") {
+              updatePendingPaymentRecovery(authCheck.user.uid, {
+                razorpayPaymentId: payErr.paymentId,
+                razorpayOrderId: payErr.razorpayOrderId,
+              });
+              const updatedDraft = loadPendingPaymentRecovery(authCheck.user.uid);
+              if (updatedDraft) setPendingRecovery(updatedDraft);
+            }
             saveLastPaymentSession({
               attemptId: activePaymentAttemptId,
               items: attemptedItemsSnapshot,
@@ -647,30 +872,54 @@ export function CheckoutPage() {
         }).catch(() => undefined);
       }
 
-      const orderRecord = await submitOrderApi({
-        uid: authCheck.user.uid,
-        email: form.email.trim(),
-        phone: form.phone.trim() || undefined,
-        address: {
-          firstName: form.firstName.trim(),
-          lastName: form.lastName.trim(),
-          address: form.address.trim(),
-          apartment: form.apartment.trim() || undefined,
-          city: form.city.trim(),
-          state: form.state.trim(),
-          postal: cleanPostal,
-        },
-        items: itemPayload,
-        discountCode: appliedPromo || undefined,
-        paymentMethod,
-        paymentOption,
-        selectedCourierId: selectedCourierId || undefined,
-        products,
-        razorpayOrderId: verifiedRazorpay?.orderId,
-        razorpayPaymentId: verifiedRazorpay?.paymentId,
-        razorpayMode: verifiedRazorpay?.mode,
-        idempotencyOrderId: idempotencyOrderIdRef.current,
-      });
+      const deterministicOrderId = verifiedRazorpay
+        ? deriveRazorpayOrderDocId(verifiedRazorpay.paymentId)
+        : idempotencyOrderIdRef.current;
+
+      let orderRecord;
+      try {
+        orderRecord = await submitOrderApi({
+          uid: authCheck.user.uid,
+          email: form.email.trim(),
+          phone: form.phone.trim() || undefined,
+          address: {
+            firstName: form.firstName.trim(),
+            lastName: form.lastName.trim(),
+            address: form.address.trim(),
+            apartment: form.apartment.trim() || undefined,
+            city: form.city.trim(),
+            state: form.state.trim(),
+            postal: cleanPostal,
+          },
+          items: itemPayload,
+          discountCode: appliedPromo || undefined,
+          paymentMethod,
+          paymentOption,
+          selectedCourierId: selectedCourierId || undefined,
+          products,
+          razorpayOrderId: verifiedRazorpay?.orderId,
+          razorpayPaymentId: verifiedRazorpay?.paymentId,
+          razorpayMode: verifiedRazorpay?.mode,
+          idempotencyOrderId: deterministicOrderId || idempotencyOrderIdRef.current,
+        });
+      } catch (orderErr) {
+        if (verifiedRazorpay && activePaymentAttemptId) {
+          const savedDraft = loadPendingPaymentRecovery(authCheck.user.uid);
+          if (savedDraft) setPendingRecovery(savedDraft);
+          setSubmitErrorPaymentId(verifiedRazorpay.paymentId);
+          setSubmitError(
+            `Payment ${verifiedRazorpay.paymentId} was captured, but saving your order timed out. Do not pay again—click below to finish creating your order.`
+          );
+          saveLastPaymentSession({
+            attemptId: activePaymentAttemptId,
+            items: attemptedItemsSnapshot,
+            email: form.email.trim(),
+          });
+          showToast("Payment captured! Finishing order recovery…");
+          return;
+        }
+        throw orderErr;
+      }
 
       let finalAttemptId = activePaymentAttemptId || undefined;
       if (activePaymentAttemptId) {
@@ -712,12 +961,15 @@ export function CheckoutPage() {
         });
       }
 
+      clearPendingPaymentRecovery(authCheck.user.uid);
+      setPendingRecovery(null);
       orderCompletedRef.current = true;
       paymentAttemptCountRef.current = 0;
       idempotencyOrderIdRef.current = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       completeOrder(orderRecord, finalAttemptId);
     } catch (err) {
-      const payState = (err as { paymentState?: string })?.paymentState;
+      const flowErr = err as RazorpayFlowError;
+      const payState = flowErr?.paymentState;
       if (payState === "failed" || payState === "pending") {
         // Customer has already been routed to the dedicated Payment Failed / Pending screen
         return;
@@ -740,6 +992,7 @@ export function CheckoutPage() {
           ? err.message
           : "We couldn't complete your order right now. Your details are saved—please try again.";
       setSubmitError(msg);
+      if (flowErr?.paymentId) setSubmitErrorPaymentId(flowErr.paymentId);
       showToast(msg);
     } finally {
       submitLockRef.current = false;
@@ -966,9 +1219,11 @@ export function CheckoutPage() {
     </>
   );
 
-  const showStickyBar = cartReady && !empty;
+  const showStickyBar = cartReady && !empty && !pendingRecovery;
   const isSubmitDisabled =
     submitting ||
+    recoveringPayment ||
+    Boolean(pendingRecovery?.razorpayPaymentId) ||
     stockIssues.length > 0 ||
     !user ||
     !isVerified ||
@@ -1094,6 +1349,58 @@ export function CheckoutPage() {
             <div className="ck-grid-v2">
               {/* LEFT: Form Cards */}
               <div className="ck-form-col">
+                {pendingRecovery && (
+                  <div className="ck-alert-v2 is-info mb-5" role="status">
+                    <ShieldCheck size={20} className="shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="flex-1 min-w-0">
+                      <strong>
+                        {pendingRecovery.razorpayPaymentId
+                          ? `Previous payment detected (${pendingRecovery.razorpayPaymentId})`
+                          : "Previous payment awaiting verification"}
+                      </strong>
+                      <p className="mt-1 mb-2">
+                        We saved your checkout details for {formatPrice(pendingRecovery.amountInRupees)}. Do not pay again until we finish verifying this payment with Razorpay.
+                      </p>
+                      {recoveryNotice && (
+                        <p className="mt-1 mb-2 text-xs opacity-85">{recoveryNotice}</p>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className="btn-pill btn-pill-dark"
+                          disabled={recoveringPayment}
+                          onClick={() => void attemptRecoverPendingPayment(pendingRecovery, true)}
+                        >
+                          {recoveringPayment ? (
+                            <Loader2 size={14} className="admin-spin" aria-hidden="true" />
+                          ) : (
+                            <RefreshCw size={14} aria-hidden="true" />
+                          )}
+                          <span>
+                            {recoveringPayment
+                              ? "Verifying with Razorpay…"
+                              : "Verify & Recover Existing Payment"}
+                          </span>
+                        </button>
+                        {!pendingRecovery.razorpayPaymentId && user && (
+                          <button
+                            type="button"
+                            className="btn-pill btn-pill-outline"
+                            disabled={recoveringPayment}
+                            onClick={() => {
+                              clearPendingPaymentRecovery(user.uid);
+                              setPendingRecovery(null);
+                              setRecoveryNotice(null);
+                            }}
+                          >
+                            Payment wasn&apos;t completed
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {stockIssues.length > 0 && (
                   <div className="ck-alert-v2 is-error mb-5" role="alert">
                     <AlertCircle size={20} className="shrink-0 mt-0.5" aria-hidden="true" />
@@ -1751,15 +2058,31 @@ export function CheckoutPage() {
                       <div className="flex-1 min-w-0">
                         <strong>Order could not be placed</strong>
                         <p className="mt-1 mb-2">{submitError}</p>
-                        <button
-                          type="button"
-                          className="btn-pill btn-pill-outline"
-                          disabled={submitting}
-                          onClick={() => void handleSubmit()}
-                        >
-                          <RefreshCw size={14} aria-hidden="true" />
-                          <span>Try again</span>
-                        </button>
+                        {submitErrorPaymentId && pendingRecovery ? (
+                          <button
+                            type="button"
+                            className="btn-pill btn-pill-dark"
+                            disabled={recoveringPayment}
+                            onClick={() => void attemptRecoverPendingPayment(pendingRecovery, true)}
+                          >
+                            {recoveringPayment ? (
+                              <Loader2 size={14} className="admin-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw size={14} aria-hidden="true" />
+                            )}
+                            <span>Verify &amp; Recover Existing Payment</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn-pill btn-pill-outline"
+                            disabled={submitting || recoveringPayment}
+                            onClick={() => void handleSubmit()}
+                          >
+                            <RefreshCw size={14} aria-hidden="true" />
+                            <span>Try again</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}

@@ -142,8 +142,43 @@ export async function fetchRazorpayStatus(): Promise<RazorpayStatusResponse> {
   }
 }
 
+export interface RazorpayFlowError extends Error {
+  paymentState?: "pending" | "failed" | "cancelled";
+  paymentId?: string;
+  razorpayOrderId?: string;
+}
+
+function createRazorpayFlowError(
+  message: string,
+  state: "pending" | "failed" | "cancelled",
+  meta?: { paymentId?: string; razorpayOrderId?: string }
+): RazorpayFlowError {
+  const err = new Error(message) as RazorpayFlowError;
+  err.paymentState = state;
+  if (meta?.paymentId) err.paymentId = meta.paymentId;
+  if (meta?.razorpayOrderId) err.razorpayOrderId = meta.razorpayOrderId;
+  return err;
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 15_000
+): Promise<{ resp: Response; data: Record<string, unknown> }> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { ...init, signal: controller.signal });
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    return { resp, data };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function openRazorpayPaymentFlow(params: {
   idToken: string;
+  getFreshIdToken?: () => Promise<string>;
   amountInRupees: number;
   receipt: string;
   paymentOption: "upi" | "card";
@@ -251,100 +286,238 @@ export async function openRazorpayPaymentFlow(params: {
       },
       handler: async (response: RazorpayHandlerResponse) => {
         if (settled) return;
-        try {
-          const verifyResp = await fetch("/api/razorpay/verify-payment", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${params.idToken}`,
-            },
-            body: JSON.stringify({
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-              expectedAmountInPaise,
-            }),
-          });
-          const verified = (await verifyResp.json().catch(() => ({}))) as Partial<VerifiedRazorpayPayment> & {
-            error?: string;
-            pending?: boolean;
-            rawStatus?: string;
-            failureReason?: string;
-            failureCode?: string;
-          };
-          if (!verifyResp.ok || !verified.verified || !verified.paymentId || !verified.orderId) {
-            settled = true;
-            if (verifyResp.status === 202 || verified.pending) {
+        const rzpPaymentId = response.razorpay_payment_id;
+        const rzpOrderId = response.razorpay_order_id || orderId;
+
+        let activeToken = params.idToken;
+        const retryDelays = [700, 1600, 3000];
+        let lastPendingMeta: {
+          rawStatus: "created" | "pending";
+          method?: string;
+          paymentMethodDetail?: string;
+          methodProvider?: string;
+          transactionRef?: string;
+        } = { rawStatus: "pending" };
+
+        const attemptVerify = async (): Promise<VerifiedRazorpayPayment | "failed" | "pending"> => {
+          for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+            try {
+              const { resp: verifyResp, data } = await fetchJsonWithTimeout(
+                "/api/razorpay/verify-payment",
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${activeToken}`,
+                  },
+                  body: JSON.stringify({
+                    razorpay_order_id: rzpOrderId,
+                    razorpay_payment_id: rzpPaymentId,
+                    razorpay_signature: response.razorpay_signature,
+                    expectedAmountInPaise,
+                  }),
+                },
+                16_000
+              );
+              const verified = data as Partial<VerifiedRazorpayPayment> & {
+                error?: string;
+                pending?: boolean;
+                retryable?: boolean;
+                rawStatus?: string;
+                failureReason?: string;
+                failureCode?: string;
+              };
+
+              if (verifyResp.ok && verified.verified && verified.paymentId && verified.orderId) {
+                return {
+                  verified: true,
+                  orderId: verified.orderId,
+                  paymentId: verified.paymentId,
+                  status: verified.status || "captured",
+                  method: verified.method || params.paymentOption,
+                  paymentMethodDetail: verified.paymentMethodDetail || "",
+                  methodProvider: verified.methodProvider || "",
+                  transactionRef: verified.transactionRef || "",
+                  amount: Number(verified.amount ?? expectedAmountInPaise),
+                  mode: verified.mode === "live" ? "live" : "test",
+                };
+              }
+
+              // Refresh expired Firebase ID token once if customer stayed in Razorpay popup for a while
+              if (verifyResp.status === 401 && params.getFreshIdToken && attempt === 0) {
+                try {
+                  activeToken = await params.getFreshIdToken();
+                  continue;
+                } catch {
+                  /* fall through to retry/pending */
+                }
+              }
+
+              const isTransient =
+                verifyResp.status === 408 ||
+                verifyResp.status === 429 ||
+                verifyResp.status >= 500 ||
+                Boolean(verified.retryable);
+
+              if (isTransient) {
+                lastPendingMeta = {
+                  rawStatus: verified.rawStatus === "created" ? "created" : "pending",
+                  method: verified.method || params.paymentOption,
+                  paymentMethodDetail: verified.paymentMethodDetail,
+                  methodProvider: verified.methodProvider,
+                  transactionRef: verified.transactionRef,
+                };
+                if (attempt < retryDelays.length) {
+                  await new Promise((r) => window.setTimeout(r, retryDelays[attempt]));
+                  continue;
+                }
+                return "pending";
+              }
+
+              if (verifyResp.status === 202 || verified.pending) {
+                lastPendingMeta = {
+                  rawStatus: verified.rawStatus === "created" ? "created" : "pending",
+                  method: verified.method || params.paymentOption,
+                  paymentMethodDetail: verified.paymentMethodDetail,
+                  methodProvider: verified.methodProvider,
+                  transactionRef: verified.transactionRef,
+                };
+                return "pending";
+              }
+
+              // Conclusive failure (400 mismatch, signature invalid, gateway failed)
+              const failMsg =
+                verified.error ||
+                "Payment could not be verified. If any amount was debited, contact support with your payment ID.";
               await Promise.resolve(
-                params.callbacks?.onAttemptPending?.({
-                  razorpayOrderId: orderId,
-                  paymentId: response.razorpay_payment_id,
-                  rawGatewayStatus: verified.rawStatus === "created" ? "created" : "pending",
+                params.callbacks?.onAttemptFailed?.({
+                  razorpayOrderId: rzpOrderId,
+                  paymentId: rzpPaymentId,
+                  failureReason: verified.failureReason || failMsg,
+                  failureCode: verified.failureCode || "verification_failed",
+                  rawGatewayStatus: "failed",
                   method: verified.method || params.paymentOption,
                   paymentMethodDetail: verified.paymentMethodDetail,
                   methodProvider: verified.methodProvider,
                   transactionRef: verified.transactionRef,
                 })
               ).catch(() => undefined);
-              const pendingErr = new Error(
-                `Payment (${response.razorpay_payment_id}) is still pending confirmation with Razorpay. Please check your order status before paying again.`
-              ) as Error & { paymentState?: string };
-              pendingErr.paymentState = "pending";
-              reject(pendingErr);
-              return;
+              settled = true;
+              reject(
+                createRazorpayFlowError(failMsg, "failed", {
+                  paymentId: rzpPaymentId,
+                  razorpayOrderId: rzpOrderId,
+                })
+              );
+              return "failed";
+            } catch {
+              if (attempt < retryDelays.length) {
+                await new Promise((r) => window.setTimeout(r, retryDelays[attempt]));
+                continue;
+              }
+              return "pending";
             }
-            const failMsg =
-              verified.error ||
-              "Payment could not be verified. If any amount was debited, contact support with your payment ID.";
-            await Promise.resolve(
-              params.callbacks?.onAttemptFailed?.({
-                razorpayOrderId: orderId,
-                paymentId: response.razorpay_payment_id,
-                failureReason: verified.failureReason || failMsg,
-                failureCode: verified.failureCode || "verification_failed",
-                rawGatewayStatus: "failed",
-                method: verified.method || params.paymentOption,
-                paymentMethodDetail: verified.paymentMethodDetail,
-                methodProvider: verified.methodProvider,
-                transactionRef: verified.transactionRef,
-              })
-            ).catch(() => undefined);
-            const failErr = new Error(failMsg) as Error & { paymentState?: string };
-            failErr.paymentState = "failed";
-            reject(failErr);
-            return;
           }
-          const result: VerifiedRazorpayPayment = {
-            verified: true,
-            orderId: verified.orderId,
-            paymentId: verified.paymentId,
-            status: verified.status || "captured",
-            method: verified.method || params.paymentOption,
-            paymentMethodDetail: verified.paymentMethodDetail || "",
-            methodProvider: verified.methodProvider || "",
-            transactionRef: verified.transactionRef || "",
-            amount: Number(verified.amount ?? expectedAmountInPaise),
-            mode: verified.mode === "live" ? "live" : "test",
-          };
-          await Promise.resolve(params.callbacks?.onAttemptVerified?.(result)).catch(() => undefined);
-          settled = true;
-          resolve(result);
-        } catch {
-          settled = true;
-          await Promise.resolve(
-            params.callbacks?.onAttemptPending?.({
-              razorpayOrderId: orderId,
-              paymentId: response.razorpay_payment_id,
-              rawGatewayStatus: "pending",
-              method: params.paymentOption === "card" ? "Card" : "UPI",
-            })
-          ).catch(() => undefined);
-          reject(
-            new Error(
-              `Payment received (${response.razorpay_payment_id}), but verification timed out. Please contact support before paying again.`
-            )
-          );
+          return "pending";
+        };
+
+        const verifyOutcome = await attemptVerify();
+        if (verifyOutcome === "failed") return;
+
+        let finalResult: VerifiedRazorpayPayment | null =
+          verifyOutcome !== "pending" ? verifyOutcome : null;
+
+        // Fallback: if /verify-payment timed out after retries, check Razorpay REST API directly
+        // via /api/razorpay/check-status before treating the payment as pending.
+        if (!finalResult) {
+          try {
+            if (params.getFreshIdToken) {
+              activeToken = await params.getFreshIdToken().catch(() => activeToken);
+            }
+            const { resp: checkResp, data: checkData } = await fetchJsonWithTimeout(
+              "/api/razorpay/check-status",
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${activeToken}`,
+                },
+                body: JSON.stringify({
+                  paymentId: rzpPaymentId,
+                  razorpayOrderId: rzpOrderId,
+                }),
+              },
+              16_000
+            );
+            const checkedStatus = String(checkData.rawGatewayStatus || "").toLowerCase();
+            const checkedAmountPaise =
+              typeof checkData.amountInRupees === "number"
+                ? Math.round(checkData.amountInRupees * 100)
+                : expectedAmountInPaise;
+            if (
+              checkResp.ok &&
+              checkData.verified === true &&
+              (checkedStatus === "captured" || checkedStatus === "authorized") &&
+              checkedAmountPaise === expectedAmountInPaise
+            ) {
+              finalResult = {
+                verified: true,
+                orderId:
+                  typeof checkData.razorpayOrderId === "string" && checkData.razorpayOrderId
+                    ? checkData.razorpayOrderId
+                    : rzpOrderId,
+                paymentId:
+                  typeof checkData.paymentId === "string" && checkData.paymentId
+                    ? checkData.paymentId
+                    : rzpPaymentId,
+                status: checkedStatus,
+                method:
+                  typeof checkData.method === "string" ? checkData.method : params.paymentOption,
+                paymentMethodDetail:
+                  typeof checkData.paymentMethodDetail === "string"
+                    ? checkData.paymentMethodDetail
+                    : "",
+                methodProvider:
+                  typeof checkData.methodProvider === "string" ? checkData.methodProvider : "",
+                transactionRef:
+                  typeof checkData.transactionRef === "string" ? checkData.transactionRef : "",
+                amount: checkedAmountPaise,
+                mode: checkData.mode === "live" ? "live" : "test",
+              };
+            }
+          } catch {
+            /* fall through to pending recovery flow */
+          }
         }
+
+        if (finalResult) {
+          await Promise.resolve(params.callbacks?.onAttemptVerified?.(finalResult)).catch(
+            () => undefined
+          );
+          settled = true;
+          resolve(finalResult);
+          return;
+        }
+
+        settled = true;
+        await Promise.resolve(
+          params.callbacks?.onAttemptPending?.({
+            razorpayOrderId: rzpOrderId,
+            paymentId: rzpPaymentId,
+            rawGatewayStatus: lastPendingMeta.rawStatus,
+            method: lastPendingMeta.method || (params.paymentOption === "card" ? "Card" : "UPI"),
+            paymentMethodDetail: lastPendingMeta.paymentMethodDetail,
+            methodProvider: lastPendingMeta.methodProvider,
+            transactionRef: lastPendingMeta.transactionRef,
+          })
+        ).catch(() => undefined);
+        reject(
+          createRazorpayFlowError(
+            `Payment received (${rzpPaymentId}), and we are verifying it automatically with Razorpay. Do not pay again.`,
+            "pending",
+            { paymentId: rzpPaymentId, razorpayOrderId: rzpOrderId }
+          )
+        );
       },
     });
 
