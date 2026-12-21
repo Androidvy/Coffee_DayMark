@@ -191,7 +191,12 @@ export async function submitOrderApi(payload: PlaceOrderPayload): Promise<AdminO
         : payload.paymentOption === "card"
           ? "card"
           : "upi",
-    paymentStatus: quote.paymentMethod === "cod" ? "COD Due" : "Pending Payment",
+    paymentStatus:
+      quote.paymentMethod === "cod"
+        ? "COD Due"
+        : payload.razorpayPaymentId && payload.razorpayOrderId
+          ? "Paid"
+          : "Pending Payment",
     razorpayOrderId: payload.razorpayOrderId,
     razorpayPaymentId: payload.razorpayPaymentId,
     razorpayMode: payload.razorpayMode,

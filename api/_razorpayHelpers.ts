@@ -19,6 +19,7 @@ export interface RazorpayServerConfig {
   configured: boolean;
   keyId: string;
   keySecret: string;
+  webhookSecret: string;
   mode: "test" | "live";
   usedLegacyNames: boolean;
 }
@@ -28,6 +29,7 @@ export function getRazorpayConfig(): RazorpayServerConfig {
   const stdSecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
   const legacyId = (process.env.key_id || "").trim();
   const legacySecret = (process.env.key_secret || "").trim();
+  const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || "").trim();
 
   const keyId = stdId || legacyId;
   const keySecret = stdSecret || legacySecret;
@@ -35,13 +37,17 @@ export function getRazorpayConfig(): RazorpayServerConfig {
   const mode: "test" | "live" = keyId.startsWith("rzp_live_") ? "live" : "test";
   const usedLegacyNames = Boolean((!stdId && legacyId) || (!stdSecret && legacySecret));
 
-  return { configured, keyId, keySecret, mode, usedLegacyNames };
+  return { configured, keyId, keySecret, webhookSecret, mode, usedLegacyNames };
 }
 
-function getHeader(req: ApiRequest, name: string): string {
+export function getRequestHeader(req: ApiRequest, name: string): string {
   const val = req.headers[name.toLowerCase()];
   if (Array.isArray(val)) return val[0] || "";
   return typeof val === "string" ? val : "";
+}
+
+function getHeader(req: ApiRequest, name: string): string {
+  return getRequestHeader(req, name);
 }
 
 export function sendJson(res: ApiResponse, status: number, body: Record<string, unknown>): void {
@@ -78,24 +84,27 @@ export function applyCors(req: ApiRequest, res: ApiResponse): boolean {
   return false;
 }
 
-export async function readJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
-  if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
-    return req.body as Record<string, unknown>;
-  }
+export async function readRawBody(req: ApiRequest, maxBytes = 128 * 1024): Promise<string> {
   if (typeof req.body === "string") {
-    try {
-      const parsed = JSON.parse(req.body);
-      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
+    if (Buffer.byteLength(req.body, "utf8") > maxBytes) {
+      throw new Error("Request payload too large.");
     }
+    return req.body;
   }
-  if (!req.on) return {};
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.length > maxBytes) {
+      throw new Error("Request payload too large.");
+    }
+    return req.body.toString("utf8");
+  }
+  if (req.body && typeof req.body === "object") {
+    return JSON.stringify(req.body);
+  }
+  if (!req.on) return "";
 
-  return new Promise<Record<string, unknown>>((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
-    const maxBytes = 64 * 1024;
 
     req.on!("data", (chunk: unknown) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
@@ -107,22 +116,26 @@ export async function readJsonBody(req: ApiRequest): Promise<Record<string, unkn
       chunks.push(buf);
     });
     req.on!("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf8").trim();
-      if (!raw) {
-        resolve({});
-        return;
-      }
-      try {
-        const parsed = JSON.parse(raw);
-        resolve(parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {});
-      } catch {
-        reject(new Error("Invalid JSON payload."));
-      }
+      resolve(Buffer.concat(chunks).toString("utf8"));
     });
     req.on!("error", (err: unknown) => {
       reject(err instanceof Error ? err : new Error("Could not read request body."));
     });
   });
+}
+
+export async function readJsonBody(req: ApiRequest): Promise<Record<string, unknown>> {
+  if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+    return req.body as Record<string, unknown>;
+  }
+  const raw = (await readRawBody(req, 64 * 1024)).trim();
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    throw new Error("Invalid JSON payload.");
+  }
 }
 
 // ---------- Firebase ID Token Verification (Zero-IAM Public X.509 Certs) ----------
@@ -277,3 +290,188 @@ export function verifyRazorpaySignature(
   if (expectedBuf.length !== actualBuf.length) return false;
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
 }
+
+export function verifyRazorpayWebhookSignature(
+  rawBody: string,
+  signature: string,
+  webhookSecret: string
+): boolean {
+  if (!webhookSecret || !/^[a-f0-9]{64}$/i.test(signature.trim())) return false;
+  const expectedHex = crypto
+    .createHmac("sha256", webhookSecret)
+    .update(rawBody, "utf8")
+    .digest("hex");
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  const actualBuf = Buffer.from(signature.trim(), "hex");
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+export function normalizeGatewayMethod(raw: unknown): "UPI" | "Card" | "Netbanking" | "Wallet" | "EMI" | "Online" {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val === "upi") return "UPI";
+  if (val === "card" || val === "credit_card" || val === "debit_card") return "Card";
+  if (val === "netbanking" || val === "net_banking") return "Netbanking";
+  if (val === "wallet") return "Wallet";
+  if (val === "emi" || val === "cardless_emi" || val === "paylater") return "EMI";
+  return "Online";
+}
+
+export function sanitizeFailureReason(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/\b(?:\d[ -]*?){12,19}\b/g, "[redacted]")
+    .replace(/\b(?:cvv|cvc|pin|otp)\s*[:=-]?\s*\d{3,8}\b/gi, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
+export interface RazorpayPaymentDetailInput {
+  method?: string;
+  vpa?: string;
+  bank?: string;
+  wallet?: string;
+  card?: {
+    type?: string;
+    network?: string;
+  };
+  upi?: {
+    vpa?: string;
+  };
+  acquirer_data?: {
+    upi_transaction_id?: string;
+    rrn?: string;
+    bank_transaction_id?: string;
+    auth_code?: string;
+  };
+}
+
+export interface SafeRazorpayPaymentDetails {
+  method: "UPI" | "Card" | "Netbanking" | "Wallet" | "EMI" | "Online";
+  paymentMethodDetail: string;
+  methodProvider: string;
+  transactionRef: string;
+}
+
+const UPI_HANDLE_TO_APP: ReadonlyArray<[RegExp, string]> = [
+  [/@(okaxis|okhdfcbank|okicici|oksbi|okbizaxis)$/i, "Google Pay"],
+  [/@(ybl|ibl|axl)$/i, "PhonePe"],
+  [/@(paytm|ptsbi|pthdfc|ptaxis|ptyes|ptsb)$/i, "Paytm"],
+];
+
+function formatWalletName(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  const known: Record<string, string> = {
+    paytm: "Paytm",
+    phonepe: "PhonePe",
+    amazonpay: "Amazon Pay",
+    mobikwik: "MobiKwik",
+    freecharge: "Freecharge",
+    olamoney: "Ola Money",
+    airtelmoney: "Airtel Money",
+    jiomoney: "JioMoney",
+    payzapp: "PayZapp",
+  };
+  if (known[key]) return known[key];
+  return key ? key.charAt(0).toUpperCase() + key.slice(1).slice(0, 30) : "";
+}
+
+/**
+ * Derives exact customer-facing payment method labels from Razorpay's official
+ * response without ever persisting sensitive card data, CVV, UPI PIN, or full VPAs.
+ * Never guesses a UPI app when the handle is absent or unrecognized.
+ */
+export function extractSafeRazorpayPaymentDetails(
+  entity: RazorpayPaymentDetailInput | null | undefined
+): SafeRazorpayPaymentDetails {
+  const rawMethod = String(entity?.method || "").trim().toLowerCase();
+  const method = normalizeGatewayMethod(rawMethod);
+  const acq = entity?.acquirer_data;
+  const rawRef =
+    acq?.upi_transaction_id || acq?.rrn || acq?.bank_transaction_id || acq?.auth_code || "";
+  const transactionRef = String(rawRef)
+    .replace(/[^A-Za-z0-9_.:/-]/g, "")
+    .trim()
+    .slice(0, 64);
+
+  if (method === "UPI") {
+    const vpa = String(entity?.vpa || entity?.upi?.vpa || "").trim();
+    let appLabel = "";
+    if (vpa.includes("@")) {
+      const handle = vpa.slice(vpa.lastIndexOf("@"));
+      for (const [pattern, label] of UPI_HANDLE_TO_APP) {
+        if (pattern.test(handle)) {
+          appLabel = label;
+          break;
+        }
+      }
+    }
+    return {
+      method: "UPI",
+      paymentMethodDetail: appLabel || "UPI",
+      methodProvider: appLabel,
+      transactionRef,
+    };
+  }
+
+  if (method === "Card") {
+    const cardType = String(entity?.card?.type || "").trim().toLowerCase();
+    const cardNetwork = String(entity?.card?.network || "")
+      .replace(/[^A-Za-z0-9 -]/g, "")
+      .trim()
+      .slice(0, 32);
+    const paymentMethodDetail =
+      cardType === "credit"
+        ? "Credit Card"
+        : cardType === "debit"
+          ? "Debit Card"
+          : "Card";
+    return {
+      method: "Card",
+      paymentMethodDetail,
+      methodProvider: cardNetwork,
+      transactionRef,
+    };
+  }
+
+  if (method === "Netbanking") {
+    const bankCode = String(entity?.bank || "")
+      .replace(/[^A-Za-z0-9 -]/g, "")
+      .trim()
+      .slice(0, 32);
+    return {
+      method: "Netbanking",
+      paymentMethodDetail: "Net Banking",
+      methodProvider: bankCode,
+      transactionRef,
+    };
+  }
+
+  if (method === "Wallet") {
+    const walletName = formatWalletName(String(entity?.wallet || ""));
+    return {
+      method: "Wallet",
+      paymentMethodDetail: "Wallet",
+      methodProvider: walletName,
+      transactionRef,
+    };
+  }
+
+  if (method === "EMI") {
+    return {
+      method: "EMI",
+      paymentMethodDetail: "EMI",
+      methodProvider: "",
+      transactionRef,
+    };
+  }
+
+  return {
+    method: "Online",
+    paymentMethodDetail: "Online",
+    methodProvider: "",
+    transactionRef,
+  };
+}
+
+

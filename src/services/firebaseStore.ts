@@ -944,6 +944,7 @@ export async function deleteUserAddress(uid: string, addressId: string): Promise
 export async function fetchUserCart(uid: string): Promise<Record<string, number>> {
   const path = `users/${uid}/cart`;
   try {
+    await requireActiveVerifiedAuthUser(uid, { forceFresh: false });
     const snap = await getDocs(query(collection(db, "users", uid, "cart"), limit(50)));
     const next: Record<string, number> = {};
     snap.docs.forEach((d) => {
@@ -952,6 +953,14 @@ export async function fetchUserCart(uid: string): Promise<Record<string, number>
     });
     return next;
   } catch (error) {
+    if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
+      throw error;
+    }
+    // If sign-out raced with the in-flight cart read, treat it as a logged-out transition
+    // rather than surfacing a false permission-denied error.
+    if (!auth.currentUser || auth.currentUser.uid !== uid) {
+      throw new AuthSessionError("AUTH_LOGGED_OUT");
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
@@ -976,6 +985,12 @@ export async function syncCartItemToFirestore(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
+      throw error;
+    }
+    if (!auth.currentUser || auth.currentUser.uid !== uid) {
+      throw new AuthSessionError("AUTH_LOGGED_OUT");
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -983,32 +998,68 @@ export async function syncCartItemToFirestore(
 export interface MergeGuestCartResult {
   merged: Record<string, number>;
   adjustments: string[];
+  syncedProductIds: string[];
+}
+
+export interface MergeGuestCartOptions {
+  /**
+   * Explicit local mutations that have not yet been acknowledged by Firestore
+   * (e.g. if the customer clicked +/- or Remove and refreshed immediately).
+   * A qty of 0 indicates a pending deletion.
+   */
+  pendingOps?: Record<string, number>;
 }
 
 export async function mergeGuestCartToFirestore(
   uid: string,
   guestCart: Record<string, number>,
-  stockLookup?: Map<string, Pick<CatalogProduct, "name" | "stock" | "isAvailable">>
+  stockLookup?: Map<string, Pick<CatalogProduct, "name" | "stock" | "isAvailable">>,
+  options?: MergeGuestCartOptions
 ): Promise<MergeGuestCartResult> {
   const remote = await fetchUserCart(uid);
+  const pendingOps = options?.pendingOps || {};
   const merged: Record<string, number> = {};
   const adjustments: string[] = [];
+  const syncedProductIds: string[] = [];
   const batch = writeBatch(db);
   let hasWrites = false;
 
   const allProductIds = new Set<string>([
     ...Object.keys(remote),
     ...Object.keys(guestCart),
+    ...Object.keys(pendingOps),
   ]);
 
   allProductIds.forEach((productId) => {
     const remoteQty = Math.max(0, Math.floor(Number(remote[productId]) || 0));
+    const hasPendingOp = Object.prototype.hasOwnProperty.call(pendingOps, productId);
+    const pendingQty = hasPendingOp
+      ? Math.max(0, Math.floor(Number(pendingOps[productId]) || 0))
+      : null;
     const guestQty = Math.max(0, Math.floor(Number(guestCart[productId]) || 0));
-    const combinedQty = remoteQty + guestQty;
-    if (combinedQty <= 0) return;
+
+    // Never sum remoteQty + guestQty — summing caused cart quantities to double on every refresh
+    // (1 -> 2 -> 4 -> 8 -> 16 -> 32 -> clamped to stock).
+    const baseQty = hasPendingOp
+      ? (pendingQty as number)
+      : remoteQty > 0
+        ? Math.max(remoteQty, guestQty)
+        : guestQty;
+
+    if (hasPendingOp) {
+      syncedProductIds.push(productId);
+    }
+
+    if (baseQty <= 0) {
+      if (remoteQty > 0) {
+        batch.delete(doc(db, "users", uid, "cart", productId));
+        hasWrites = true;
+      }
+      return;
+    }
 
     const product = stockLookup?.get(productId);
-    let nextQty = Math.min(99, combinedQty);
+    let nextQty = Math.min(99, baseQty);
 
     if (stockLookup) {
       if (!product || !product.isAvailable || product.stock <= 0) {
@@ -1023,7 +1074,7 @@ export async function mergeGuestCartToFirestore(
       }
 
       const maxStock = Math.min(99, Math.max(0, Math.floor(product.stock)));
-      if (combinedQty > maxStock) {
+      if (baseQty > maxStock) {
         nextQty = maxStock;
         adjustments.push(
           `${product.name} adjusted to ${maxStock} bag${maxStock === 1 ? "" : "s"} to match live stock.`
@@ -1044,13 +1095,22 @@ export async function mergeGuestCartToFirestore(
   });
 
   if (hasWrites) {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) {
+      throw new AuthSessionError("AUTH_LOGGED_OUT");
+    }
     try {
       await batch.commit();
     } catch (error) {
+      if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
+        throw error;
+      }
+      if (!auth.currentUser || auth.currentUser.uid !== uid) {
+        throw new AuthSessionError("AUTH_LOGGED_OUT");
+      }
       handleFirestoreError(error, OperationType.WRITE, `users/${uid}/cart`);
     }
   }
-  return { merged, adjustments };
+  return { merged, adjustments, syncedProductIds };
 }
 
 export async function clearUserCartFirestore(uid: string, productIds: string[]): Promise<void> {

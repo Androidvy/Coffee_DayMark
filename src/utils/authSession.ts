@@ -140,6 +140,8 @@ export function isAuthNetworkError(error: unknown): boolean {
 export function clearLocalAuthSessionData(): void {
   try {
     window.localStorage.removeItem("daymark-cart");
+    window.localStorage.removeItem("daymark-cart-owner");
+    window.localStorage.removeItem("daymark-cart-pending");
     window.localStorage.removeItem("daymark-last-order");
     window.sessionStorage.removeItem("daymark-pending-auth-action");
   } catch {

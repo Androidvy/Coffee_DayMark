@@ -1,0 +1,205 @@
+import {
+  applyCors,
+  buildRazorpayAuthHeader,
+  extractSafeRazorpayPaymentDetails,
+  getRazorpayConfig,
+  readJsonBody,
+  sanitizeFailureReason,
+  sendJson,
+  verifyFirebaseCaller,
+  type ApiRequest,
+  type ApiResponse,
+} from "../_razorpayHelpers.js";
+
+const ORDER_ID_RE = /^order_[A-Za-z0-9]{6,40}$/;
+const PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,40}$/;
+const ADMIN_BOOTSTRAP_EMAIL = "sivaprakashpalraj@gmail.com";
+
+interface RazorpayPaymentEntity {
+  id?: string;
+  order_id?: string;
+  amount?: number;
+  currency?: string;
+  status?: string;
+  method?: string;
+  vpa?: string;
+  bank?: string;
+  wallet?: string;
+  card?: { type?: string; network?: string };
+  upi?: { vpa?: string };
+  acquirer_data?: {
+    upi_transaction_id?: string;
+    rrn?: string;
+    bank_transaction_id?: string;
+    auth_code?: string;
+  };
+  error_description?: string;
+  error_reason?: string;
+  error_code?: string;
+  notes?: Record<string, unknown>;
+}
+
+/**
+ * Queries Razorpay REST API directly using server-side credentials to check the
+ * authoritative status of a pending or retried payment attempt.
+ * Never returns or stores sensitive card/UPI details.
+ */
+export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (applyCors(req, res)) return;
+  if ((req.method || "").toUpperCase() !== "POST") {
+    sendJson(res, 405, { error: "Method not allowed." });
+    return;
+  }
+
+  const config = getRazorpayConfig();
+  if (!config.configured) {
+    sendJson(res, 503, {
+      error: "Razorpay keys are not configured on the server.",
+    });
+    return;
+  }
+
+  let caller;
+  try {
+    caller = await verifyFirebaseCaller(req);
+  } catch (err) {
+    sendJson(res, 401, {
+      error: err instanceof Error ? err.message : "Authentication failed.",
+    });
+    return;
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid request." });
+    return;
+  }
+
+  const paymentId = typeof body.paymentId === "string" ? body.paymentId.trim() : "";
+  const razorpayOrderId = typeof body.razorpayOrderId === "string" ? body.razorpayOrderId.trim() : "";
+  const isBootstrapAdmin = caller.email.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+
+  if (!PAYMENT_ID_RE.test(paymentId) && !ORDER_ID_RE.test(razorpayOrderId)) {
+    sendJson(res, 400, { error: "Provide a valid Razorpay payment ID or order ID." });
+    return;
+  }
+
+  const authHeader = buildRazorpayAuthHeader(config.keyId, config.keySecret);
+
+  try {
+    let selected: RazorpayPaymentEntity | null = null;
+
+    if (PAYMENT_ID_RE.test(paymentId)) {
+      const resp = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+        { method: "GET", headers: { Authorization: authHeader } }
+      );
+      if (!resp.ok) {
+        const errBody = (await resp.json().catch(() => ({}))) as { error?: { description?: string } };
+        sendJson(res, resp.status === 404 ? 404 : 502, {
+          error: errBody.error?.description || "Could not retrieve payment from Razorpay.",
+        });
+        return;
+      }
+      selected = (await resp.json().catch(() => null)) as RazorpayPaymentEntity | null;
+    } else {
+      const resp = await fetch(
+        `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpayOrderId)}/payments`,
+        { method: "GET", headers: { Authorization: authHeader } }
+      );
+      if (!resp.ok) {
+        const errBody = (await resp.json().catch(() => ({}))) as { error?: { description?: string } };
+        sendJson(res, resp.status === 404 ? 404 : 502, {
+          error: errBody.error?.description || "Could not retrieve payments for this Razorpay order.",
+        });
+        return;
+      }
+      const listData = (await resp.json().catch(() => ({}))) as { items?: RazorpayPaymentEntity[] };
+      const items = Array.isArray(listData.items) ? listData.items : [];
+
+      if (items.length === 0) {
+        // Check order ownership before returning pending state
+        const orderResp = await fetch(
+          `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpayOrderId)}`,
+          { method: "GET", headers: { Authorization: authHeader } }
+        );
+        const orderData = (await orderResp.json().catch(() => ({}))) as {
+          notes?: Record<string, unknown>;
+          amount?: number;
+          status?: string;
+        };
+        const noteUid = typeof orderData.notes?.userId === "string" ? orderData.notes.userId : "";
+        if (noteUid && noteUid !== caller.uid && !isBootstrapAdmin) {
+          sendJson(res, 403, { error: "You do not have permission to inspect this payment." });
+          return;
+        }
+        sendJson(res, 200, {
+          verified: false,
+          status: orderData.status === "paid" ? "Success" : "Pending",
+          rawGatewayStatus: orderData.status === "paid" ? "captured" : "created",
+          razorpayOrderId,
+          paymentId: "",
+          method: "Online",
+          amountInRupees:
+            typeof orderData.amount === "number" ? Math.round(orderData.amount) / 100 : null,
+          failureReason: "",
+          failureCode: "",
+          mode: config.mode,
+          checkedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Prefer a captured/authorized payment if one exists; otherwise pick the most recent entry
+      selected =
+        items.find((p) => p.status === "captured" || p.status === "authorized") || items[0];
+    }
+
+    if (!selected || !selected.id) {
+      sendJson(res, 404, { error: "No matching Razorpay payment record found." });
+      return;
+    }
+
+    // Ownership guard when notes.userId is attached
+    const noteUid = typeof selected.notes?.userId === "string" ? selected.notes.userId : "";
+    if (noteUid && noteUid !== caller.uid && !isBootstrapAdmin) {
+      sendJson(res, 403, { error: "You do not have permission to inspect this payment." });
+      return;
+    }
+
+    const rawGatewayStatus = String(selected.status || "created").toLowerCase();
+    const isSuccess = rawGatewayStatus === "captured" || rawGatewayStatus === "authorized";
+    const isFailed = rawGatewayStatus === "failed";
+    const normalizedStatus = isSuccess ? "Success" : isFailed ? "Failed" : "Pending";
+    const safeDetails = extractSafeRazorpayPaymentDetails(selected);
+
+    sendJson(res, 200, {
+      verified: isSuccess,
+      status: normalizedStatus,
+      rawGatewayStatus,
+      paymentId: selected.id,
+      razorpayOrderId: selected.order_id || razorpayOrderId,
+      method: safeDetails.method,
+      paymentMethodDetail: safeDetails.paymentMethodDetail,
+      methodProvider: safeDetails.methodProvider,
+      transactionRef: safeDetails.transactionRef,
+      amountInRupees:
+        typeof selected.amount === "number" ? Math.round(selected.amount) / 100 : null,
+      currency: "INR",
+      failureReason: isFailed
+        ? sanitizeFailureReason(
+            selected.error_description || selected.error_reason || "Payment declined by gateway."
+          )
+        : "",
+      failureCode: isFailed ? String(selected.error_code || "payment_failed").slice(0, 64) : "",
+      mode: config.mode,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch {
+    sendJson(res, 502, {
+      error: "Unable to reach Razorpay servers right now. Please retry shortly.",
+    });
+  }
+}

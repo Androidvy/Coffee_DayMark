@@ -26,6 +26,7 @@ import type {
   PaymentOption,
   ShippingCalculationResult,
 } from "../../shared/shippingTypes";
+import { normalizePaymentMethodLabel } from "../../shared/paymentTypes";
 import { RouteSkeleton } from "../components/RouteSkeleton";
 import { formatPrice, formatWeightGrams, INDIAN_STATES } from "../data/products";
 import { useAuth } from "../context/AuthContext";
@@ -44,6 +45,13 @@ import {
   openRazorpayPaymentFlow,
   type RazorpayStatusResponse,
 } from "../services/razorpayClient";
+import {
+  createPaymentAttempt,
+  generatePaymentAttemptId,
+  linkPaymentAttemptToOrder,
+  saveLastPaymentSession,
+  updatePaymentAttemptOutcome,
+} from "../services/paymentStore";
 import {
   AuthSessionError,
   buildInvalidSessionLoginUrl,
@@ -149,6 +157,7 @@ export function CheckoutPage() {
   const idempotencyOrderIdRef = useRef<string>(
     `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   );
+  const paymentAttemptCountRef = useRef(0);
 
   // Redirect to Shopping Bag (/cart) whenever the cart is empty after hydration,
   // including real-time removals (drawer/other tabs) and page refreshes on /checkout.
@@ -227,6 +236,7 @@ export function CheckoutPage() {
     if (prevItemKeyRef.current !== itemKey) {
       prevItemKeyRef.current = itemKey;
       idempotencyOrderIdRef.current = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      paymentAttemptCountRef.current = 0;
     }
   }, [itemKey]);
   const cleanPostal = form.postal.replace(/\D/g, "").slice(0, 6);
@@ -495,18 +505,123 @@ export function CheckoutPage() {
       let verifiedRazorpay:
         | { orderId: string; paymentId: string; mode: "test" | "live" }
         | undefined;
+      let activePaymentAttemptId: string | null = null;
+      const customerDisplayName =
+        `${form.firstName.trim()} ${form.lastName.trim()}`.trim() || "DAYMARK Customer";
+      const attemptedItemsSnapshot = cartLines.map(({ product, qty }) => ({
+        id: product.id,
+        name: product.name,
+        qty,
+        unitPrice: product.price,
+        image: product.image,
+        fallbackImage: product.fallbackImage,
+        bg: product.bg,
+      }));
 
       if (paymentOption !== "cod" && razorpayStatus.configured) {
         const idToken = await authCheck.user.getIdToken();
+        const nextAttemptNumber = paymentAttemptCountRef.current + 1;
+        paymentAttemptCountRef.current = nextAttemptNumber;
+        const attemptId = generatePaymentAttemptId();
+        activePaymentAttemptId = attemptId;
+
         const paymentResult = await openRazorpayPaymentFlow({
           idToken,
           amountInRupees: finalTotal,
           receipt: `dm-${Date.now().toString(36)}`,
           paymentOption,
-          customerName: `${form.firstName.trim()} ${form.lastName.trim()}`.trim() || "DAYMARK Customer",
+          customerName: customerDisplayName,
           customerEmail: form.email.trim(),
           customerPhone: form.phone.trim() || undefined,
           description: `${itemCount} DAYMARK coffee item${itemCount === 1 ? "" : "s"}`,
+          callbacks: {
+            onAttemptCreated: async ({ razorpayOrderId, amountInRupees, mode, method }) => {
+              await createPaymentAttempt({
+                attemptId,
+                razorpayOrderId,
+                customerId: authCheck.user.uid,
+                customerEmail: form.email.trim(),
+                customerName: customerDisplayName,
+                amount: amountInRupees,
+                method,
+                status: "Pending",
+                rawGatewayStatus: "created",
+                verificationSource: "checkout_client",
+                mode,
+                attemptNumber: nextAttemptNumber,
+              });
+            },
+            onAttemptFailed: async ({
+              paymentId,
+              failureReason,
+              failureCode,
+              rawGatewayStatus,
+              method,
+              paymentMethodDetail,
+              methodProvider,
+              transactionRef,
+            }) => {
+              await updatePaymentAttemptOutcome(attemptId, {
+                paymentId,
+                method: normalizePaymentMethodLabel(method),
+                paymentMethodDetail,
+                methodProvider,
+                transactionRef,
+                status: "Failed",
+                rawGatewayStatus,
+                failureReason,
+                failureCode,
+                verificationSource:
+                  rawGatewayStatus === "cancelled" ? "checkout_client" : "razorpay_verified",
+                verified: false,
+              });
+            },
+            onAttemptPending: async ({
+              paymentId,
+              rawGatewayStatus,
+              method,
+              paymentMethodDetail,
+              methodProvider,
+              transactionRef,
+            }) => {
+              await updatePaymentAttemptOutcome(attemptId, {
+                paymentId,
+                method: normalizePaymentMethodLabel(method),
+                paymentMethodDetail,
+                methodProvider,
+                transactionRef,
+                status: "Pending",
+                rawGatewayStatus,
+                verificationSource: "razorpay_verified",
+                verified: false,
+              });
+            },
+            onAttemptVerified: async (verified) => {
+              await updatePaymentAttemptOutcome(attemptId, {
+                paymentId: verified.paymentId,
+                method: normalizePaymentMethodLabel(verified.method),
+                paymentMethodDetail: verified.paymentMethodDetail,
+                methodProvider: verified.methodProvider,
+                transactionRef: verified.transactionRef,
+                status: "Success",
+                rawGatewayStatus: verified.status === "authorized" ? "authorized" : "captured",
+                verificationSource: "razorpay_verified",
+                verified: true,
+                mode: verified.mode,
+              });
+            },
+          },
+        }).catch((payErr) => {
+          const payState = (payErr as { paymentState?: string })?.paymentState;
+          if (activePaymentAttemptId && (payState === "failed" || payState === "pending")) {
+            saveLastPaymentSession({
+              attemptId: activePaymentAttemptId,
+              items: attemptedItemsSnapshot,
+              email: form.email.trim(),
+            });
+            navigate(`/order-confirmation?attempt=${encodeURIComponent(activePaymentAttemptId)}`);
+          }
+          throw payErr;
         });
         verifiedRazorpay = {
           orderId: paymentResult.orderId,
@@ -557,10 +672,56 @@ export function CheckoutPage() {
         idempotencyOrderId: idempotencyOrderIdRef.current,
       });
 
+      let finalAttemptId = activePaymentAttemptId || undefined;
+      if (activePaymentAttemptId) {
+        await linkPaymentAttemptToOrder(
+          activePaymentAttemptId,
+          orderRecord.id,
+          orderRecord.orderNumber
+        ).catch(() => undefined);
+      } else {
+        const codAttemptNumber = paymentAttemptCountRef.current + 1;
+        paymentAttemptCountRef.current = codAttemptNumber;
+        const codAttemptId = generatePaymentAttemptId();
+        finalAttemptId = codAttemptId;
+        await createPaymentAttempt({
+          attemptId: codAttemptId,
+          paymentId: `cod_${orderRecord.id}`.slice(0, 64),
+          orderId: orderRecord.id,
+          orderNumber: orderRecord.orderNumber,
+          customerId: authCheck.user.uid,
+          customerEmail: form.email.trim(),
+          customerName: customerDisplayName,
+          amount: orderRecord.finalTotal,
+          method: paymentOption === "cod" ? "COD" : normalizePaymentMethodLabel(paymentOption),
+          paymentMethodDetail: paymentOption === "cod" ? "Cash on Delivery" : "",
+          status: "Pending",
+          rawGatewayStatus: paymentOption === "cod" ? "cod_due" : "pending",
+          verificationSource: paymentOption === "cod" ? "cod_order" : "checkout_client",
+          mode: paymentOption === "cod" ? "cod" : "test",
+          attemptNumber: codAttemptNumber,
+        }).catch(() => undefined);
+      }
+
+      if (finalAttemptId) {
+        saveLastPaymentSession({
+          attemptId: finalAttemptId,
+          orderId: orderRecord.id,
+          items: attemptedItemsSnapshot,
+          email: form.email.trim(),
+        });
+      }
+
       orderCompletedRef.current = true;
+      paymentAttemptCountRef.current = 0;
       idempotencyOrderIdRef.current = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      completeOrder(orderRecord);
+      completeOrder(orderRecord, finalAttemptId);
     } catch (err) {
+      const payState = (err as { paymentState?: string })?.paymentState;
+      if (payState === "failed" || payState === "pending") {
+        // Customer has already been routed to the dedicated Payment Failed / Pending screen
+        return;
+      }
       const invalidAuth =
         err instanceof AuthSessionError ? err : classifyInvalidAuthError(err);
       if (invalidAuth) {

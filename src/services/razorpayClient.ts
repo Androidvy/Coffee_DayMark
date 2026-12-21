@@ -10,6 +10,9 @@ export interface VerifiedRazorpayPayment {
   paymentId: string;
   status: string;
   method: string;
+  paymentMethodDetail?: string;
+  methodProvider?: string;
+  transactionRef?: string;
   amount: number;
   mode: "test" | "live";
 }
@@ -25,7 +28,41 @@ interface RazorpayFailureEvent {
     description?: string;
     reason?: string;
     code?: string;
+    metadata?: {
+      payment_id?: string;
+      order_id?: string;
+    };
   };
+}
+
+export interface RazorpayLifecycleCallbacks {
+  onAttemptCreated?: (info: {
+    razorpayOrderId: string;
+    amountInRupees: number;
+    mode: "test" | "live";
+    method: "UPI" | "Card";
+  }) => Promise<string | void> | string | void;
+  onAttemptFailed?: (info: {
+    razorpayOrderId: string;
+    paymentId?: string;
+    failureReason: string;
+    failureCode: string;
+    rawGatewayStatus: "failed" | "cancelled";
+    method?: string;
+    paymentMethodDetail?: string;
+    methodProvider?: string;
+    transactionRef?: string;
+  }) => Promise<void> | void;
+  onAttemptPending?: (info: {
+    razorpayOrderId: string;
+    paymentId?: string;
+    rawGatewayStatus: "pending" | "created";
+    method?: string;
+    paymentMethodDetail?: string;
+    methodProvider?: string;
+    transactionRef?: string;
+  }) => Promise<void> | void;
+  onAttemptVerified?: (verified: VerifiedRazorpayPayment) => Promise<void> | void;
 }
 
 interface RazorpayInstance {
@@ -114,6 +151,7 @@ export async function openRazorpayPaymentFlow(params: {
   customerEmail: string;
   customerPhone?: string;
   description: string;
+  callbacks?: RazorpayLifecycleCallbacks;
 }): Promise<VerifiedRazorpayPayment> {
   const amountInPaise = Math.round(params.amountInRupees * 100);
   if (!Number.isFinite(amountInPaise) || amountInPaise < 100) {
@@ -157,7 +195,19 @@ export async function openRazorpayPaymentFlow(params: {
   }
 
   const orderId = created.orderId;
+  const mode: "test" | "live" = created.mode === "live" ? "live" : "test";
   const expectedAmountInPaise = Number(created.amount ?? amountInPaise);
+
+  if (params.callbacks?.onAttemptCreated) {
+    await Promise.resolve(
+      params.callbacks.onAttemptCreated({
+        razorpayOrderId: orderId,
+        amountInRupees: Math.round(expectedAmountInPaise) / 100,
+        mode,
+        method: params.paymentOption === "card" ? "Card" : "UPI",
+      })
+    ).catch(() => undefined);
+  }
 
   // 2. Open Razorpay Checkout popup and verify HMAC signature server-side
   return new Promise<VerifiedRazorpayPayment>((resolve, reject) => {
@@ -186,7 +236,17 @@ export async function openRazorpayPaymentFlow(params: {
         ondismiss: () => {
           if (settled) return;
           settled = true;
-          reject(new Error("Payment was cancelled. Your details and bag are saved so you can try again."));
+          const msg = "Payment was cancelled. Your details and bag are saved so you can try again.";
+          void Promise.resolve(
+            params.callbacks?.onAttemptFailed?.({
+              razorpayOrderId: orderId,
+              failureReason: "Payment cancelled by customer before completion.",
+              failureCode: "modal_dismissed",
+              rawGatewayStatus: "cancelled",
+              method: params.paymentOption === "card" ? "Card" : "UPI",
+            })
+          ).catch(() => undefined);
+          reject(new Error(msg));
         },
       },
       handler: async (response: RazorpayHandlerResponse) => {
@@ -207,29 +267,78 @@ export async function openRazorpayPaymentFlow(params: {
           });
           const verified = (await verifyResp.json().catch(() => ({}))) as Partial<VerifiedRazorpayPayment> & {
             error?: string;
+            pending?: boolean;
+            rawStatus?: string;
+            failureReason?: string;
+            failureCode?: string;
           };
           if (!verifyResp.ok || !verified.verified || !verified.paymentId || !verified.orderId) {
             settled = true;
-            reject(
-              new Error(
-                verified.error ||
-                  "Payment could not be verified. If any amount was debited, contact support with your payment ID."
-              )
-            );
+            if (verifyResp.status === 202 || verified.pending) {
+              await Promise.resolve(
+                params.callbacks?.onAttemptPending?.({
+                  razorpayOrderId: orderId,
+                  paymentId: response.razorpay_payment_id,
+                  rawGatewayStatus: verified.rawStatus === "created" ? "created" : "pending",
+                  method: verified.method || params.paymentOption,
+                  paymentMethodDetail: verified.paymentMethodDetail,
+                  methodProvider: verified.methodProvider,
+                  transactionRef: verified.transactionRef,
+                })
+              ).catch(() => undefined);
+              const pendingErr = new Error(
+                `Payment (${response.razorpay_payment_id}) is still pending confirmation with Razorpay. Please check your order status before paying again.`
+              ) as Error & { paymentState?: string };
+              pendingErr.paymentState = "pending";
+              reject(pendingErr);
+              return;
+            }
+            const failMsg =
+              verified.error ||
+              "Payment could not be verified. If any amount was debited, contact support with your payment ID.";
+            await Promise.resolve(
+              params.callbacks?.onAttemptFailed?.({
+                razorpayOrderId: orderId,
+                paymentId: response.razorpay_payment_id,
+                failureReason: verified.failureReason || failMsg,
+                failureCode: verified.failureCode || "verification_failed",
+                rawGatewayStatus: "failed",
+                method: verified.method || params.paymentOption,
+                paymentMethodDetail: verified.paymentMethodDetail,
+                methodProvider: verified.methodProvider,
+                transactionRef: verified.transactionRef,
+              })
+            ).catch(() => undefined);
+            const failErr = new Error(failMsg) as Error & { paymentState?: string };
+            failErr.paymentState = "failed";
+            reject(failErr);
             return;
           }
-          settled = true;
-          resolve({
+          const result: VerifiedRazorpayPayment = {
             verified: true,
             orderId: verified.orderId,
             paymentId: verified.paymentId,
             status: verified.status || "captured",
             method: verified.method || params.paymentOption,
+            paymentMethodDetail: verified.paymentMethodDetail || "",
+            methodProvider: verified.methodProvider || "",
+            transactionRef: verified.transactionRef || "",
             amount: Number(verified.amount ?? expectedAmountInPaise),
             mode: verified.mode === "live" ? "live" : "test",
-          });
+          };
+          await Promise.resolve(params.callbacks?.onAttemptVerified?.(result)).catch(() => undefined);
+          settled = true;
+          resolve(result);
         } catch {
           settled = true;
+          await Promise.resolve(
+            params.callbacks?.onAttemptPending?.({
+              razorpayOrderId: orderId,
+              paymentId: response.razorpay_payment_id,
+              rawGatewayStatus: "pending",
+              method: params.paymentOption === "card" ? "Card" : "UPI",
+            })
+          ).catch(() => undefined);
           reject(
             new Error(
               `Payment received (${response.razorpay_payment_id}), but verification timed out. Please contact support before paying again.`
@@ -242,12 +351,22 @@ export async function openRazorpayPaymentFlow(params: {
     rzp.on("payment.failed", (event: RazorpayFailureEvent) => {
       if (settled) return;
       settled = true;
-      reject(
-        new Error(
-          event?.error?.description ||
-            "Payment failed. Please try another method or retry."
-        )
-      );
+      const failMsg =
+        event?.error?.description ||
+        "Payment failed. Please try another method or retry.";
+      void Promise.resolve(
+        params.callbacks?.onAttemptFailed?.({
+          razorpayOrderId: event?.error?.metadata?.order_id || orderId,
+          paymentId: event?.error?.metadata?.payment_id,
+          failureReason: failMsg,
+          failureCode: event?.error?.code || event?.error?.reason || "payment_failed",
+          rawGatewayStatus: "failed",
+          method: params.paymentOption === "card" ? "Card" : "UPI",
+        })
+      ).catch(() => undefined);
+      const failErr = new Error(failMsg) as Error & { paymentState?: string };
+      failErr.paymentState = "failed";
+      reject(failErr);
     });
 
     rzp.open();

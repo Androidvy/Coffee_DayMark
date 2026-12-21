@@ -527,6 +527,18 @@ export function LoginPage() {
                     <ArrowRight size={14} className="!mt-0" aria-hidden="true" />
                   </a>
                 )}
+                {errorCode === "auth/network-request-failed" && (
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+                    <button
+                      type="button"
+                      className="underline underline-offset-2 cursor-pointer"
+                      disabled={loading}
+                      onClick={() => void handleGoogle()}
+                    >
+                      Try Continue with Google
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

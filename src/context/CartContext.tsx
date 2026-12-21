@@ -24,6 +24,8 @@ import {
   type SiteContentRecord,
 } from "../services/firebaseStore";
 import { useAuth } from "./AuthContext";
+import { auth } from "../lib/firebase";
+import { AuthSessionError } from "../utils/authSession";
 import {
   buildAuthRouteUrl,
   consumePendingAuthAction,
@@ -31,6 +33,8 @@ import {
 } from "../utils/authRedirect";
 
 const CART_KEY = "daymark-cart";
+const CART_OWNER_KEY = "daymark-cart-owner";
+const CART_PENDING_KEY = "daymark-cart-pending";
 const LAST_ORDER_KEY = "daymark-last-order";
 const SAVED_PIN_KEY = "daymark-dest-pincode";
 const STOREFRONT_META_CACHE_KEY = "daymark-storefront-meta-v1";
@@ -143,7 +147,7 @@ interface CartContextValue {
   showToast: (msg: string) => void;
   bumpKey: number;
   lastOrder: OrderRecord | null;
-  completeOrder: (record: OrderRecord) => void;
+  completeOrder: (record: OrderRecord, attemptId?: string) => void;
   stockIssues: string[];
   hasStockIssues: boolean;
 }
@@ -201,6 +205,65 @@ function normalizeRoute(pathname: string): RoutePath {
     default:
       return "/";
   }
+}
+
+interface PendingCartOp {
+  uid: string;
+  qty: number;
+  ts: number;
+}
+
+function readCartOwner(): string {
+  try {
+    return window.localStorage.getItem(CART_OWNER_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function readPendingCartOpsMap(): Record<string, PendingCartOp> {
+  try {
+    const raw = window.localStorage.getItem(CART_PENDING_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const clean: Record<string, PendingCartOp> = {};
+    Object.entries(parsed as Record<string, unknown>).forEach(([id, entry]) => {
+      if (!entry || typeof entry !== "object") return;
+      const obj = entry as Partial<PendingCartOp>;
+      if (typeof obj.uid !== "string" || !obj.uid) return;
+      const qty = Math.floor(Number(obj.qty));
+      const ts = Number(obj.ts);
+      if (!Number.isFinite(qty) || qty < 0 || !Number.isFinite(ts)) return;
+      clean[id] = { uid: obj.uid, qty: Math.min(99, qty), ts };
+    });
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writePendingCartOpsMap(map: Record<string, PendingCartOp>): void {
+  try {
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(CART_PENDING_KEY);
+    } else {
+      window.localStorage.setItem(CART_PENDING_KEY, JSON.stringify(map));
+    }
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function readPendingCartOpsForUser(uid: string): Record<string, number> {
+  const all = readPendingCartOpsMap();
+  const mine: Record<string, number> = {};
+  Object.entries(all).forEach(([productId, entry]) => {
+    if (entry.uid === uid) {
+      mine[productId] = entry.qty;
+    }
+  });
+  return mine;
 }
 
 function loadLocalCart(): Record<string, number> {
@@ -387,27 +450,79 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!catalogLoaded) return;
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) {
+      syncedUidRef.current = null;
+      setCartSyncedUid(null);
+      return;
+    }
     if (syncedUidRef.current === user.uid) return;
     syncedUidRef.current = user.uid;
+    let cancelled = false;
+    let completed = false;
 
-    const guestCart = loadLocalCart();
-    void mergeGuestCartToFirestore(user.uid, guestCart, productMapRef.current)
-      .then(({ merged, adjustments }) => {
+    const pendingOps = readPendingCartOpsForUser(user.uid);
+    const hasPendingOps = Object.keys(pendingOps).length > 0;
+    // Never treat the signed-in user's cached localStorage cart as a guest cart to add on top
+    // of Firestore — guests cannot add to daymark-cart directly, and summing caused quantities
+    // to double on every page refresh up to product.stock.
+    void mergeGuestCartToFirestore(
+      user.uid,
+      {},
+      productMapRef.current,
+      hasPendingOps ? { pendingOps } : undefined
+    )
+      .then(({ merged, adjustments, syncedProductIds }) => {
+        if (cancelled || auth.currentUser?.uid !== user.uid) return;
         cartRef.current = merged;
         setCart(merged);
         try {
           window.localStorage.setItem(CART_KEY, JSON.stringify(merged));
+          window.localStorage.setItem(CART_OWNER_KEY, user.uid);
         } catch {
           /* storage unavailable */
+        }
+        if (syncedProductIds.length > 0) {
+          const currentPending = readPendingCartOpsMap();
+          let modified = false;
+          syncedProductIds.forEach((productId) => {
+            const entry = currentPending[productId];
+            if (entry && entry.uid === user.uid && entry.qty === pendingOps[productId]) {
+              delete currentPending[productId];
+              modified = true;
+            }
+          });
+          if (modified) writePendingCartOpsMap(currentPending);
         }
         if (adjustments.length > 0) {
           showToast(adjustments[0]);
         }
       })
-      .catch(() => undefined)
+      .catch((error) => {
+        if (cancelled) return;
+        if (error instanceof AuthSessionError || auth.currentUser?.uid !== user.uid) {
+          syncedUidRef.current = null;
+          setCartSyncedUid(null);
+          return;
+        }
+        if (readCartOwner() === user.uid) {
+          const cached = loadLocalCart();
+          cartRef.current = cached;
+          setCart(cached);
+        }
+      })
       .finally(() => {
-        setCartSyncedUid(user.uid);
+        completed = true;
+        if (!cancelled && auth.currentUser?.uid === user.uid) {
+          setCartSyncedUid(user.uid);
+        }
       });
+
+    return () => {
+      cancelled = true;
+      if (!completed && syncedUidRef.current === user.uid) {
+        syncedUidRef.current = null;
+      }
+    };
   }, [authReady, user, isVerified, catalogLoaded]);
 
   const setSavedPincode = useCallback((pin: string) => {
@@ -432,12 +547,38 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }, 2400);
   }, []);
 
-  const persistCart = useCallback((next: Record<string, number>) => {
-    try {
-      window.localStorage.setItem(CART_KEY, JSON.stringify(next));
-    } catch {
-      /* storage unavailable */
-    }
+  const persistCart = useCallback(
+    (next: Record<string, number>) => {
+      try {
+        window.localStorage.setItem(CART_KEY, JSON.stringify(next));
+        if (user?.uid) {
+          window.localStorage.setItem(CART_OWNER_KEY, user.uid);
+        }
+      } catch {
+        /* storage unavailable */
+      }
+    },
+    [user?.uid]
+  );
+
+  const syncCartMutation = useCallback((uid: string, productId: string, qty: number) => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    const cleanQty = qty <= 0 ? 0 : Math.min(99, Math.floor(qty));
+    const ts = Date.now();
+    const nextPending = readPendingCartOpsMap();
+    nextPending[productId] = { uid, qty: cleanQty, ts };
+    writePendingCartOpsMap(nextPending);
+
+    void syncCartItemToFirestore(uid, productId, cleanQty)
+      .then(() => {
+        const currentPending = readPendingCartOpsMap();
+        const entry = currentPending[productId];
+        if (entry && entry.uid === uid && entry.ts === ts) {
+          delete currentPending[productId];
+          writePendingCartOpsMap(currentPending);
+        }
+      })
+      .catch(() => undefined);
   }, []);
 
   // Real-time stock reconciliation: whenever live Firestore `onSnapshot` lowers positive stock
@@ -476,10 +617,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     if (firstNotice) showToast(firstNotice);
     if (user && isVerified) {
       updatedToSync.forEach(({ id, qty }) => {
-        void syncCartItemToFirestore(user.uid, id, qty).catch(() => undefined);
+        syncCartMutation(user.uid, id, qty);
       });
     }
-  }, [catalogLoaded, products, productMap, user, isVerified, cartSyncedUid, persistCart, showToast]);
+  }, [catalogLoaded, products, productMap, user, isVerified, cartSyncedUid, persistCart, syncCartMutation, showToast]);
 
   const navigate = useCallback((to: string, options?: { replace?: boolean }) => {
     const [pathPart, hashPart] = to.split("#");
@@ -514,7 +655,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       setDrawerOpen(false);
     };
     const onStorage = (e: StorageEvent) => {
-      if (e.key === CART_KEY) setCart(loadLocalCart());
+      if (e.key === CART_KEY) {
+        if (!user || !isVerified || readCartOwner() !== user.uid) return;
+        const synced = loadLocalCart();
+        cartRef.current = synced;
+        setCart(synced);
+      }
       if (e.key === LAST_ORDER_KEY) setLastOrder(loadLastOrder());
       if (e.key === SAVED_PIN_KEY) setSavedPincodeState(loadSavedPincode());
     };
@@ -524,7 +670,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("storage", onStorage);
     };
-  }, []);
+  }, [user, isVerified]);
 
   const getCurrentFullPath = useCallback(() => {
     return `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -575,9 +721,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       persistCart(next);
       setCart(next);
       setBumpKey((k) => k + 1);
-      void syncCartItemToFirestore(user.uid, id, clampedQty).catch(() => undefined);
+      syncCartMutation(user.uid, id, clampedQty);
     },
-    [authReady, user, isVerified, productMap, persistCart, showToast, navigate, getCurrentFullPath]
+    [authReady, user, isVerified, productMap, persistCart, syncCartMutation, showToast, navigate, getCurrentFullPath]
   );
 
   const addToCart = useCallback(
@@ -657,10 +803,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       } else {
         showToast(toastText || `${product.name} added to bag.`);
       }
-      void syncCartItemToFirestore(user.uid, id, finalQty).catch(() => undefined);
+      syncCartMutation(user.uid, id, finalQty);
       return true;
     },
-    [authReady, user, isVerified, productMap, persistCart, showToast, navigate, getCurrentFullPath, markLastAdded]
+    [authReady, user, isVerified, productMap, persistCart, syncCartMutation, showToast, navigate, getCurrentFullPath, markLastAdded]
   );
 
   // Replay a pending guest add-to-cart action once verified user & catalog & cart sync are ready
@@ -715,8 +861,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         pending.toastText || `${addedQty > 1 ? `${addedQty} × ` : ""}${product.name} added to bag.`
       );
     }
-    void syncCartItemToFirestore(user.uid, pending.productId, finalQty).catch(() => undefined);
-  }, [authReady, user, isVerified, catalogLoaded, cartSyncedUid, route, productMap, persistCart, showToast, markLastAdded]);
+    syncCartMutation(user.uid, pending.productId, finalQty);
+  }, [authReady, user, isVerified, catalogLoaded, cartSyncedUid, route, productMap, persistCart, syncCartMutation, showToast, markLastAdded]);
 
   const removeItem = useCallback(
     (id: string) => {
@@ -797,20 +943,37 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   }, [cartLines.length, subtotal, freeShippingThreshold]);
 
   const completeOrder = useCallback(
-    (record: OrderRecord) => {
+    (record: OrderRecord, attemptId?: string) => {
       try {
         window.localStorage.setItem(LAST_ORDER_KEY, JSON.stringify(record));
         window.localStorage.setItem(CART_KEY, JSON.stringify({}));
+        if (user?.uid) {
+          window.localStorage.setItem(CART_OWNER_KEY, user.uid);
+          const pendingMap = readPendingCartOpsMap();
+          Object.keys(pendingMap).forEach((pid) => {
+            if (pendingMap[pid]?.uid === user.uid) delete pendingMap[pid];
+          });
+          writePendingCartOpsMap(pendingMap);
+        } else {
+          window.localStorage.removeItem(CART_PENDING_KEY);
+        }
       } catch {
         /* storage unavailable */
       }
+      cartRef.current = {};
       setLastOrder(record);
       setCart({});
       setBumpKey((k) => k + 1);
       void refreshStorefront();
-      navigate("/order-confirmation");
+      const params = new URLSearchParams();
+      if (attemptId) params.set("attempt", attemptId);
+      if ("id" in record && typeof (record as { id?: unknown }).id === "string") {
+        params.set("order", (record as { id: string }).id);
+      }
+      const qs = params.toString();
+      navigate(qs ? `/order-confirmation?${qs}` : "/order-confirmation");
     },
-    [navigate, refreshStorefront]
+    [navigate, refreshStorefront, user?.uid]
   );
 
   const openDrawer = useCallback(() => {

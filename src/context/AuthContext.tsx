@@ -110,6 +110,9 @@ export function formatFirebaseAuthError(error: unknown): string {
     case "auth/invalid-action-code":
       return "This reset link is invalid or has already been used. Please request a new reset email below.";
     case "auth/network-request-failed":
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        return "You appear to be offline. Reconnect to the internet and try again.";
+      }
       return "Unable to reach Firebase Authentication right now. Check your internet connection, VPN/firewall, browser extensions/blockers, and device date & time, then try again.";
     case "auth/unauthorized-continue-uri":
     case "auth/invalid-continue-uri":
@@ -130,14 +133,24 @@ function createAuthError(error: unknown): Error & { code?: string } {
   return formatted;
 }
 
-async function retryOnAuthNetworkError<T>(fn: () => Promise<T>, delayMs = 700): Promise<T> {
-  try {
-    return await fn();
-  } catch (error) {
-    if (!isAuthNetworkError(error)) throw error;
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-    return await fn();
+async function retryOnAuthNetworkError<T>(fn: () => Promise<T>, delaysMs = [600, 1400]): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= delaysMs.length; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (
+        !isAuthNetworkError(error) ||
+        attempt === delaysMs.length ||
+        (typeof navigator !== "undefined" && !navigator.onLine)
+      ) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]));
+    }
   }
+  throw lastError;
 }
 
 async function ensureFreshVerifiedToken(
@@ -176,12 +189,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const lastFocusCheckRef = useRef<number>(0);
 
   const forceInvalidateSession = useCallback(async () => {
-    await signOut(auth).catch(() => undefined);
     clearLocalAuthSessionData();
     setUser(null);
     setProfile(null);
     setIsAdmin(false);
     setIsVerified(false);
+    await signOut(auth).catch(() => undefined);
   }, []);
 
   const hydrateUserState = useCallback(
@@ -230,12 +243,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { verified: false, invalidated: false };
       }
 
+      if (auth.currentUser?.uid !== currentUser.uid) {
+        return { verified: false, invalidated: true };
+      }
+
       setIsVerified(true);
 
       const [profResult, adminResult] = await Promise.allSettled([
         ensureUserProfile(currentUser),
         checkAdminAccess(currentUser),
       ]);
+
+      if (auth.currentUser?.uid !== currentUser.uid) {
+        return { verified: false, invalidated: true };
+      }
 
       if (profResult.status === "fulfilled" && profResult.value) {
         setProfile(profResult.value);
@@ -401,7 +422,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch {
           /* storage unavailable */
         }
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        const cred = await retryOnAuthNetworkError(() =>
+          createUserWithEmailAndPassword(auth, email.trim(), password)
+        );
         if (displayName.trim()) {
           // Non-fatal: the account already exists once createUserWithEmailAndPassword resolves.
           await retryOnAuthNetworkError(() =>
@@ -485,7 +508,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const verifyResetCode = useCallback(async (oobCode: string) => {
     try {
-      return await verifyPasswordResetCode(auth, oobCode);
+      return await retryOnAuthNetworkError(() => verifyPasswordResetCode(auth, oobCode));
     } catch (error) {
       throw createAuthError(error);
     }
@@ -494,7 +517,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const confirmNewPassword = useCallback(
     async (oobCode: string, newPassword: string) => {
       try {
-        await confirmPasswordReset(auth, oobCode, newPassword);
+        await retryOnAuthNetworkError(() => confirmPasswordReset(auth, oobCode, newPassword));
         // Clear any stale signed-in session so redirecting to /login lets the user
         // authenticate cleanly with their brand-new password instead of bouncing to /account.
         await forceInvalidateSession().catch(() => undefined);
@@ -515,7 +538,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const task = (async () => {
         try {
-          await applyActionCode(auth, oobCode);
+          await retryOnAuthNetworkError(() => applyActionCode(auth, oobCode));
           if (auth.currentUser) {
             await reload(auth.currentUser).catch(() => undefined);
             await hydrateUserState(auth.currentUser, true, false).catch(() => undefined);
@@ -558,7 +581,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const active = auth.currentUser;
     if (!active) return false;
     try {
-      await reload(active);
+      await retryOnAuthNetworkError(() => reload(active));
       const outcome = await hydrateUserState(active, true, false);
       if (outcome.invalidated) return false;
       const refreshedUser = auth.currentUser;

@@ -7,6 +7,7 @@ import {
   Bell,
   Calendar,
   CheckCircle2,
+  CreditCard,
   Database,
   Eye,
   EyeOff,
@@ -89,14 +90,23 @@ import {
   resetFrontendSettings,
   saveFrontendSettings,
 } from "../services/shippingApi";
+import type { PaymentRecord } from "../../shared/paymentTypes";
+import {
+  fetchAllPaymentsAdmin,
+  reconcilePaymentAttemptAdmin,
+  subscribeAllPaymentsAdmin,
+} from "../services/paymentStore";
 import { AdminRevenueChart } from "../components/admin/AdminRevenueChart";
 import { AdminOrderDetailModal } from "../components/admin/AdminOrderDetailModal";
 import { AdminCustomerDetailModal } from "../components/admin/AdminCustomerDetailModal";
+import { AdminPaymentsSection } from "../components/admin/AdminPaymentsSection";
+import { AdminPaymentDetailModal } from "../components/admin/AdminPaymentDetailModal";
 
 export type DashboardTab =
   | "overview"
   | "products"
   | "orders"
+  | "payments"
   | "customers"
   | "content"
   | "reviews"
@@ -191,6 +201,11 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   const [orderSearch, setOrderSearch] = useState("");
   const [trackingDrafts, setTrackingDrafts] = useState<Record<string, string>>({});
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [loadingPayments, setLoadingPayments] = useState(false);
+  const [selectedPaymentId, setSelectedPaymentId] = useState<string | null>(null);
+  const [reconcilingPaymentId, setReconcilingPaymentId] = useState<string | null>(null);
+  const [verifyingPendingPayments, setVerifyingPendingPayments] = useState(false);
 
   const [customers, setCustomers] = useState<CustomerProfile[]>([]);
   const [customerSearch, setCustomerSearch] = useState("");
@@ -400,6 +415,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       // Let subscribeAllOrdersAdmin drive orders directly on mount to avoid racing an
       // identical getDocs query against the live onSnapshot target.
       void loadAdminWorkspace({ includeOrders: false });
+      setLoadingPayments(true);
       const unsubOrders = subscribeAllOrdersAdmin(
         (liveOrders) => {
           setOrders(liveOrders);
@@ -415,15 +431,31 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
           setAdminError((prev) => prev || "Live order sync paused. Click refresh to reconnect.");
         }
       );
-      return () => unsubOrders();
+      const unsubPayments = subscribeAllPaymentsAdmin(
+        (livePayments) => {
+          setPayments(livePayments);
+          setLoadingPayments(false);
+        },
+        () => {
+          setLoadingPayments(false);
+          setAdminError((prev) => prev || "Live payment sync paused. Click refresh to reconnect.");
+        }
+      );
+      return () => {
+        unsubOrders();
+        unsubPayments();
+      };
     } else {
       setOrders([]);
+      setPayments([]);
+      setLoadingPayments(false);
       setCustomers([]);
       setAdminReviews([]);
       setAdminsList([]);
       setShippingDraft(null);
       setEditingProduct(null);
       setSelectedOrderId(null);
+      setSelectedPaymentId(null);
       setSelectedCustomer(null);
       setAdminError(null);
     }
@@ -461,6 +493,11 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   const selectedOrder = useMemo(
     () => (selectedOrderId ? orders.find((o) => o.id === selectedOrderId) || null : null),
     [orders, selectedOrderId]
+  );
+
+  const selectedPayment = useMemo(
+    () => (selectedPaymentId ? payments.find((p) => p.id === selectedPaymentId) || null : null),
+    [payments, selectedPaymentId]
   );
 
   const filteredOrders = useMemo(() => {
@@ -897,6 +934,79 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     }
   };
 
+  const handleRefreshPayments = useCallback(async () => {
+    if (!adminUid || !isVerified || !isAdmin) return;
+    setLoadingPayments(true);
+    try {
+      const fresh = await fetchAllPaymentsAdmin();
+      setPayments(fresh);
+      showToast("Payment history synced.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not refresh payment history.");
+    } finally {
+      setLoadingPayments(false);
+    }
+  }, [adminUid, isVerified, isAdmin, showToast]);
+
+  const handleReconcilePayment = useCallback(
+    async (payment: PaymentRecord) => {
+      if (!user || reconcilingPaymentId) return;
+      setReconcilingPaymentId(payment.id);
+      try {
+        const idToken = await user.getIdToken();
+        const updated = await reconcilePaymentAttemptAdmin(idToken, payment);
+        setPayments((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        showToast(
+          `Razorpay status: ${updated.status} (${updated.rawGatewayStatus.replace(/_/g, " ")}).`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not verify payment status.");
+      } finally {
+        setReconcilingPaymentId(null);
+      }
+    },
+    [user, reconcilingPaymentId, showToast]
+  );
+
+  const handleVerifyAllPendingPayments = useCallback(async () => {
+    if (!user || verifyingPendingPayments) return;
+    const candidates = payments
+      .filter(
+        (p) =>
+          p.status === "Pending" &&
+          p.mode !== "cod" &&
+          Boolean(p.paymentId || p.razorpayOrderId)
+      )
+      .slice(0, 10);
+    if (candidates.length === 0) {
+      showToast("No pending online Razorpay payments to verify.");
+      return;
+    }
+    setVerifyingPendingPayments(true);
+    try {
+      const idToken = await user.getIdToken();
+      let updatedCount = 0;
+      const updates = new Map<string, PaymentRecord>();
+      for (const candidate of candidates) {
+        try {
+          const res = await reconcilePaymentAttemptAdmin(idToken, candidate);
+          updates.set(res.id, res);
+          if (res.status !== "Pending") updatedCount += 1;
+        } catch {
+          /* continue verifying remaining pending attempts */
+        }
+      }
+      if (updates.size > 0) {
+        setPayments((prev) => prev.map((p) => updates.get(p.id) || p));
+      }
+      showToast(
+        `Checked ${candidates.length} pending payment${candidates.length === 1 ? "" : "s"} (${updatedCount} finalized).`
+      );
+    } finally {
+      setVerifyingPendingPayments(false);
+    }
+  }, [user, verifyingPendingPayments, payments, showToast]);
+
   const handleToggleFeaturedProduct = (productId: string) => {
     setContentDraft((prev) => {
       const current = prev.featuredProductIds || [];
@@ -1080,6 +1190,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     { id: "overview", label: "Dashboard", icon: LayoutDashboard },
     { id: "products", label: "Inventory", icon: Archive, count: products.length },
     { id: "orders", label: "Orders", icon: ReceiptText, count: orders.length },
+    { id: "payments", label: "Payments", icon: CreditCard, count: payments.length },
     { id: "customers", label: "Customers", icon: Users, count: customers.length },
     { id: "content", label: "Content", icon: FileText },
     { id: "reviews", label: "Reviews", icon: MessageSquare },
@@ -2535,6 +2646,20 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
             </div>
           )}
 
+          {/* 3B. PAYMENTS TAB */}
+          {activeTab === "payments" && (
+            <AdminPaymentsSection
+              payments={payments}
+              loading={loadingPayments}
+              reconcilingId={reconcilingPaymentId}
+              verifyingPending={verifyingPendingPayments}
+              onSelectPayment={(p) => setSelectedPaymentId(p.id)}
+              onReconcilePayment={handleReconcilePayment}
+              onVerifyPending={handleVerifyAllPendingPayments}
+              onRefresh={() => void handleRefreshPayments()}
+            />
+          )}
+
           {/* 4. CUSTOMERS TAB */}
           {activeTab === "customers" && (
             <div className="admin-dash-stack">
@@ -3853,6 +3978,20 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
           products={products}
           onClose={() => setSelectedOrderId(null)}
           onUpdateOrder={handleOrderUpdate}
+        />
+      )}
+
+      {/* Payment Detail Modal */}
+      {selectedPayment && (
+        <AdminPaymentDetailModal
+          payment={selectedPayment}
+          reconciling={reconcilingPaymentId === selectedPayment.id}
+          onClose={() => setSelectedPaymentId(null)}
+          onReconcile={handleReconcilePayment}
+          onViewOrder={(orderId) => {
+            setSelectedPaymentId(null);
+            setSelectedOrderId(orderId);
+          }}
         />
       )}
 

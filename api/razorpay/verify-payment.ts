@@ -1,6 +1,7 @@
 import {
   applyCors,
   buildRazorpayAuthHeader,
+  extractSafeRazorpayPaymentDetails,
   getRazorpayConfig,
   readJsonBody,
   sendJson,
@@ -81,12 +82,27 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       currency?: string;
       status?: string;
       method?: string;
-      error?: { description?: string };
+      vpa?: string;
+      bank?: string;
+      wallet?: string;
+      card?: { type?: string; network?: string };
+      upi?: { vpa?: string };
+      acquirer_data?: {
+        upi_transaction_id?: string;
+        rrn?: string;
+        bank_transaction_id?: string;
+        auth_code?: string;
+      };
+      error_description?: string;
+      error_reason?: string;
+      error_code?: string;
+      error?: { description?: string; code?: string };
     };
 
     if (!rzpResp.ok || !payment.id) {
       sendJson(res, 502, {
         verified: false,
+        rawStatus: "pending",
         error: payment.error?.description || "Could not verify payment status with Razorpay.",
       });
       return;
@@ -95,6 +111,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     if (payment.order_id !== orderId || payment.currency !== "INR") {
       sendJson(res, 400, {
         verified: false,
+        rawStatus: "failed",
+        failureCode: "order_mismatch",
+        failureReason: "Razorpay payment does not match this order.",
         error: "Razorpay payment does not match this order.",
       });
       return;
@@ -103,15 +122,43 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     if (expectedAmountInPaise !== null && Number(payment.amount) !== expectedAmountInPaise) {
       sendJson(res, 400, {
         verified: false,
+        rawStatus: "failed",
+        failureCode: "amount_mismatch",
+        failureReason: "Razorpay payment amount does not match the order total.",
         error: "Razorpay payment amount does not match the order total.",
       });
       return;
     }
 
-    if (payment.status !== "captured" && payment.status !== "authorized") {
-      sendJson(res, 400, {
+    const rawStatus = (payment.status || "failed").toLowerCase();
+    const safeDetails = extractSafeRazorpayPaymentDetails(payment);
+    const methodLabel = safeDetails.method;
+
+    if (rawStatus !== "captured" && rawStatus !== "authorized") {
+      const reason = String(
+        payment.error_description ||
+          payment.error_reason ||
+          payment.error?.description ||
+          `Payment is currently "${rawStatus}" and could not be confirmed.`
+      )
+        .replace(/\b(?:\d[ -]*?){12,19}\b/g, "[redacted]")
+        .replace(/\b(?:cvv|cvc|pin|otp)\s*[:=-]?\s*\d{3,8}\b/gi, "[redacted]")
+        .slice(0, 300);
+      const failureCode = String(payment.error_code || payment.error?.code || rawStatus).slice(0, 64);
+      const isPending = rawStatus === "created" || rawStatus === "pending";
+      sendJson(res, isPending ? 202 : 400, {
         verified: false,
-        error: `Payment is currently "${payment.status || "failed"}" and could not be confirmed.`,
+        orderId,
+        paymentId,
+        rawStatus,
+        pending: isPending,
+        method: methodLabel,
+        paymentMethodDetail: safeDetails.paymentMethodDetail,
+        methodProvider: safeDetails.methodProvider,
+        transactionRef: safeDetails.transactionRef,
+        failureReason: isPending ? "" : reason,
+        failureCode: isPending ? "" : failureCode,
+        error: reason,
       });
       return;
     }
@@ -120,14 +167,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       verified: true,
       orderId,
       paymentId,
-      status: payment.status,
-      method: payment.method || "online",
+      status: rawStatus,
+      rawStatus,
+      method: methodLabel,
+      paymentMethodDetail: safeDetails.paymentMethodDetail,
+      methodProvider: safeDetails.methodProvider,
+      transactionRef: safeDetails.transactionRef,
       amount: payment.amount,
       mode: config.mode,
     });
   } catch {
     sendJson(res, 502, {
       verified: false,
+      rawStatus: "pending",
       error: "Unable to confirm payment with Razorpay right now. Please try again.",
     });
   }

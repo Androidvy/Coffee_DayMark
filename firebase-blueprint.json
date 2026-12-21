@@ -586,6 +586,68 @@
         "completedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "syncKeyHash", "emailHash", "status", "createdAt", "updatedAt", "expiresAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Individual payment attempt record linked to a customer order or checkout session. Never stores card numbers, CVV, or UPI PINs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paymentId": { "type": "string", "maxLength": 64 },
+        "orderId": { "type": "string", "maxLength": 64 },
+        "orderNumber": { "type": "string", "maxLength": 24 },
+        "razorpayOrderId": { "type": "string", "maxLength": 64 },
+        "customerId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "method": { "type": "string", "enum": ["UPI", "Card", "Netbanking", "Wallet", "EMI", "COD", "Online"] },
+        "status": { "type": "string", "enum": ["Success", "Failed", "Pending"] },
+        "rawGatewayStatus": {
+          "type": "string",
+          "enum": ["captured", "authorized", "failed", "created", "pending", "refunded", "cod_due", "cancelled"]
+        },
+        "failureReason": { "type": "string", "maxLength": 300 },
+        "failureCode": { "type": "string", "maxLength": 64 },
+        "verificationSource": {
+          "type": "string",
+          "enum": ["razorpay_verified", "razorpay_webhook", "razorpay_status_check", "checkout_client", "cod_order", "admin_manual"]
+        },
+        "verified": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["test", "live", "cod"] },
+        "attemptNumber": { "type": "number" },
+        "lastWebhookEventId": { "type": "string", "maxLength": 128 },
+        "paymentMethodDetail": { "type": "string", "maxLength": 60 },
+        "methodProvider": { "type": "string", "maxLength": 60 },
+        "transactionRef": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "paymentId",
+        "orderId",
+        "orderNumber",
+        "razorpayOrderId",
+        "customerId",
+        "customerEmail",
+        "customerName",
+        "amount",
+        "currency",
+        "method",
+        "status",
+        "rawGatewayStatus",
+        "failureReason",
+        "failureCode",
+        "verificationSource",
+        "verified",
+        "mode",
+        "attemptNumber",
+        "lastWebhookEventId",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -640,6 +702,10 @@
     "/passwordResetSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/PasswordResetSession" },
       "description": "Zero-PII cross-device password reset sync sessions; list forbidden, updates verified via SHA-256 proof and terminal state locking."
+    },
+    "/payments/{paymentAttemptId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Immutable-history payment attempt ledger readable by owning customer or admin; full history listing strictly restricted to admins."
     }
   }
 }
