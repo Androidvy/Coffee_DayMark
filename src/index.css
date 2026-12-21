@@ -8013,4 +8013,250 @@ button { font-family: inherit; }
   background: #F4EFE3;
 }
 
+/* ---------- Password Reset Flow ---------- */
+.pw-sent-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 1.5rem 1.25rem;
+  border: 1px solid var(--dm-line);
+  border-radius: 16px;
+  background: #FCF9F2;
+  animation: pwFadeRise 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pw-sent-badge {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  border-radius: 999px;
+  background: #E8F0EB;
+  color: var(--dm-green);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 1rem;
+  animation: pwPopIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pw-sent-badge-check {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--dm-green);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #FCF9F2;
+  animation: pwPopIn 0.38s 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pw-sent-title {
+  margin: 0 0 0.45rem;
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--dm-ink);
+  letter-spacing: -0.02em;
+}
+.pw-sent-copy {
+  margin: 0;
+  font-size: 0.94rem;
+  line-height: 1.55;
+  color: #4D473A;
+  max-width: 34ch;
+}
+.pw-sent-note {
+  margin: 0.65rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: #6B6558;
+  max-width: 36ch;
+}
+.pw-sent-actions {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.65rem;
+  width: 100%;
+  margin-top: 1.25rem;
+}
+@media (min-width: 520px) {
+  .pw-sent-actions {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.pw-open-mail-btn {
+  text-decoration: none;
+}
+
+.pw-resend-box {
+  padding: 1.15rem;
+  border: 1px solid var(--dm-line);
+  border-radius: 14px;
+  background: #FCF9F2;
+}
+.pw-resend-heading {
+  margin: 0 0 0.75rem;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: var(--dm-ink);
+}
+.pw-manual-box {
+  padding: 1rem;
+  border: 1px dashed var(--dm-line);
+  border-radius: 12px;
+  background: #FCF9F2;
+}
+
+.pw-strength-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+}
+.pw-strength-label.is-score-1 { color: #A62E22; }
+.pw-strength-label.is-score-2 { color: #9A6700; }
+.pw-strength-label.is-score-3 { color: var(--dm-green); }
+
+.pw-strength-meter {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+}
+.pw-strength-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: #E7DFCE;
+  transition: background-color 0.22s ease;
+}
+.pw-strength-bar.is-filled.is-score-1 { background: #C24136; }
+.pw-strength-bar.is-filled.is-score-2 { background: #C98A12; }
+.pw-strength-bar.is-filled.is-score-3 { background: var(--dm-green); }
+
+.pw-helper-text {
+  margin: 0.35rem 0 0;
+  font-size: 0.78rem;
+  color: #6B6558;
+}
+.pw-match-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.pw-match-hint.is-match { color: var(--dm-green); }
+.pw-match-hint.is-mismatch { color: #A62E22; }
+
+.pw-success-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 0.75rem 0 0.25rem;
+  animation: pwFadeRise 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pw-success-ring {
+  width: 76px;
+  height: 76px;
+  margin-bottom: 1rem;
+}
+.pw-success-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.pw-success-circle {
+  fill: #E8F0EB;
+  stroke: var(--dm-green);
+  stroke-width: 3;
+  stroke-dasharray: 176;
+  stroke-dashoffset: 176;
+  animation: pwDrawCircle 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.pw-success-check {
+  fill: none;
+  stroke: var(--dm-green);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 42;
+  stroke-dashoffset: 42;
+  animation: pwDrawCheck 0.4s 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.pw-success-headline {
+  margin: 0.25rem 0 0.4rem;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--dm-green);
+}
+.pw-success-sub {
+  margin: 0 0 1.25rem;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: #5C5649;
+  max-width: 34ch;
+}
+.pw-redirect-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: #EAE2CF;
+  overflow: hidden;
+  margin-bottom: 0.5rem;
+}
+.pw-redirect-fill {
+  width: 100%;
+  height: 100%;
+  background: var(--dm-green);
+  transform-origin: left center;
+  animation: pwRedirectFill 3s linear forwards;
+}
+.pw-redirect-label {
+  margin: 0 0 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #6B6558;
+}
+
+@keyframes pwFadeRise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes pwPopIn {
+  from { opacity: 0; transform: scale(0.75); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes pwDrawCircle {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes pwDrawCheck {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes pwRedirectFill {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pw-sent-hero,
+  .pw-sent-badge,
+  .pw-sent-badge-check,
+  .pw-success-hero {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+  .pw-success-circle,
+  .pw-success-check {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+  .pw-redirect-fill {
+    animation: none;
+  }
+}
+
 

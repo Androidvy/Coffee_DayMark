@@ -1,15 +1,20 @@
-import { FormEvent, ReactNode, useEffect, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
+  Clock,
   Coffee,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   Mail,
+  Send,
+  ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
@@ -186,23 +191,43 @@ export function AuthSplitFrame({
 
 export function LoginPage() {
   const { search, navigate, showToast } = useCart();
-  const { user, authReady, isVerified, isAdmin, loginWithEmail, loginWithGoogle } = useAuth();
+  const {
+    user,
+    authReady,
+    isVerified,
+    isAdmin,
+    loginWithEmail,
+    loginWithGoogle,
+    forceInvalidateSession,
+  } = useAuth();
   useRevealObserver("login");
 
-  const [email, setEmail] = useState("");
+  const queryParams = new URLSearchParams(search);
+  const safeRedirect = sanitizeRedirectPath(queryParams.get("redirect"));
+  const emailJustVerified = queryParams.get("verified") === "1";
+  const passwordJustReset = queryParams.get("reset") === "1";
+  const fromAppReset = queryParams.get("from") === "app";
+  const prefillResetEmail = queryParams.get("email") || "";
+  const sessionReason = queryParams.get("reason");
+  const sessionNotice = getLoginNoticeFromReason(sessionReason);
+  const pendingAction = peekPendingAuthAction();
+  const hasPendingAction = Boolean(pendingAction);
+
+  const [email, setEmail] = useState(() =>
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prefillResetEmail.trim()) ? prefillResetEmail.trim() : ""
+  );
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [showResetSuccessHero, setShowResetSuccessHero] = useState(
+    () => passwordJustReset && !fromAppReset
+  );
+  const [resetBannerVisible, setResetBannerVisible] = useState(passwordJustReset);
+  const awaitingFreshSignInRef = useRef(passwordJustReset);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
-  const queryParams = new URLSearchParams(search);
-  const safeRedirect = sanitizeRedirectPath(queryParams.get("redirect"));
-  const emailJustVerified = queryParams.get("verified") === "1";
-  const sessionReason = queryParams.get("reason");
-  const sessionNotice = getLoginNoticeFromReason(sessionReason);
-  const pendingAction = peekPendingAuthAction();
-  const hasPendingAction = Boolean(pendingAction);
   const signupHref = buildAuthRouteUrl("signup", safeRedirect || undefined);
   const createAccountHref = (() => {
     const trimmedEmail = email.trim();
@@ -212,14 +237,50 @@ export function LoginPage() {
     const separator = signupHref.includes("?") ? "&" : "?";
     return `${signupHref}${separator}email=${encodeURIComponent(trimmedEmail)}`;
   })();
+  const forgotPasswordHref = (() => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      return "/forgot-password";
+    }
+    return `/forgot-password?email=${encodeURIComponent(trimmedEmail)}`;
+  })();
   const showCreateAccountCta =
     errorCode === "auth/user-not-found" ||
     errorCode === "auth/invalid-credential" ||
     (!error && sessionReason === "deleted");
+
+  useEffect(() => {
+    if (prefillResetEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prefillResetEmail.trim())) {
+      setEmail((prev) => prev || prefillResetEmail.trim());
+    }
+  }, [prefillResetEmail]);
+
+  // When redirected directly from Firebase's hosted password reset page (e.g. via Gmail mobile app),
+  // clear any stale session so Login stays visible and show the animated green checkmark for 2.6s.
+  useEffect(() => {
+    if (!passwordJustReset) return;
+    awaitingFreshSignInRef.current = true;
+    setResetBannerVisible(true);
+
+    if (!fromAppReset) {
+      setShowResetSuccessHero(true);
+      void forceInvalidateSession().catch(() => undefined);
+      const timer = window.setTimeout(() => {
+        setShowResetSuccessHero(false);
+        window.setTimeout(() => passwordInputRef.current?.focus(), 60);
+      }, 2600);
+      return () => window.clearTimeout(timer);
+    }
+
+    const focusTimer = window.setTimeout(() => passwordInputRef.current?.focus(), 80);
+    return () => window.clearTimeout(focusTimer);
+  }, [passwordJustReset, fromAppReset, forceInvalidateSession]);
+
   const backHref = safeRedirect && !isAdminRoutePath(safeRedirect) && safeRedirect !== "/account" ? safeRedirect : "/shop";
 
   useEffect(() => {
     if (!authReady || !user) return;
+    if (showResetSuccessHero || awaitingFreshSignInRef.current) return;
     if (safeRedirect) {
       if (isAdminRoutePath(safeRedirect)) {
         navigate(isAdmin ? safeRedirect : "/account", { replace: true });
@@ -233,7 +294,17 @@ export function LoginPage() {
       return;
     }
     navigate(emailJustVerified ? "/account?verified=1" : "/account", { replace: true });
-  }, [authReady, user, isVerified, isAdmin, safeRedirect, hasPendingAction, emailJustVerified, navigate]);
+  }, [
+    authReady,
+    user,
+    isVerified,
+    isAdmin,
+    safeRedirect,
+    hasPendingAction,
+    emailJustVerified,
+    showResetSuccessHero,
+    navigate,
+  ]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -246,6 +317,7 @@ export function LoginPage() {
     setErrorCode(null);
     setLoading(true);
     try {
+      awaitingFreshSignInRef.current = false;
       await loginWithEmail(email, password);
       showToast("Signed in to DAYMARK.");
     } catch (err) {
@@ -262,6 +334,7 @@ export function LoginPage() {
     setErrorCode(null);
     setLoading(true);
     try {
+      awaitingFreshSignInRef.current = false;
       await loginWithGoogle();
       showToast("Signed in with Google.");
     } catch (err) {
@@ -290,106 +363,156 @@ export function LoginPage() {
       }
       footerMode="links"
     >
-      <h2 className="auth-card-title">Sign in</h2>
-      <p className="auth-card-sub">
-        {pendingAction?.productName
-          ? `Sign in to add ${pendingAction.productName} to your bag and continue.`
-          : "Enter your details below to access your account."}
-      </p>
-
-      {emailJustVerified && !error && !sessionNotice && (
-        <div className="ck-alert is-success mb-4 items-start" role="status">
-          <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
-          <span>
-            Your email address has been verified. Welcome to DAYMARK—sign in below to start shopping.
-          </span>
-        </div>
-      )}
-
-      {(error || sessionNotice) && (
-        <div className="ck-alert is-error mb-4 items-start" role="alert">
-          <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="flex flex-col gap-2.5">
-            <span>{error || sessionNotice}</span>
-            {showCreateAccountCta && (
-              <a
-                href={createAccountHref}
-                className="inline-flex items-center gap-1.5 w-fit rounded-md border border-[#8c281a]/30 bg-white/90 px-3 py-1.5 text-sm font-semibold text-[#8c281a] hover:bg-white transition-colors"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate(createAccountHref);
-                }}
-              >
-                <span>Create Account</span>
-                <ArrowRight size={14} className="!mt-0" aria-hidden="true" />
-              </a>
+      {showResetSuccessHero ? (
+        <div className="pw-success-hero" role="status" aria-live="polite">
+          <div className="pw-success-ring" aria-hidden="true">
+            <svg viewBox="0 0 64 64" className="pw-success-svg">
+              <circle cx="32" cy="32" r="28" className="pw-success-circle" />
+              <path d="M20 33.5L28 41.5L45 24" className="pw-success-check" />
+            </svg>
+          </div>
+          <h2 className="auth-card-title text-center">Password reset complete</h2>
+          <p className="pw-success-headline">
+            Your password has been successfully reset!
+          </p>
+          <p className="pw-success-sub">
+            {email ? (
+              <>
+                Sign in to <strong>{email}</strong> with your new password in just a moment.
+              </>
+            ) : (
+              "You can now sign in with your new password."
             )}
+          </p>
+          <div className="pw-redirect-track" aria-hidden="true">
+            <div className="pw-redirect-fill" style={{ animationDuration: "2.6s" }} />
           </div>
-        </div>
-      )}
-
-      <form onSubmit={handleSubmit} noValidate>
-        <div className="ck-fields">
-          <div>
-            <label className="ck-label" htmlFor="loginEmail">
-              Email address
-            </label>
-            <input
-              id="loginEmail"
-              type="email"
-              autoComplete="email"
-              className="ck-input"
-              placeholder="you@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <label className="ck-label" htmlFor="loginPassword">
-                Password
-              </label>
-              <a
-                href="/forgot-password"
-                className="auth-inline-link mb-1"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate("/forgot-password");
-                }}
-              >
-                Forgot password?
-              </a>
-            </div>
-            <div className="auth-pass-wrap">
-              <input
-                id="loginPassword"
-                type={showPass ? "text" : "password"}
-                autoComplete="current-password"
-                className="ck-input"
-                placeholder="Enter your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-              <button
-                type="button"
-                className="auth-pass-toggle"
-                aria-label={showPass ? "Hide password" : "Show password"}
-                onClick={() => setShowPass((v) => !v)}
-              >
-                {showPass ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </div>
-          </div>
-
-          <button type="submit" className="auth-submit-btn mt-2" disabled={loading}>
-            <span>{loading ? "Signing in…" : "Sign in"}</span>
+          <button
+            type="button"
+            className="auth-submit-btn mt-3"
+            onClick={() => {
+              setShowResetSuccessHero(false);
+              window.setTimeout(() => passwordInputRef.current?.focus(), 60);
+            }}
+          >
+            <span>Sign in now</span>
             <ArrowRight size={16} aria-hidden="true" />
           </button>
         </div>
-      </form>
+      ) : (
+        <>
+          <h2 className="auth-card-title">Sign in</h2>
+          <p className="auth-card-sub">
+            {pendingAction?.productName
+              ? `Sign in to add ${pendingAction.productName} to your bag and continue.`
+              : "Enter your details below to access your account."}
+          </p>
+
+          {resetBannerVisible && !error && !sessionNotice && (
+            <div className="ck-alert is-success mb-4 items-start" role="status">
+              <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Your password has been successfully reset! Sign in below with your new password.
+              </span>
+            </div>
+          )}
+
+          {emailJustVerified && !resetBannerVisible && !error && !sessionNotice && (
+            <div className="ck-alert is-success mb-4 items-start" role="status">
+              <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Your email address has been verified. Welcome to DAYMARK—sign in below to start shopping.
+              </span>
+            </div>
+          )}
+
+          {(error || sessionNotice) && (
+            <div className="ck-alert is-error mb-4 items-start" role="alert">
+              <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="flex flex-col gap-2.5">
+                <span>{error || sessionNotice}</span>
+                {showCreateAccountCta && (
+                  <a
+                    href={createAccountHref}
+                    className="inline-flex items-center gap-1.5 w-fit rounded-md border border-[#8c281a]/30 bg-white/90 px-3 py-1.5 text-sm font-semibold text-[#8c281a] hover:bg-white transition-colors"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(createAccountHref);
+                    }}
+                  >
+                    <span>Create Account</span>
+                    <ArrowRight size={14} className="!mt-0" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} noValidate>
+            <div className="ck-fields">
+              <div>
+                <label className="ck-label" htmlFor="loginEmail">
+                  Email address
+                </label>
+                <input
+                  id="loginEmail"
+                  type="email"
+                  autoComplete="email"
+                  className="ck-input"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="ck-label" htmlFor="loginPassword">
+                    Password
+                  </label>
+                  <a
+                    href={forgotPasswordHref}
+                    className="auth-inline-link mb-1"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(forgotPasswordHref);
+                    }}
+                  >
+                    Forgot password?
+                  </a>
+                </div>
+                <div className="auth-pass-wrap">
+                  <input
+                    ref={passwordInputRef}
+                    id="loginPassword"
+                    type={showPass ? "text" : "password"}
+                    autoComplete="current-password"
+                    className="ck-input"
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="auth-pass-toggle"
+                    aria-label={showPass ? "Hide password" : "Show password"}
+                    onClick={() => setShowPass((v) => !v)}
+                  >
+                    {showPass ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </div>
+
+              <button type="submit" className="auth-submit-btn mt-2" disabled={loading}>
+                <span>{loading ? "Signing in…" : "Sign in"}</span>
+                <ArrowRight size={16} aria-hidden="true" />
+              </button>
+            </div>
+          </form>
+        </>
+      )}
 
       <div className="auth-divider">
         <span>or</span>
@@ -720,43 +843,268 @@ export function SignupPage() {
   );
 }
 
+const RESET_COOLDOWN_KEY = "dm_pw_reset_resend_until";
+const RESET_COOLDOWN_SECONDS = 60;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function readResetCooldown(): number {
+  try {
+    const until = Number(window.sessionStorage.getItem(RESET_COOLDOWN_KEY) || 0);
+    if (!Number.isFinite(until)) return 0;
+    return Math.max(0, Math.ceil((until - Date.now()) / 1000));
+  } catch {
+    return 0;
+  }
+}
+
+function saveResetCooldown(seconds: number): void {
+  try {
+    window.sessionStorage.setItem(RESET_COOLDOWN_KEY, String(Date.now() + seconds * 1000));
+  } catch {
+    /* sessionStorage unavailable */
+  }
+}
+
+function getPasswordStrength(password: string): {
+  score: 0 | 1 | 2 | 3;
+  label: string;
+} {
+  if (!password) return { score: 0, label: "" };
+  let pts = 0;
+  if (password.length >= 6) pts += 1;
+  if (password.length >= 8 && /\d/.test(password)) pts += 1;
+  if (password.length >= 10 && /[A-Z]/.test(password) && /[^A-Za-z0-9]/.test(password)) pts += 1;
+  if (pts <= 1) return { score: 1, label: password.length < 6 ? "Too short" : "Weak" };
+  if (pts === 2) return { score: 2, label: "Good" };
+  return { score: 3, label: "Strong" };
+}
+
+function InlineResetResendPanel({
+  initialEmail = "",
+  buttonLabel = "Send new reset link",
+  onSent,
+}: {
+  initialEmail?: string;
+  buttonLabel?: string;
+  onSent?: (email: string) => void;
+}) {
+  const { requestPasswordReset } = useAuth();
+  const { showToast } = useCart();
+
+  const [email, setEmail] = useState(() => (EMAIL_RE.test(initialEmail.trim()) ? initialEmail.trim() : ""));
+  const [sending, setSending] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [cooldownSec, setCooldownSec] = useState<number>(() => readResetCooldown());
+
+  useEffect(() => {
+    if (initialEmail && EMAIL_RE.test(initialEmail.trim())) {
+      setEmail((prev) => prev || initialEmail.trim());
+    }
+  }, [initialEmail]);
+
+  const cooldownActive = cooldownSec > 0;
+  useEffect(() => {
+    if (!cooldownActive) return;
+    const timer = window.setInterval(() => {
+      setCooldownSec((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownActive]);
+
+  const handleResend = async (e: FormEvent) => {
+    e.preventDefault();
+    if (sending || cooldownSec > 0) return;
+    const trimmed = email.trim();
+    if (!trimmed || !EMAIL_RE.test(trimmed)) {
+      setSendError("Enter a valid registered email address.");
+      return;
+    }
+    setSending(true);
+    setSendError(null);
+    try {
+      await requestPasswordReset(trimmed);
+      setSentTo(trimmed);
+      setCooldownSec(RESET_COOLDOWN_SECONDS);
+      saveResetCooldown(RESET_COOLDOWN_SECONDS);
+      showToast("Password reset email sent!");
+      onSent?.(trimmed);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not send a new reset email right now.";
+      setSendError(msg);
+      showToast(msg);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (sentTo) {
+    return (
+      <div className="pw-sent-hero" role="status" aria-live="polite">
+        <div className="pw-sent-badge" aria-hidden="true">
+          <Mail size={22} strokeWidth={2} />
+          <span className="pw-sent-badge-check">
+            <Check size={12} strokeWidth={3} />
+          </span>
+        </div>
+        <h3 className="pw-sent-title">Reset email sent!</h3>
+        <p className="pw-sent-copy">
+          We sent a fresh password reset link to <strong>{sentTo}</strong>. Open the link from your
+          inbox (or spam folder) to set a new password.
+        </p>
+        <div className="pw-sent-actions">
+          <a
+            href="https://mail.google.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="auth-submit-btn pw-open-mail-btn"
+          >
+            <span>Open Gmail</span>
+            <ExternalLink size={15} aria-hidden="true" />
+          </a>
+          <button
+            type="button"
+            className="auth-social-btn"
+            disabled={sending || cooldownSec > 0}
+            onClick={(e) => void handleResend(e)}
+          >
+            {sending ? (
+              <Loader2 size={15} className="dm-btn-spin" aria-hidden="true" />
+            ) : cooldownSec > 0 ? (
+              <Clock size={15} aria-hidden="true" />
+            ) : (
+              <Send size={15} aria-hidden="true" />
+            )}
+            <span>
+              {sending
+                ? "Sending…"
+                : cooldownSec > 0
+                  ? `Resend in ${cooldownSec}s`
+                  : "Resend reset email"}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form className="pw-resend-box" onSubmit={handleResend} noValidate>
+      <p className="pw-resend-heading">Request a new reset link</p>
+      {sendError && (
+        <div className="ck-alert is-error mb-3 items-start" role="alert">
+          <AlertCircle size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{sendError}</span>
+        </div>
+      )}
+      <div className="ck-fields">
+        <div>
+          <label className="ck-label" htmlFor="resendResetEmail">
+            Registered email address
+          </label>
+          <input
+            id="resendResetEmail"
+            type="email"
+            autoComplete="email"
+            className="ck-input"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              if (sendError) setSendError(null);
+            }}
+            required
+          />
+        </div>
+        <button
+          type="submit"
+          className="auth-submit-btn"
+          disabled={sending || cooldownSec > 0}
+        >
+          {sending ? (
+            <>
+              <Loader2 size={16} className="dm-btn-spin" aria-hidden="true" />
+              <span>Sending reset link…</span>
+            </>
+          ) : cooldownSec > 0 ? (
+            <>
+              <Clock size={16} aria-hidden="true" />
+              <span>Try again in {cooldownSec}s</span>
+            </>
+          ) : (
+            <>
+              <span>{buttonLabel}</span>
+              <ArrowRight size={16} aria-hidden="true" />
+            </>
+          )}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export function ForgotPasswordPage() {
   const { search, navigate, showToast } = useCart();
   const { requestPasswordReset } = useAuth();
   useRevealObserver("forgot-password");
 
-  const [email, setEmail] = useState("");
+  const params = new URLSearchParams(search);
+  const prefilledEmail = params.get("email") || "";
+  const [email, setEmail] = useState(() =>
+    EMAIL_RE.test(prefilledEmail.trim()) ? prefilledEmail.trim() : ""
+  );
   const [sent, setSent] = useState(false);
+  const [sentAnimKey, setSentAnimKey] = useState(0);
+  const [cooldownSec, setCooldownSec] = useState<number>(() => readResetCooldown());
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const safeRedirect = sanitizeRedirectPath(new URLSearchParams(search).get("redirect"));
+  const safeRedirect = sanitizeRedirectPath(params.get("redirect"));
   const signupHref = buildAuthRouteUrl("signup", safeRedirect || undefined);
   const createAccountHref = (() => {
     const trimmedEmail = email.trim();
-    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    if (!trimmedEmail || !EMAIL_RE.test(trimmedEmail)) {
       return signupHref;
     }
     const separator = signupHref.includes("?") ? "&" : "?";
     return `${signupHref}${separator}email=${encodeURIComponent(trimmedEmail)}`;
   })();
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = email.trim();
-    if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setError("Enter a valid email address.");
-      setErrorCode(null);
-      return;
-    }
+  const cooldownActive = cooldownSec > 0;
+  useEffect(() => {
+    if (!cooldownActive) return;
+    const timer = window.setInterval(() => {
+      setCooldownSec((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownActive]);
+
+  const sendReset = async (targetEmail: string) => {
+    if (loading || cooldownSec > 0) return;
     setError(null);
     setErrorCode(null);
     setLoading(true);
     try {
-      await requestPasswordReset(trimmed);
+      await requestPasswordReset(targetEmail);
       setSent(true);
-      showToast("If an active account exists, a reset link has been sent.");
+      setSentAnimKey((k) => k + 1);
+      setCooldownSec(RESET_COOLDOWN_SECONDS);
+      saveResetCooldown(RESET_COOLDOWN_SECONDS);
+      showToast("Password reset email sent. Check your inbox.");
     } catch (err) {
       const code = (err as { code?: unknown })?.code;
       const normalizedCode = typeof code === "string" ? code : null;
@@ -772,6 +1120,17 @@ export function ForgotPasswordPage() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = email.trim();
+    if (!trimmed || !EMAIL_RE.test(trimmed)) {
+      setError("Enter a valid email address.");
+      setErrorCode(null);
+      return;
+    }
+    await sendReset(trimmed);
   };
 
   return (
@@ -793,48 +1152,89 @@ export function ForgotPasswordPage() {
     >
       <h2 className="auth-card-title">Forgot password</h2>
       <p className="auth-card-sub">
-        We&apos;ll send a reset link if an active account exists for your email.
+        We&apos;ll send a secure reset link to your registered email address.
       </p>
 
       {sent ? (
-        <div className="ck-alert is-info items-start" role="status">
-          <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
-          <div className="flex flex-col gap-2.5">
-            <div>
-              <strong>Check your inbox</strong>
-              <p className="mt-1 mb-0">
-                If an active account exists for <strong>{email.trim()}</strong>, a password reset
-                link has been sent. Please check your spam folder if you don&apos;t see it shortly.
-              </p>
-              <p className="mt-2 mb-0 text-sm opacity-80">
-                Didn&apos;t receive an email? Your account may have been deleted or created with
-                Google Sign-In.
-              </p>
+        <div key={sentAnimKey} className="pw-sent-hero" role="status" aria-live="polite">
+          <div className="pw-sent-badge" aria-hidden="true">
+            <Mail size={24} strokeWidth={2} />
+            <span className="pw-sent-badge-check">
+              <Check size={12} strokeWidth={3} />
+            </span>
+          </div>
+          <h3 className="pw-sent-title">Check your inbox</h3>
+          <p className="pw-sent-copy">
+            If an active account exists for <strong>{email.trim()}</strong>, we&apos;ve sent a
+            password reset link. Open the link from your email to choose a new password.
+          </p>
+          <p className="pw-sent-note">
+            Don&apos;t see it? Check your spam folder, or confirm your account wasn&apos;t created
+            with Google Sign-In.
+          </p>
+
+          {error && (
+            <div className="ck-alert is-error mt-3 items-start w-full text-left" role="alert">
+              <AlertCircle size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{error}</span>
             </div>
-            <div className="flex flex-wrap items-center gap-3 pt-0.5">
-              <a
-                href={createAccountHref}
-                className="inline-flex items-center gap-1.5 w-fit rounded-md border border-[#1E3B2B]/25 bg-white px-3 py-1.5 text-sm font-semibold text-[#1E3B2B] hover:bg-[#f6f3ea] transition-colors"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate(createAccountHref);
-                }}
-              >
-                <span>Create Account</span>
-                <ArrowRight size={14} className="!mt-0" aria-hidden="true" />
-              </a>
-              <button
-                type="button"
-                className="auth-inline-link cursor-pointer"
-                onClick={() => {
-                  setSent(false);
-                  setError(null);
-                  setErrorCode(null);
-                }}
-              >
-                Try another email
-              </button>
-            </div>
+          )}
+
+          <div className="pw-sent-actions">
+            <a
+              href="https://mail.google.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="auth-submit-btn pw-open-mail-btn"
+            >
+              <span>Open Gmail</span>
+              <ExternalLink size={15} aria-hidden="true" />
+            </a>
+            <button
+              type="button"
+              className="auth-social-btn"
+              disabled={loading || cooldownSec > 0}
+              onClick={() => void sendReset(email.trim())}
+            >
+              {loading ? (
+                <Loader2 size={15} className="dm-btn-spin" aria-hidden="true" />
+              ) : cooldownSec > 0 ? (
+                <Clock size={15} aria-hidden="true" />
+              ) : (
+                <Send size={15} aria-hidden="true" />
+              )}
+              <span>
+                {loading
+                  ? "Sending…"
+                  : cooldownSec > 0
+                    ? `Resend in ${cooldownSec}s`
+                    : "Resend reset email"}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-4 pt-3">
+            <button
+              type="button"
+              className="auth-inline-link cursor-pointer"
+              onClick={() => {
+                setSent(false);
+                setError(null);
+                setErrorCode(null);
+              }}
+            >
+              Use a different email
+            </button>
+            <a
+              href={createAccountHref}
+              className="auth-inline-link"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(createAccountHref);
+              }}
+            >
+              Create Account
+            </a>
           </div>
         </div>
       ) : (
@@ -884,9 +1284,27 @@ export function ForgotPasswordPage() {
               />
             </div>
 
-            <button type="submit" className="auth-submit-btn mt-1" disabled={loading}>
-              <span>{loading ? "Checking account…" : "Send reset link"}</span>
-              <ArrowRight size={16} aria-hidden="true" />
+            <button
+              type="submit"
+              className="auth-submit-btn mt-1"
+              disabled={loading || cooldownSec > 0}
+            >
+              {loading ? (
+                <>
+                  <Loader2 size={16} className="dm-btn-spin" aria-hidden="true" />
+                  <span>Sending reset link…</span>
+                </>
+              ) : cooldownSec > 0 ? (
+                <>
+                  <Clock size={16} aria-hidden="true" />
+                  <span>Resend available in {cooldownSec}s</span>
+                </>
+              ) : (
+                <>
+                  <span>Send reset link</span>
+                  <ArrowRight size={16} aria-hidden="true" />
+                </>
+              )}
             </button>
           </div>
         </form>
@@ -908,6 +1326,8 @@ export function ForgotPasswordPage() {
   );
 }
 
+const REDIRECT_SECONDS = 3;
+
 export function ResetPasswordPage() {
   const { search, navigate, showToast } = useCart();
   const { verifyResetCode, confirmNewPassword } = useAuth();
@@ -915,21 +1335,39 @@ export function ResetPasswordPage() {
 
   const params = new URLSearchParams(search);
   const urlCode = params.get("oobCode") || "";
+  const emailHint = params.get("email") || "";
 
   const [oobCode, setOobCode] = useState(urlCode);
-  const [targetEmail, setTargetEmail] = useState<string | null>(null);
-  const [codeStatus, setCodeStatus] = useState<"idle" | "checking" | "valid" | "invalid">(
-    urlCode ? "checking" : "idle"
+  const [targetEmail, setTargetEmail] = useState<string | null>(
+    EMAIL_RE.test(emailHint.trim()) ? emailHint.trim() : null
   );
+  const [codeStatus, setCodeStatus] = useState<"missing" | "checking" | "valid" | "invalid">(
+    urlCode ? "checking" : "missing"
+  );
+  const [manualCodeOpen, setManualCodeOpen] = useState(false);
+
   const [newPass, setNewPass] = useState("");
   const [confirmPass, setConfirmPass] = useState("");
+  const [showNewPass, setShowNewPass] = useState(false);
+  const [showConfirmPass, setShowConfirmPass] = useState(false);
+  const [touchedConfirm, setTouchedConfirm] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [redirectCountdown, setRedirectCountdown] = useState(REDIRECT_SECONDS);
   const [loading, setLoading] = useState(false);
+  const verifiedOnceRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!urlCode) return;
+    setOobCode(urlCode);
+    if (!urlCode) {
+      setCodeStatus("missing");
+      return;
+    }
+    if (verifiedOnceRef.current === urlCode) return;
+    verifiedOnceRef.current = urlCode;
+
     let cancelled = false;
     setCodeStatus("checking");
     setError(null);
@@ -943,8 +1381,13 @@ export function ResetPasswordPage() {
       .catch((err) => {
         if (cancelled) return;
         const code = (err as { code?: unknown })?.code;
-        setErrorCode(typeof code === "string" ? code : null);
-        setError(err instanceof Error ? err.message : "This link is invalid or has expired. Please request a new email.");
+        const normalizedCode = typeof code === "string" ? code : null;
+        setErrorCode(normalizedCode);
+        setError(
+          err instanceof Error
+            ? err.message
+            : "This reset link is invalid, expired, or has already been used."
+        );
         setCodeStatus("invalid");
       });
     return () => {
@@ -952,10 +1395,72 @@ export function ResetPasswordPage() {
     };
   }, [urlCode, verifyResetCode]);
 
+  // Smooth countdown & automatic redirect to Login after successful password update
+  useEffect(() => {
+    if (!done) return;
+    setRedirectCountdown(REDIRECT_SECONDS);
+    const loginTarget = targetEmail
+      ? `/login?reset=1&from=app&email=${encodeURIComponent(targetEmail)}`
+      : "/login?reset=1&from=app";
+
+    const tick = window.setInterval(() => {
+      setRedirectCountdown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    const redirectTimer = window.setTimeout(() => {
+      navigate(loginTarget, { replace: true });
+    }, REDIRECT_SECONDS * 1000);
+
+    return () => {
+      window.clearInterval(tick);
+      window.clearTimeout(redirectTimer);
+    };
+  }, [done, targetEmail, navigate]);
+
+  const strength = getPasswordStrength(newPass);
+  const passwordsMatch = confirmPass.length > 0 && newPass === confirmPass;
+  const passwordsMismatch = confirmPass.length > 0 && newPass !== confirmPass;
+  const loginTarget = targetEmail
+    ? `/login?reset=1&from=app&email=${encodeURIComponent(targetEmail)}`
+    : "/login?reset=1&from=app";
+
+  const handleManualVerify = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmedCode = oobCode.trim();
+    if (!trimmedCode) {
+      setError("Enter the reset code from your password reset email.");
+      return;
+    }
+    setError(null);
+    setErrorCode(null);
+    setCodeStatus("checking");
+    try {
+      const emailAddr = await verifyResetCode(trimmedCode);
+      setTargetEmail(emailAddr);
+      setCodeStatus("valid");
+    } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      setErrorCode(typeof code === "string" ? code : null);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "This reset code is invalid, expired, or has already been used."
+      );
+      setCodeStatus("invalid");
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!oobCode.trim()) {
-      setError("Paste the reset code from your Firebase reset email or open the link directly.");
+    if (loading) return;
+    const trimmedCode = oobCode.trim();
+    if (!trimmedCode) {
+      setError("This reset link is missing its security code. Request a new reset email below.");
+      setErrorCode("auth/invalid-action-code");
+      setCodeStatus("invalid");
+      return;
+    }
+    if (!newPass) {
+      setError("Please enter a new password.");
       setErrorCode(null);
       return;
     }
@@ -964,8 +1469,15 @@ export function ResetPasswordPage() {
       setErrorCode(null);
       return;
     }
+    if (!confirmPass) {
+      setTouchedConfirm(true);
+      setError("Please confirm your new password.");
+      setErrorCode(null);
+      return;
+    }
     if (newPass !== confirmPass) {
-      setError("Passwords do not match.");
+      setTouchedConfirm(true);
+      setError("Passwords do not match. Please re-enter both fields.");
       setErrorCode(null);
       return;
     }
@@ -974,13 +1486,22 @@ export function ResetPasswordPage() {
     setErrorCode(null);
     setLoading(true);
     try {
-      await confirmNewPassword(oobCode.trim(), newPass);
+      await confirmNewPassword(trimmedCode, newPass);
       setDone(true);
-      showToast("Password updated. You can now sign in.");
+      showToast("Your password has been successfully reset!");
     } catch (err) {
       const code = (err as { code?: unknown })?.code;
-      setErrorCode(typeof code === "string" ? code : null);
-      setError(err instanceof Error ? err.message : "Could not reset password.");
+      const normalizedCode = typeof code === "string" ? code : null;
+      setErrorCode(normalizedCode);
+      setError(err instanceof Error ? err.message : "Could not update your password.");
+      if (
+        normalizedCode === "auth/expired-action-code" ||
+        normalizedCode === "auth/invalid-action-code" ||
+        normalizedCode === "auth/user-disabled" ||
+        normalizedCode === "auth/user-not-found"
+      ) {
+        setCodeStatus("invalid");
+      }
     } finally {
       setLoading(false);
     }
@@ -992,147 +1513,311 @@ export function ResetPasswordPage() {
       topActionLabel="Back to sign in"
       topActionHref="/login"
       eyebrow="01 / Security Update"
-      headline="Set a new password."
-      description="Choose a strong password for your DAYMARK coffee account."
+      headline={done ? "All updated." : "Set a new password."}
+      description={
+        done
+          ? "Your DAYMARK account is secured with your new password and ready for sign in."
+          : "Choose a strong password for your DAYMARK coffee account."
+      }
       accentFooterLeftLabel="Account Security"
       accentFooterLeftValue="Protected by Firebase Auth"
       accentFooterRight={
         <span className="auth-cup-badge" aria-hidden="true">
-          <KeyRound size={18} strokeWidth={1.9} />
+          {done ? (
+            <ShieldCheck size={18} strokeWidth={1.9} />
+          ) : (
+            <KeyRound size={18} strokeWidth={1.9} />
+          )}
         </span>
       }
       footerMode="links"
     >
-      <h2 className="auth-card-title">Password reset</h2>
-      <p className="auth-card-sub">
-        {codeStatus === "checking"
-          ? "Checking your reset link…"
-          : targetEmail
-            ? `Updating credentials for ${targetEmail}`
-            : codeStatus === "invalid"
-              ? "We couldn't verify this password reset link."
-              : "Enter your new password below."}
-      </p>
-
       {done ? (
-        <div>
-          <div className="ck-alert is-success mb-4" role="status">
-            <CheckCircle2 size={18} aria-hidden="true" />
-            <span>Your password has been updated successfully.</span>
+        <div className="pw-success-hero" role="status" aria-live="polite">
+          <div className="pw-success-ring" aria-hidden="true">
+            <svg viewBox="0 0 64 64" className="pw-success-svg">
+              <circle cx="32" cy="32" r="28" className="pw-success-circle" />
+              <path d="M20 33.5L28 41.5L45 24" className="pw-success-check" />
+            </svg>
           </div>
+          <h2 className="auth-card-title text-center">Password reset complete</h2>
+          <p className="pw-success-headline">
+            Your password has been successfully reset!
+          </p>
+          <p className="pw-success-sub">
+            {targetEmail ? (
+              <>
+                You can now sign in to <strong>{targetEmail}</strong> using your new password.
+              </>
+            ) : (
+              "You can now sign in using your new password."
+            )}
+          </p>
+          <div className="pw-redirect-track" aria-hidden="true">
+            <div className="pw-redirect-fill" />
+          </div>
+          <p className="pw-redirect-label tabular-nums">
+            Redirecting to Sign In in {redirectCountdown}s…
+          </p>
           <button
             type="button"
-            className="auth-submit-btn"
-            onClick={() => navigate("/login")}
+            className="auth-submit-btn mt-2"
+            onClick={() => navigate(loginTarget, { replace: true })}
           >
-            <span>Sign in with new password</span>
+            <span>Sign in now</span>
             <ArrowRight size={16} aria-hidden="true" />
           </button>
         </div>
-      ) : codeStatus === "checking" ? (
-        <div className="ck-alert is-info" role="status">
-          <KeyRound size={18} className="shrink-0" aria-hidden="true" />
-          <span>Validating your secure reset link…</span>
-        </div>
-      ) : codeStatus === "invalid" ? (
-        <div>
-          <div className="ck-alert is-error mb-5 items-start" role="alert">
-            <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
-            <span>{error || "This link is invalid or has expired. Please request a new email."}</span>
-          </div>
-          <div className="ck-fields">
-            {errorCode === "auth/user-not-found" ? (
-              <button
-                type="button"
-                className="auth-submit-btn"
-                onClick={() => navigate("/signup")}
-              >
-                <span>Create Account</span>
-                <ArrowRight size={16} aria-hidden="true" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="auth-submit-btn"
-                onClick={() => navigate("/forgot-password")}
-              >
-                <span>Request a new reset link</span>
-                <ArrowRight size={16} aria-hidden="true" />
-              </button>
-            )}
-            <button
-              type="button"
-              className="auth-social-btn"
-              onClick={() => navigate("/login")}
-            >
-              <span>Back to sign in</span>
-            </button>
-          </div>
-        </div>
       ) : (
-        <form onSubmit={handleSubmit} noValidate>
-          {error && (
-            <div className="ck-alert is-error mb-4" role="alert">
-              <AlertCircle size={18} aria-hidden="true" />
-              <span>{error}</span>
+        <>
+          <h2 className="auth-card-title">
+            {codeStatus === "invalid"
+              ? "Reset link unavailable"
+              : codeStatus === "missing"
+                ? "Reset your password"
+                : "Update password"}
+          </h2>
+          <p className="auth-card-sub">
+            {codeStatus === "checking"
+              ? "Verifying your secure reset link…"
+              : codeStatus === "valid" && targetEmail
+                ? (
+                  <>
+                    Creating a new password for <strong>{targetEmail}</strong>.
+                  </>
+                )
+                : codeStatus === "invalid"
+                  ? "Request a fresh link below to finish resetting your password."
+                  : "Open the link sent to your email, or request a new reset email below."}
+          </p>
+
+          {codeStatus === "checking" && (
+            <div className="ck-alert is-info items-center" role="status">
+              <Loader2 size={18} className="dm-btn-spin shrink-0" aria-hidden="true" />
+              <span>Validating your secure reset link with Firebase…</span>
             </div>
           )}
 
-          <div className="ck-fields">
-            {!urlCode && (
-              <div>
-                <label className="ck-label" htmlFor="resetCode">
-                  Reset code (oobCode)
-                </label>
-                <input
-                  id="resetCode"
-                  type="text"
-                  className="ck-input"
-                  placeholder="Paste code from reset email"
-                  value={oobCode}
-                  onChange={(e) => setOobCode(e.target.value)}
-                />
+          {codeStatus === "invalid" && (
+            <div className="ck-fields">
+              <div className="ck-alert is-error items-start" role="alert">
+                <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <strong className="block mb-0.5">
+                    {errorCode === "auth/expired-action-code"
+                      ? "This reset link has expired"
+                      : errorCode === "auth/user-disabled"
+                        ? "Account disabled"
+                        : errorCode === "auth/user-not-found"
+                          ? "Account not found"
+                          : "Invalid or already-used link"}
+                  </strong>
+                  <span>
+                    {error ||
+                      "This password reset link is invalid, expired, or has already been used."}
+                  </span>
+                </div>
               </div>
-            )}
 
-            <div>
-              <label className="ck-label" htmlFor="resetPass">
-                New password
-              </label>
-              <input
-                id="resetPass"
-                type="password"
-                autoComplete="new-password"
-                className="ck-input"
-                placeholder="At least 6 characters"
-                value={newPass}
-                onChange={(e) => setNewPass(e.target.value)}
-                required
-              />
+              {errorCode === "auth/user-not-found" ? (
+                <button
+                  type="button"
+                  className="auth-submit-btn"
+                  onClick={() => navigate("/signup")}
+                >
+                  <span>Create Account</span>
+                  <ArrowRight size={16} aria-hidden="true" />
+                </button>
+              ) : (
+                <InlineResetResendPanel
+                  initialEmail={targetEmail || emailHint}
+                  buttonLabel="Send new reset link"
+                />
+              )}
+
+              <button
+                type="button"
+                className="auth-social-btn"
+                onClick={() => navigate("/login")}
+              >
+                <span>Back to sign in</span>
+              </button>
             </div>
+          )}
 
-            <div>
-              <label className="ck-label" htmlFor="resetConfirm">
-                Confirm new password
-              </label>
-              <input
-                id="resetConfirm"
-                type="password"
-                autoComplete="new-password"
-                className="ck-input"
-                placeholder="Re-enter new password"
-                value={confirmPass}
-                onChange={(e) => setConfirmPass(e.target.value)}
-                required
+          {codeStatus === "missing" && (
+            <div className="ck-fields">
+              <InlineResetResendPanel
+                initialEmail={emailHint}
+                buttonLabel="Send reset link"
               />
-            </div>
 
-            <button type="submit" className="auth-submit-btn mt-1" disabled={loading}>
-              <span>{loading ? "Updating password…" : "Save new password"}</span>
-              <ArrowRight size={16} aria-hidden="true" />
-            </button>
-          </div>
-        </form>
+              <button
+                type="button"
+                className="auth-inline-link cursor-pointer text-left w-fit"
+                onClick={() => setManualCodeOpen((v) => !v)}
+              >
+                {manualCodeOpen ? "Hide manual reset code" : "Already have a reset code?"}
+              </button>
+
+              {manualCodeOpen && (
+                <form className="pw-manual-box" onSubmit={handleManualVerify} noValidate>
+                  {error && (
+                    <div className="ck-alert is-error mb-3 items-start" role="alert">
+                      <AlertCircle size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{error}</span>
+                    </div>
+                  )}
+                  <label className="ck-label" htmlFor="resetCode">
+                    Reset code from email link
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      id="resetCode"
+                      type="text"
+                      className="ck-input flex-1"
+                      placeholder="Paste reset code"
+                      value={oobCode}
+                      onChange={(e) => setOobCode(e.target.value)}
+                    />
+                    <button type="submit" className="auth-social-btn sm:w-auto px-5">
+                      Verify code
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {codeStatus === "valid" && (
+            <form onSubmit={handleSubmit} noValidate>
+              {error && (
+                <div className="ck-alert is-error mb-4 items-start" role="alert">
+                  <AlertCircle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="ck-fields">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="ck-label" htmlFor="resetPass">
+                      New Password
+                    </label>
+                    {strength.label && (
+                      <span
+                        className={`pw-strength-label is-score-${strength.score}`}
+                        aria-live="polite"
+                      >
+                        {strength.label}
+                      </span>
+                    )}
+                  </div>
+                  <div className="auth-pass-wrap">
+                    <input
+                      id="resetPass"
+                      type={showNewPass ? "text" : "password"}
+                      autoComplete="new-password"
+                      className="ck-input"
+                      placeholder="At least 6 characters"
+                      value={newPass}
+                      onChange={(e) => {
+                        setNewPass(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-pass-toggle"
+                      aria-label={showNewPass ? "Hide new password" : "Show new password"}
+                      onClick={() => setShowNewPass((v) => !v)}
+                    >
+                      {showNewPass ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                  <div className="pw-strength-meter" aria-hidden="true">
+                    {[1, 2, 3].map((seg) => (
+                      <span
+                        key={seg}
+                        className={`pw-strength-bar${
+                          strength.score >= seg ? ` is-filled is-score-${strength.score}` : ""
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <p className="pw-helper-text">
+                    Use at least 6 characters (8+ with a number recommended).
+                  </p>
+                </div>
+
+                <div>
+                  <label className="ck-label" htmlFor="resetConfirm">
+                    Confirm New Password
+                  </label>
+                  <div className="auth-pass-wrap">
+                    <input
+                      id="resetConfirm"
+                      type={showConfirmPass ? "text" : "password"}
+                      autoComplete="new-password"
+                      className={`ck-input${
+                        touchedConfirm && passwordsMismatch ? " is-invalid" : ""
+                      }`}
+                      placeholder="Re-enter your new password"
+                      value={confirmPass}
+                      onChange={(e) => {
+                        setConfirmPass(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      onBlur={() => setTouchedConfirm(true)}
+                      aria-invalid={Boolean(touchedConfirm && passwordsMismatch)}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-pass-toggle"
+                      aria-label={showConfirmPass ? "Hide confirm password" : "Show confirm password"}
+                      onClick={() => setShowConfirmPass((v) => !v)}
+                    >
+                      {showConfirmPass ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                  {passwordsMatch && (
+                    <p className="pw-match-hint is-match" aria-live="polite">
+                      <Check size={14} strokeWidth={2.8} aria-hidden="true" />
+                      <span>Passwords match</span>
+                    </p>
+                  )}
+                  {passwordsMismatch && (
+                    <p className="pw-match-hint is-mismatch" aria-live="polite">
+                      <AlertCircle size={14} aria-hidden="true" />
+                      <span>Passwords do not match</span>
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  className="auth-submit-btn mt-1"
+                  disabled={loading}
+                  aria-busy={loading}
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 size={16} className="dm-btn-spin" aria-hidden="true" />
+                      <span>Updating Password…</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Update Password</span>
+                      <ArrowRight size={16} aria-hidden="true" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          )}
+        </>
       )}
     </AuthSplitFrame>
   );

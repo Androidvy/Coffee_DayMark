@@ -104,7 +104,7 @@ function RequireAuth({
 }
 
 function DaymarkShell() {
-  const { route, search, freeShippingLabel, productMap, toastMessage } = useCart();
+  const { route, search, navigate, freeShippingLabel, productMap, toastMessage } = useCart();
 
   useEffect(() => {
     void testConnection();
@@ -115,6 +115,26 @@ function DaymarkShell() {
       cancelPrefetch();
     };
   }, []);
+
+  // Ensure Firebase email action links work even if they land on `/` or another route (e.g. from Gmail mobile app)
+  useEffect(() => {
+    if (!search) return;
+    const params = new URLSearchParams(search);
+    const mode = params.get("mode") || "";
+    const oobCode = params.get("oobCode") || "";
+    if (!mode || !oobCode) return;
+
+    if (mode === "resetPassword" && route !== "/reset-password" && route !== "/auth/action") {
+      navigate(`/reset-password${search}`, { replace: true });
+      return;
+    }
+    if (
+      (mode === "verifyEmail" || mode === "verifyAndChangeEmail" || mode === "recoverEmail") &&
+      route !== "/auth/action"
+    ) {
+      navigate(`/auth/action${search}`, { replace: true });
+    }
+  }, [route, search, navigate]);
 
   useEffect(() => {
     switch (route) {

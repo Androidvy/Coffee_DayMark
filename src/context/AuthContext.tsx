@@ -101,8 +101,9 @@ export function formatFirebaseAuthError(error: unknown): string {
     case "auth/too-many-requests":
       return "Too many attempts. Please wait a moment before trying again.";
     case "auth/expired-action-code":
+      return "This password reset link has expired. Please request a new reset email below.";
     case "auth/invalid-action-code":
-      return "This link is invalid or has expired. Please request a new email.";
+      return "This reset link is invalid or has already been used. Please request a new reset email below.";
     case "auth/network-request-failed":
       return "Unable to reach Firebase Authentication right now. Check your internet connection, VPN/firewall, browser extensions/blockers, and device date & time, then try again.";
     case "auth/unauthorized-continue-uri":
@@ -422,16 +423,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const requestPasswordReset = useCallback(async (email: string) => {
     const trimmed = email.trim();
+    const encodedEmail = encodeURIComponent(trimmed);
+    const primaryUrl = `${window.location.origin}/login?reset=1&email=${encodedEmail}`;
+    const prodFallbackUrl = `https://coffee-day-mark.vercel.app/login?reset=1&email=${encodedEmail}`;
+
     try {
       await retryOnAuthNetworkError(() =>
         sendPasswordResetEmail(auth, trimmed, {
-          url: `${window.location.origin}/login`,
+          url: primaryUrl,
+          handleCodeInApp: false,
         })
       );
     } catch (error) {
       const code = (error as { code?: unknown })?.code;
       if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {
-        // Fallback for dynamic preview domains (e.g., Vercel preview URLs) not yet allowlisted
+        // On dynamic preview domains not yet allowlisted, try the live production DAYMARK login URL first
+        if (window.location.origin !== "https://coffee-day-mark.vercel.app") {
+          try {
+            await sendPasswordResetEmail(auth, trimmed, {
+              url: prodFallbackUrl,
+              handleCodeInApp: false,
+            });
+            return;
+          } catch {
+            /* fall through to bare sendPasswordResetEmail */
+          }
+        }
         try {
           await sendPasswordResetEmail(auth, trimmed);
           return;
@@ -451,13 +468,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const confirmNewPassword = useCallback(async (oobCode: string, newPassword: string) => {
-    try {
-      await confirmPasswordReset(auth, oobCode, newPassword);
-    } catch (error) {
-      throw createAuthError(error);
-    }
-  }, []);
+  const confirmNewPassword = useCallback(
+    async (oobCode: string, newPassword: string) => {
+      try {
+        await confirmPasswordReset(auth, oobCode, newPassword);
+        // Clear any stale signed-in session so redirecting to /login lets the user
+        // authenticate cleanly with their brand-new password instead of bouncing to /account.
+        await forceInvalidateSession().catch(() => undefined);
+      } catch (error) {
+        throw createAuthError(error);
+      }
+    },
+    [forceInvalidateSession]
+  );
 
   const verifyEmailActionCode = useCallback(
     async (oobCode: string) => {
