@@ -1,5 +1,15 @@
 import { useEffect, useState } from "react";
-import { Check, CheckCircle2, CreditCard, MapPin, Package, Truck } from "lucide-react";
+import {
+  Check,
+  CheckCircle2,
+  CreditCard,
+  Flame,
+  MapPin,
+  Navigation,
+  Package,
+  Receipt,
+  Truck,
+} from "lucide-react";
 import type { DeliveryStatus } from "../../shared/shippingTypes";
 import { formatPrice, formatWeightGrams } from "../data/products";
 import { useCart } from "../context/CartContext";
@@ -9,12 +19,16 @@ import { ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
 
 const CHECKOUT_STEPS = ["Bag", "Delivery", "Payment", "Confirmation"] as const;
-const TRACKING_STAGES: DeliveryStatus[] = [
-  "Order Placed",
-  "Roasted & Packed",
-  "Dispatched",
-  "Out for Delivery",
-  "Delivered",
+const TRACKING_STAGES: Array<{
+  status: DeliveryStatus;
+  subtitle: string;
+  Icon: typeof Receipt;
+}> = [
+  { status: "Order Placed", subtitle: "Order received", Icon: Receipt },
+  { status: "Roasted & Packed", subtitle: "Small-batch roast", Icon: Flame },
+  { status: "Dispatched", subtitle: "With courier", Icon: Truck },
+  { status: "Out for Delivery", subtitle: "Arriving soon", Icon: Navigation },
+  { status: "Delivered", subtitle: "Completed", Icon: CheckCircle2 },
 ];
 
 export function OrderConfirmationPage() {
@@ -81,7 +95,7 @@ export function OrderConfirmationPage() {
 
   const activeStageIdx = Math.max(
     0,
-    TRACKING_STAGES.indexOf(order?.deliveryStatus || "Order Placed")
+    TRACKING_STAGES.findIndex((s) => s.status === (order?.deliveryStatus || "Order Placed"))
   );
   const paymentMethodLabel =
     order?.paymentOption === "upi"
@@ -96,7 +110,7 @@ export function OrderConfirmationPage() {
     <main id="orderPage" className="ck-page-v2">
       <section className="oc-hero-v2">
         <div className="ck-container">
-          <ol className="ck-stepper mb-6" aria-label="Checkout progress">
+          <ol className="ck-stepper oc-stepper-compact" aria-label="Checkout progress">
             {CHECKOUT_STEPS.map((label) => (
               <li key={label} className="ck-step is-done">
                 <div className="ck-step-btn is-static">
@@ -131,8 +145,18 @@ export function OrderConfirmationPage() {
                 />
               </svg>
             </div>
-            <div>
-              <p className="eyebrow mb-1">Order confirmed</p>
+            <div className="oc-hero-text">
+              <p className="oc-hero-kicker">
+                <span>Order confirmed</span>
+                {hasOrder && (
+                  <>
+                    <span className="oc-hero-kicker-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>{order?.deliveryStatus || "Order Placed"}</span>
+                  </>
+                )}
+              </p>
               <h1 className="oc-title-v2">
                 Thank you for your order{addr?.firstName ? `, ${addr.firstName}` : ""}.
               </h1>
@@ -147,6 +171,14 @@ export function OrderConfirmationPage() {
                 )}
               </p>
             </div>
+            {hasOrder && (
+              <div className="oc-hero-total" aria-label="Order total">
+                <span className="oc-hero-total-label">
+                  {order?.paymentStatus === "Paid" ? "Total paid" : "Order total"}
+                </span>
+                <span className="oc-hero-total-value tabular-nums">{formatPrice(finalTotal)}</span>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -193,15 +225,16 @@ export function OrderConfirmationPage() {
               <div className="ck-form-col">
                 {/* Live Tracking Timeline */}
                 <div className="ck-card">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
                     <div>
-                      <h2 className="ck-card-heading mb-0">Live order tracking</h2>
+                      <h2 className="ck-card-heading mb-0">Order tracking</h2>
                       <p className="ck-card-sub mb-0">
-                        Updates automatically from our roastery in Firestore.
+                        Live fulfillment updates from our roastery.
                       </p>
                     </div>
-                    <span className="admin-pill-badge is-sage">
-                      {order?.deliveryStatus || "Order Placed"}
+                    <span className="oc-status-inline">
+                      <CheckCircle2 size={15} strokeWidth={2.2} aria-hidden="true" />
+                      <span>{order?.deliveryStatus || "Order Placed"}</span>
                     </span>
                   </div>
 
@@ -215,19 +248,29 @@ export function OrderConfirmationPage() {
                       />
                     </div>
                     <ol className="oc-track-list" aria-label="Order fulfillment progress">
-                      {TRACKING_STAGES.map((stage, idx) => {
-                        const done = idx <= activeStageIdx;
+                      {TRACKING_STAGES.map(({ status, subtitle, Icon }, idx) => {
+                        const completed = idx < activeStageIdx;
                         const current = idx === activeStageIdx;
                         return (
                           <li
-                            key={stage}
-                            className={`oc-track-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}
+                            key={status}
+                            className={`oc-track-step${idx <= activeStageIdx ? " is-done" : ""}${current ? " is-current" : ""}`}
+                            aria-current={current ? "step" : undefined}
                             style={{ "--step-idx": idx } as React.CSSProperties}
                           >
                             <span className="oc-track-dot" aria-hidden="true">
-                              {idx < activeStageIdx ? <Check size={12} strokeWidth={2.5} /> : idx + 1}
+                              {completed ? (
+                                <Check size={16} strokeWidth={2.6} />
+                              ) : (
+                                <Icon size={16} strokeWidth={2.1} />
+                              )}
                             </span>
-                            <span className="oc-track-label">{stage}</span>
+                            <div className="oc-track-copy">
+                              <span className="oc-track-label">{status}</span>
+                              <span className="oc-track-sub">
+                                {completed ? "Completed" : current ? "Current step" : subtitle}
+                              </span>
+                            </div>
                           </li>
                         );
                       })}
@@ -299,8 +342,8 @@ export function OrderConfirmationPage() {
                 {/* Delivery & Payment Info */}
                 <div className="oc-info-grid">
                   <div className="ck-card">
-                    <div className="flex items-center gap-2 mb-3">
-                      <MapPin size={17} style={{ color: "var(--dm-green)" }} aria-hidden="true" />
+                    <div className="oc-info-head">
+                      <MapPin size={17} className="oc-info-icon" aria-hidden="true" />
                       <h2 className="ck-card-heading mb-0">Delivery address</h2>
                     </div>
                     <address className="oc-address-v2">
@@ -319,8 +362,8 @@ export function OrderConfirmationPage() {
                   </div>
 
                   <div className="ck-card">
-                    <div className="flex items-center gap-2 mb-3">
-                      <CreditCard size={17} style={{ color: "var(--dm-green)" }} aria-hidden="true" />
+                    <div className="oc-info-head">
+                      <CreditCard size={17} className="oc-info-icon" aria-hidden="true" />
                       <h2 className="ck-card-heading mb-0">Payment details</h2>
                     </div>
                     <p className="font-bold mb-1" style={{ color: "var(--dm-ink)" }}>

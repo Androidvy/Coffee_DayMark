@@ -1,6 +1,12 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
-import { doc, getDocFromServer, getFirestore, initializeFirestore } from "firebase/firestore";
+import {
+  doc,
+  enableNetwork,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 import firebaseConfig from "../../firebase-applet-config.json";
 
@@ -15,7 +21,7 @@ export const db = (() => {
       app,
       typeof window !== "undefined"
         ? {
-            experimentalAutoDetectLongPolling: true,
+            experimentalForceLongPolling: true,
             experimentalLongPollingOptions: { timeoutSeconds: 30 },
           }
         : {},
@@ -84,16 +90,54 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let inFlightConnectionTest: Promise<boolean> | null = null;
+let lastConnectionTestOk = false;
+
+function isTransientOfflineError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error ?? "").toLowerCase();
+  const code = String((error as { code?: unknown })?.code ?? "").toLowerCase();
+  return (
+    code === "unavailable" ||
+    msg.includes("the client is offline") ||
+    msg.includes("could not reach cloud firestore")
+  );
+}
+
 export async function testConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, "test", "connection"));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("the client is offline")) {
-      console.error("Please check your Firebase configuration.");
+  if (lastConnectionTestOk) return true;
+  if (typeof navigator !== "undefined" && !navigator.onLine) return false;
+  if (inFlightConnectionTest) return inFlightConnectionTest;
+
+  inFlightConnectionTest = (async () => {
+    const ref = doc(db, "test", "connection");
+    try {
+      await getDocFromServer(ref);
+      lastConnectionTestOk = true;
+      return true;
+    } catch (firstError) {
+      if (!isTransientOfflineError(firstError)) {
+        return false;
+      }
+      // Retry once after explicitly re-enabling network to recover from slow initial transport handshakes
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (typeof navigator !== "undefined" && !navigator.onLine) return false;
+      try {
+        await enableNetwork(db).catch(() => undefined);
+        await getDocFromServer(ref);
+        lastConnectionTestOk = true;
+        return true;
+      } catch (retryError) {
+        if (isTransientOfflineError(retryError)) {
+          console.error("Please check your Firebase configuration.");
+        }
+        return false;
+      }
+    } finally {
+      inFlightConnectionTest = null;
     }
-    return false;
-  }
+  })();
+
+  return inFlightConnectionTest;
 }
 
 export function isFirestoreInternalAssertionError(error: unknown): boolean {

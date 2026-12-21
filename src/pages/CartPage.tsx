@@ -84,10 +84,13 @@ export function CartPage() {
                             src={product.image}
                             fallbackSrc={product.fallbackImage}
                             alt=""
-                            width={110}
-                            height={110}
+                            width={108}
+                            height={108}
                             loading="lazy"
                           />
+                          <span className="ck-qty-v2 tabular-nums" aria-hidden="true">
+                            {qty}
+                          </span>
                         </a>
 
                         <div className="bag-info">
@@ -220,8 +223,8 @@ export function CartPage() {
                     </p>
                     <div className="cart-shipping-track" aria-hidden="true">
                       <div
-                        className="cart-shipping-fill"
-                        style={{ width: `${progressPercent}%` }}
+                        className={`cart-shipping-fill${freeShippingUnlocked ? " is-unlocked" : ""}`}
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPercent / 100))})` }}
                       />
                     </div>
                   </div>

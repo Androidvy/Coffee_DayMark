@@ -112,7 +112,7 @@ export function CartDrawer() {
             </p>
             <div className="cart-shipping-track" aria-hidden="true">
               <div
-                className="cart-shipping-fill"
+                className={`cart-shipping-fill${freeShippingUnlocked ? " is-unlocked" : ""}`}
                 style={{ transform: `scaleX(${Math.max(0, Math.min(1, progressPercent / 100))})` }}
               />
             </div>
@@ -148,10 +148,13 @@ export function CartDrawer() {
                         src={product.image}
                         fallbackSrc={product.fallbackImage}
                         alt={product.name}
-                        width={76}
-                        height={76}
+                        width={78}
+                        height={78}
                         loading="lazy"
                       />
+                      <span className="ck-qty-v2 tabular-nums" aria-hidden="true">
+                        {qty}
+                      </span>
                     </a>
                     <div>
                       <h3 className="cart-name">

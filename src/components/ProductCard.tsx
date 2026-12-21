@@ -87,7 +87,16 @@ export const ProductCard = memo(function ProductCard({ product, index, showDescr
             loading="lazy"
             alt={`DAYMARK ${product.name} ${originLabel} coffee bag`}
           />
-          {outOfStock && <span className="product-stock-pill">Sold out</span>}
+          {outOfStock ? (
+            <span className="product-stock-pill">Sold out</span>
+          ) : (
+            inBagQty > 0 && (
+              <span className="product-qty-badge tabular-nums" aria-label={`${inBagQty} in your bag`}>
+                <Check size={12} strokeWidth={2.8} aria-hidden="true" />
+                {inBagQty} in bag
+              </span>
+            )
+          )}
         </a>
         <p className="product-meta">{metaLine}</p>
         <h3 className="product-name">
