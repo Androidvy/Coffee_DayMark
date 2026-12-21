@@ -1,6 +1,7 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Calendar,
   Check,
   CheckCircle2,
   Clock,
@@ -8,6 +9,7 @@ import {
   Edit3,
   Home,
   LogOut,
+  Mail,
   MapPin,
   Package,
   Phone,
@@ -21,6 +23,7 @@ import {
 } from "lucide-react";
 import type { DeliveryStatus } from "../../shared/shippingTypes";
 import { formatPrice, INDIAN_STATES } from "../data/products";
+import { EmailVerificationCard } from "../components/account/EmailVerificationCard";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
@@ -208,6 +211,9 @@ export function AccountPage() {
 
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<AdminOrderRecord | null>(null);
+  const [showVerifiedBanner, setShowVerifiedBanner] = useState(false);
+  const wasUnverifiedRef = useRef<boolean | null>(null);
+  const autoVerifyBusyRef = useRef(false);
 
   const [profForm, setProfForm] = useState({
     displayName: "",
@@ -258,9 +264,13 @@ export function AccountPage() {
     };
   }, [selectedOrder]);
 
+  const userId = user?.uid ?? null;
+  const orderSubCallbacksRef = useRef({ forceInvalidateSession, navigate, showToast });
+  orderSubCallbacksRef.current = { forceInvalidateSession, navigate, showToast };
+
   // Live Firestore subscription for customer orders so status/AWB changes reflect automatically
   useEffect(() => {
-    if (!authReady || !user || !isVerified) {
+    if (!authReady || !userId || !isVerified) {
       setOrders([]);
       setOrdersLoading(false);
       setOrdersError(null);
@@ -270,7 +280,7 @@ export function AccountPage() {
     setOrdersLoading(true);
     setOrdersError(null);
     const unsub = subscribeCustomerOrders(
-      user.uid,
+      userId,
       (liveOrders) => {
         setOrders(liveOrders);
         setOrdersLoading(false);
@@ -283,9 +293,12 @@ export function AccountPage() {
       async (err) => {
         const invalidAuth = classifyInvalidAuthError(err);
         if (invalidAuth) {
-          await forceInvalidateSession();
-          showToast(invalidAuth.message);
-          navigate(buildInvalidSessionLoginUrl("/account", invalidAuth.code), { replace: true });
+          await orderSubCallbacksRef.current.forceInvalidateSession();
+          orderSubCallbacksRef.current.showToast(invalidAuth.message);
+          orderSubCallbacksRef.current.navigate(
+            buildInvalidSessionLoginUrl("/account", invalidAuth.code),
+            { replace: true }
+          );
           return;
         }
         setOrdersError(
@@ -299,7 +312,7 @@ export function AccountPage() {
     );
 
     return unsub;
-  }, [authReady, user, isVerified, ordersRetryKey, forceInvalidateSession, navigate, showToast]);
+  }, [authReady, userId, isVerified, ordersRetryKey]);
 
   const loadAddresses = useCallback(async () => {
     if (!user || !isVerified) {
@@ -338,12 +351,84 @@ export function AccountPage() {
     void loadAddresses();
   }, [authReady, loadAddresses]);
 
+  // Track unverified -> verified transition to celebrate unlocking the account
+  useEffect(() => {
+    if (!authReady || !userId) {
+      wasUnverifiedRef.current = null;
+      setShowVerifiedBanner(false);
+      return;
+    }
+    if (wasUnverifiedRef.current === null) {
+      wasUnverifiedRef.current = !isVerified;
+      return;
+    }
+    if (wasUnverifiedRef.current && isVerified) {
+      wasUnverifiedRef.current = false;
+      setShowVerifiedBanner(true);
+      showToast("Email verified! Your account is now unlocked.");
+    } else if (!isVerified) {
+      wasUnverifiedRef.current = true;
+    }
+  }, [authReady, userId, isVerified, showToast]);
+
+  // Auto-dismiss the success banner after a calm reading interval
+  useEffect(() => {
+    if (!showVerifiedBanner) return;
+    const timer = window.setTimeout(() => setShowVerifiedBanner(false), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [showVerifiedBanner]);
+
+  // Automatically detect when user verifies their email and returns to this tab
+  useEffect(() => {
+    if (!authReady || !userId || isVerified) return;
+
+    let checks = 0;
+    const maxChecks = 60; // ~10 minutes while tab stays open & visible
+
+    const checkOnce = async () => {
+      if (autoVerifyBusyRef.current) return;
+      if (document.visibilityState === "hidden") return;
+      autoVerifyBusyRef.current = true;
+      try {
+        await refreshAuthUser();
+      } catch {
+        /* ignore transient background checks */
+      } finally {
+        autoVerifyBusyRef.current = false;
+      }
+    };
+
+    const onFocusOrVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      void checkOnce();
+    };
+
+    window.addEventListener("focus", onFocusOrVisibility);
+    document.addEventListener("visibilitychange", onFocusOrVisibility);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      checks += 1;
+      if (checks > maxChecks) {
+        window.clearInterval(intervalId);
+        return;
+      }
+      void checkOnce();
+    }, 10_000);
+
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisibility);
+      document.removeEventListener("visibilitychange", onFocusOrVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [authReady, userId, isVerified, refreshAuthUser]);
+
   useEffect(() => {
     const params = new URLSearchParams(search);
-    if (params.get("verified") !== "1" || !authReady || !user) return;
+    if (params.get("verified") !== "1" || !authReady || !userId) return;
     void refreshAuthUser()
       .then((verified) => {
         if (verified) {
+          setShowVerifiedBanner(true);
           showToast("Email verified! Welcome to DAYMARK.");
         }
       })
@@ -351,7 +436,7 @@ export function AccountPage() {
       .finally(() => {
         navigate("/account", { replace: true });
       });
-  }, [search, authReady, user, refreshAuthUser, showToast, navigate]);
+  }, [search, authReady, userId, refreshAuthUser, showToast, navigate]);
 
   const handleManualRefresh = async () => {
     if (!user || !isVerified) return;
@@ -631,9 +716,10 @@ export function AccountPage() {
 
   return (
     <main id="accountPage" className="acct-page">
-      {/* Compact, refined account header */}
+      {/* Premium account profile header */}
       <section className="acct-hero">
-        <div className="dm-container">
+        <div className="acct-hero-glow" aria-hidden="true" />
+        <div className="dm-container relative z-[1]">
           <nav className="acct-breadcrumb" aria-label="Breadcrumb">
             <a
               href="/"
@@ -648,42 +734,73 @@ export function AccountPage() {
             <span aria-current="page">My account</span>
           </nav>
 
-          <div className="acct-header-row">
+          <div className="acct-header-card">
             <div className="acct-identity">
-              <div className="acct-avatar" aria-hidden={Boolean(user.photoURL && !avatarFailed)}>
-                {user.photoURL && !avatarFailed ? (
-                  <img
-                    src={user.photoURL}
-                    alt={displayName}
-                    referrerPolicy="no-referrer"
-                    onError={() => setAvatarFailed(true)}
-                  />
-                ) : (
-                  <span>{getInitials(displayName, user.email)}</span>
+              <div className="acct-avatar-wrap">
+                <div className="acct-avatar" aria-hidden={Boolean(user.photoURL && !avatarFailed)}>
+                  {user.photoURL && !avatarFailed ? (
+                    <img
+                      src={user.photoURL}
+                      alt={displayName}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                    />
+                  ) : (
+                    <span>{getInitials(displayName, user.email)}</span>
+                  )}
+                </div>
+                {isVerified && (
+                  <span
+                    className="acct-avatar-badge"
+                    title="Email Verified"
+                    aria-label="Email Verified"
+                  >
+                    <Check size={12} strokeWidth={3} aria-hidden="true" />
+                  </span>
                 )}
               </div>
 
               <div className="acct-identity-text">
-                <p className="acct-kicker">Welcome back</p>
-                <h1 className="acct-name">{displayName}</h1>
-                <p className="acct-meta-line">
-                  <span>{user.email}</span>
-                  {isVerified && (
+                <p className="acct-kicker">DAYMARK Member</p>
+                <div className="acct-name-row">
+                  <h1 className="acct-name">{displayName}</h1>
+                  {isVerified ? (
+                    <span
+                      className={`acct-status-badge is-verified${
+                        showVerifiedBanner ? " is-popping" : ""
+                      }`}
+                    >
+                      <CheckCircle2 size={13} aria-hidden="true" />
+                      <span>Email Verified</span>
+                    </span>
+                  ) : (
+                    <span className="acct-status-badge is-pending">
+                      <Clock size={13} aria-hidden="true" />
+                      <span>Verification pending</span>
+                    </span>
+                  )}
+                </div>
+                <div className="acct-meta-line">
+                  <span className="acct-meta-item">
+                    <Mail size={14} aria-hidden="true" />
+                    <span>{user.email}</span>
+                  </span>
+                  {memberSinceLabel !== "—" && (
                     <>
-                      <span aria-hidden="true">·</span>
-                      <span className="acct-verified-inline">
-                        <CheckCircle2 size={13} aria-hidden="true" />
-                        Verified account
+                      <span className="acct-meta-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="acct-meta-item">
+                        <Calendar size={14} aria-hidden="true" />
+                        <span>Member since {memberSinceLabel}</span>
                       </span>
                     </>
                   )}
-                  {memberSinceLabel !== "—" && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>Member since {memberSinceLabel}</span>
-                    </>
-                  )}
-                </p>
+                  <span className="acct-meta-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="acct-meta-item">{providerLabel}</span>
+                </div>
               </div>
             </div>
 
@@ -700,14 +817,14 @@ export function AccountPage() {
               )}
               <button
                 type="button"
-                className="acct-btn acct-btn-outline whitespace-nowrap shrink-0"
+                className="acct-signout-btn whitespace-nowrap shrink-0"
                 onClick={async () => {
                   await logout();
                   showToast("Signed out.");
                   navigate("/");
                 }}
               >
-                <LogOut size={15} aria-hidden="true" />
+                <LogOut size={15} className="acct-signout-icon" aria-hidden="true" />
                 <span>Sign out</span>
               </button>
             </div>
@@ -718,64 +835,49 @@ export function AccountPage() {
       <section className="acct-body">
         <div className="dm-container">
           {!isVerified ? (
-            <div className="acct-panel" style={{ maxWidth: "42rem" }}>
-              <h2 className="acct-panel-title">Verify your email address</h2>
-              <p className="acct-muted mb-5">
-                We sent a verification link to <strong>{user.email}</strong>. Confirm your email to unlock your
-                order history, live delivery tracking, and saved addresses.
-              </p>
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  className="acct-btn acct-btn-primary whitespace-nowrap shrink-0"
-                  onClick={async () => {
-                    try {
-                      const verified = await refreshAuthUser();
-                      if (verified) {
-                        showToast("Email verified!");
-                      } else {
-                        showToast("Email is still unverified. Check your inbox and spam folder.");
-                      }
-                    } catch (err) {
-                      showToast(err instanceof Error ? err.message : "Could not refresh status.");
-                    }
-                  }}
-                >
-                  <RefreshCw size={15} aria-hidden="true" />
-                  <span>I&apos;ve verified — Refresh</span>
-                </button>
-                <button
-                  type="button"
-                  className="acct-btn acct-btn-outline whitespace-nowrap shrink-0"
-                  onClick={async () => {
-                    try {
-                      await resendVerificationEmail();
-                      showToast("Verification email resent.");
-                    } catch (err) {
-                      showToast(err instanceof Error ? err.message : "Could not resend email.");
-                    }
-                  }}
-                >
-                  Resend email
-                </button>
-                <button
-                  type="button"
-                  className="acct-btn acct-btn-outline whitespace-nowrap shrink-0"
-                  onClick={async () => {
-                    try {
-                      await loginWithGoogle();
-                      showToast("Verified via Google.");
-                    } catch (err) {
-                      showToast(err instanceof Error ? err.message : "Google sign-in failed.");
-                    }
-                  }}
-                >
-                  Continue with Google
-                </button>
-              </div>
-            </div>
+            <EmailVerificationCard
+              uid={user.uid}
+              email={user.email || ""}
+              onResend={resendVerificationEmail}
+              onRefreshStatus={refreshAuthUser}
+              onGoogleSignIn={async () => {
+                await loginWithGoogle();
+              }}
+              onShowToast={showToast}
+            />
           ) : (
-            <div className="acct-dashboard">
+            <div className="acct-dashboard is-unlocked">
+              {showVerifiedBanner && (
+                <div className="acct-verified-banner" role="status" aria-live="polite">
+                  <span className="acct-verified-banner-check" aria-hidden="true">
+                    <svg viewBox="0 0 28 28" fill="none">
+                      <path
+                        className="acct-draw-check"
+                        d="M7 14.5L11.8 19.3L21 9.5"
+                        stroke="currentColor"
+                        strokeWidth="2.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </span>
+                  <div className="acct-verified-banner-copy">
+                    <p className="acct-verified-banner-title">Email verified — welcome in!</p>
+                    <p className="acct-verified-banner-desc">
+                      Your email address is confirmed. Order history, live delivery tracking, and saved addresses are now unlocked.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="acct-icon-close shrink-0"
+                    aria-label="Dismiss verification confirmation"
+                    onClick={() => setShowVerifiedBanner(false)}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              )}
+
               {/* Summary Dashboard Cards */}
               <div className="acct-stats-grid" aria-label="Account summary">
                 <div className="acct-stat-card">

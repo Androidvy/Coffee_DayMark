@@ -1,4 +1,5 @@
 import React from "react";
+import { isFirestoreInternalAssertionError } from "../lib/firebase";
 import { attemptChunkReloadOnce, isDynamicImportError } from "../utils/chunkRecovery";
 
 interface ErrorBoundaryState {
@@ -23,6 +24,15 @@ export class ErrorBoundary extends React.Component<
         isChunkError: true,
         message:
           "A fresh version of DAYMARK was just published, or this page couldn't finish loading. Reload to get the latest version.",
+      };
+    }
+
+    if (isFirestoreInternalAssertionError(error)) {
+      return {
+        hasError: true,
+        isChunkError: false,
+        message:
+          "Live database sync hit an unexpected state in this tab. Please reload the page to reconnect cleanly.",
       };
     }
 

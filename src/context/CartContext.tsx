@@ -135,7 +135,8 @@ interface CartContextValue {
   drawerOpen: boolean;
   openDrawer: () => void;
   closeDrawer: () => void;
-  addToCart: (id: string, qty?: number, toastText?: string) => boolean;
+  lastAddedId: string | null;
+  addToCart: (id: string, qty?: number, toastText?: string, options?: { openDrawer?: boolean }) => boolean;
   setQty: (id: string, qty: number) => void;
   removeItem: (id: string) => void;
   toastMessage: string | null;
@@ -143,6 +144,8 @@ interface CartContextValue {
   bumpKey: number;
   lastOrder: OrderRecord | null;
   completeOrder: (record: OrderRecord) => void;
+  stockIssues: string[];
+  hasStockIssues: boolean;
 }
 
 const CartContext = createContext<CartContextValue | null>(null);
@@ -266,15 +269,38 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     () => initialMeta.shippingConfig ?? INITIAL_PUBLIC_CONFIG
   );
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [lastAddedId, setLastAddedId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [bumpKey, setBumpKey] = useState(0);
   const toastTimer = useRef<number | null>(null);
+  const lastAddedTimer = useRef<number | null>(null);
+  const cartRef = useRef<Record<string, number>>({});
   const syncedUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  useEffect(() => {
+    return () => {
+      if (lastAddedTimer.current) window.clearTimeout(lastAddedTimer.current);
+    };
+  }, []);
+
+  const markLastAdded = useCallback((id: string) => {
+    setLastAddedId(id);
+    if (lastAddedTimer.current) window.clearTimeout(lastAddedTimer.current);
+    lastAddedTimer.current = window.setTimeout(() => setLastAddedId(null), 4000);
+  }, []);
 
   const productMap = useMemo(
     () => new Map<string, CatalogProduct>(products.map((p) => [p.id, p])),
     [products]
   );
+  const productMapRef = useRef(productMap);
+  useEffect(() => {
+    productMapRef.current = productMap;
+  }, [productMap]);
 
   const refreshShippingConfig = useCallback(async () => {
     try {
@@ -344,13 +370,14 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshStorefront, refreshShippingConfig]);
 
-  // Sync user cart with Firestore when a verified customer logs in, and clear when signed out
+  // Sync user cart with Firestore when a verified customer logs in (after live catalog loads so stock clamps accurately)
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
       syncedUidRef.current = null;
       setCartSyncedUid(null);
       setCart({});
+      cartRef.current = {};
       setDrawerOpen(false);
       return;
     }
@@ -359,24 +386,29 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       setCartSyncedUid(null);
       return;
     }
+    if (!catalogLoaded) return;
     if (syncedUidRef.current === user.uid) return;
     syncedUidRef.current = user.uid;
 
     const guestCart = loadLocalCart();
-    void mergeGuestCartToFirestore(user.uid, guestCart)
-      .then((merged) => {
+    void mergeGuestCartToFirestore(user.uid, guestCart, productMapRef.current)
+      .then(({ merged, adjustments }) => {
+        cartRef.current = merged;
         setCart(merged);
         try {
           window.localStorage.setItem(CART_KEY, JSON.stringify(merged));
         } catch {
           /* storage unavailable */
         }
+        if (adjustments.length > 0) {
+          showToast(adjustments[0]);
+        }
       })
       .catch(() => undefined)
       .finally(() => {
         setCartSyncedUid(user.uid);
       });
-  }, [authReady, user, isVerified]);
+  }, [authReady, user, isVerified, catalogLoaded]);
 
   const setSavedPincode = useCallback((pin: string) => {
     const clean = pin.replace(/\D/g, "").slice(0, 6);
@@ -407,6 +439,47 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       /* storage unavailable */
     }
   }, []);
+
+  // Real-time stock reconciliation: whenever live Firestore `onSnapshot` lowers positive stock
+  // below a customer's bag quantity, clamp it immediately across state, localStorage, and Firestore.
+  // Items that reach 0 stock remain visible with an "Out of stock" warning & blocked checkout.
+  useEffect(() => {
+    if (!catalogLoaded || !products.length) return;
+    if (user && isVerified && cartSyncedUid !== user.uid) return;
+    const current = cartRef.current;
+    const entries = Object.entries(current);
+    if (entries.length === 0) return;
+
+    let changed = false;
+    const next: Record<string, number> = { ...current };
+    const updatedToSync: Array<{ id: string; qty: number }> = [];
+    let firstNotice = "";
+
+    for (const [id, rawQty] of entries) {
+      const product = productMap.get(id);
+      if (!product) continue;
+      if (product.isAvailable && product.stock > 0 && rawQty > product.stock) {
+        const clamped = Math.min(99, Math.floor(product.stock));
+        next[id] = clamped;
+        changed = true;
+        updatedToSync.push({ id, qty: clamped });
+        if (!firstNotice) {
+          firstNotice = `${product.name} adjusted to ${clamped} bag${clamped === 1 ? "" : "s"} to match live stock.`;
+        }
+      }
+    }
+
+    if (!changed) return;
+    cartRef.current = next;
+    persistCart(next);
+    setCart(next);
+    if (firstNotice) showToast(firstNotice);
+    if (user && isVerified) {
+      updatedToSync.forEach(({ id, qty }) => {
+        void syncCartItemToFirestore(user.uid, id, qty).catch(() => undefined);
+      });
+    }
+  }, [catalogLoaded, products, productMap, user, isVerified, cartSyncedUid, persistCart, showToast]);
 
   const navigate = useCallback((to: string, options?: { replace?: boolean }) => {
     const [pathPart, hashPart] = to.split("#");
@@ -472,19 +545,35 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       }
       const product = productMap.get(id);
       if (!product) return;
-      const maxAllowed = product.isAvailable ? Math.min(99, Math.max(0, product.stock)) : 0;
-      const clampedQty = qty <= 0 ? 0 : Math.min(Math.floor(qty), maxAllowed || 99);
 
-      setCart((prev) => {
-        const next = { ...prev };
-        if (clampedQty <= 0) {
-          delete next[id];
-        } else {
-          next[id] = clampedQty;
-        }
-        persistCart(next);
-        return next;
-      });
+      const requested = Math.floor(Number(qty) || 0);
+      const currentQty = cartRef.current[id] || 0;
+      const maxAllowed = product.isAvailable ? Math.min(99, Math.max(0, Math.floor(product.stock))) : 0;
+
+      if (requested > 0 && maxAllowed <= 0) {
+        showToast(`${product.name} is currently out of stock.`);
+        return;
+      }
+
+      const clampedQty = requested <= 0 ? 0 : Math.min(requested, maxAllowed);
+      if (requested > maxAllowed && maxAllowed > 0) {
+        showToast(
+          `Only ${maxAllowed} bag${maxAllowed === 1 ? "" : "s"} of ${product.name} available.`
+        );
+      }
+      if (clampedQty === currentQty && requested > maxAllowed) {
+        return;
+      }
+
+      const next = { ...cartRef.current };
+      if (clampedQty <= 0) {
+        delete next[id];
+      } else {
+        next[id] = clampedQty;
+      }
+      cartRef.current = next;
+      persistCart(next);
+      setCart(next);
       setBumpKey((k) => k + 1);
       void syncCartItemToFirestore(user.uid, id, clampedQty).catch(() => undefined);
     },
@@ -492,11 +581,17 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   );
 
   const addToCart = useCallback(
-    (id: string, qty = 1, toastText?: string): boolean => {
+    (
+      id: string,
+      qty = 1,
+      toastText?: string,
+      options?: { openDrawer?: boolean }
+    ): boolean => {
       if (!authReady) return false;
       const product = productMap.get(id);
       if (!product) return false;
-      if (!product.isAvailable || product.stock <= 0) {
+      const maxStock = product.isAvailable ? Math.min(99, Math.max(0, Math.floor(product.stock))) : 0;
+      if (maxStock <= 0) {
         showToast(`${product.name} is currently sold out.`);
         return false;
       }
@@ -531,24 +626,41 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
-      let finalQty = 1;
-      setCart((prev) => {
-        const currentQty = prev[id] || 0;
-        const maxStock = Math.min(99, product.stock);
-        finalQty = Math.min(currentQty + qty, maxStock);
-        const next = {
-          ...prev,
-          [id]: finalQty,
-        };
-        persistCart(next);
-        return next;
-      });
+      const safeQty = Math.max(1, Math.floor(qty) || 1);
+      const currentQty = cartRef.current[id] || 0;
+      const remaining = Math.max(0, maxStock - currentQty);
+      if (remaining <= 0) {
+        showToast(
+          `Only ${maxStock} bag${maxStock === 1 ? "" : "s"} of ${product.name} available — already in your bag.`
+        );
+        return false;
+      }
+
+      const addedQty = Math.min(safeQty, remaining);
+      const finalQty = currentQty + addedQty;
+      const next = {
+        ...cartRef.current,
+        [id]: finalQty,
+      };
+      cartRef.current = next;
+      persistCart(next);
+      setCart(next);
       setBumpKey((k) => k + 1);
-      showToast(toastText || `${product.name} added to bag.`);
+      markLastAdded(id);
+      if (options?.openDrawer !== false) {
+        setDrawerOpen(true);
+      }
+      if (addedQty < safeQty) {
+        showToast(
+          `Added ${addedQty} bag${addedQty === 1 ? "" : "s"} of ${product.name} — only ${maxStock} available.`
+        );
+      } else {
+        showToast(toastText || `${product.name} added to bag.`);
+      }
       void syncCartItemToFirestore(user.uid, id, finalQty).catch(() => undefined);
       return true;
     },
-    [authReady, user, isVerified, productMap, persistCart, showToast, navigate, getCurrentFullPath]
+    [authReady, user, isVerified, productMap, persistCart, showToast, navigate, getCurrentFullPath, markLastAdded]
   );
 
   // Replay a pending guest add-to-cart action once verified user & catalog & cart sync are ready
@@ -568,25 +680,43 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
     const product = productMap.get(pending.productId);
     if (!product) return;
-    if (!product.isAvailable || product.stock <= 0) {
+    const maxStock = product.isAvailable ? Math.min(99, Math.max(0, Math.floor(product.stock))) : 0;
+    if (maxStock <= 0) {
       showToast(`${product.name} is currently sold out.`);
       return;
     }
 
-    let finalQty = 1;
-    setCart((prev) => {
-      const currentQty = prev[pending.productId] || 0;
-      const maxStock = Math.min(99, product.stock);
-      finalQty = Math.min(currentQty + pending.qty, maxStock);
-      const next = { ...prev, [pending.productId]: finalQty };
-      persistCart(next);
-      return next;
-    });
+    const currentQty = cartRef.current[pending.productId] || 0;
+    const remaining = Math.max(0, maxStock - currentQty);
+    if (remaining <= 0) {
+      showToast(
+        `Only ${maxStock} bag${maxStock === 1 ? "" : "s"} of ${product.name} available — already in your bag.`
+      );
+      setDrawerOpen(true);
+      return;
+    }
+
+    const requestedQty = Math.max(1, Math.floor(pending.qty) || 1);
+    const addedQty = Math.min(requestedQty, remaining);
+    const finalQty = currentQty + addedQty;
+    const next = { ...cartRef.current, [pending.productId]: finalQty };
+    cartRef.current = next;
+    persistCart(next);
+    setCart(next);
     setBumpKey((k) => k + 1);
+    markLastAdded(pending.productId);
     setDrawerOpen(true);
-    showToast(pending.toastText || `${pending.qty > 1 ? `${pending.qty} × ` : ""}${product.name} added to bag.`);
+    if (addedQty < requestedQty) {
+      showToast(
+        `Added ${addedQty} bag${addedQty === 1 ? "" : "s"} of ${product.name} — only ${maxStock} available.`
+      );
+    } else {
+      showToast(
+        pending.toastText || `${addedQty > 1 ? `${addedQty} × ` : ""}${product.name} added to bag.`
+      );
+    }
     void syncCartItemToFirestore(user.uid, pending.productId, finalQty).catch(() => undefined);
-  }, [authReady, user, isVerified, catalogLoaded, cartSyncedUid, route, productMap, persistCart, showToast]);
+  }, [authReady, user, isVerified, catalogLoaded, cartSyncedUid, route, productMap, persistCart, showToast, markLastAdded]);
 
   const removeItem = useCallback(
     (id: string) => {
@@ -617,6 +747,19 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     () => cartLines.reduce((sum, line) => sum + line.qty, 0),
     [cartLines]
   );
+
+  const stockIssues = useMemo(
+    () =>
+      cartLines
+        .filter((line) => !line.product.isAvailable || line.product.stock <= 0 || line.product.stock < line.qty)
+        .map((line) =>
+          !line.product.isAvailable || line.product.stock <= 0
+            ? `${line.product.name} is currently out of stock.`
+            : `${line.product.name} only has ${line.product.stock} bag${line.product.stock === 1 ? "" : "s"} left (you have ${line.qty} in bag).`
+        ),
+    [cartLines]
+  );
+  const hasStockIssues = stockIssues.length > 0;
 
   const subtotal = useMemo(
     () => cartLines.reduce((sum, line) => sum + line.product.price * line.qty, 0),
@@ -679,7 +822,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
     setDrawerOpen(true);
   }, [authReady, user, showToast, navigate, getCurrentFullPath]);
-  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const closeDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    setLastAddedId(null);
+  }, []);
 
   const value = useMemo<CartContextValue>(
     () => ({
@@ -715,6 +861,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       drawerOpen,
       openDrawer,
       closeDrawer,
+      lastAddedId,
       addToCart,
       setQty,
       removeItem,
@@ -723,6 +870,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       bumpKey,
       lastOrder,
       completeOrder,
+      stockIssues,
+      hasStockIssues,
     }),
     [
       route,
@@ -757,6 +906,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       drawerOpen,
       openDrawer,
       closeDrawer,
+      lastAddedId,
       addToCart,
       setQty,
       removeItem,
@@ -765,6 +915,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       bumpKey,
       lastOrder,
       completeOrder,
+      stockIssues,
+      hasStockIssues,
     ]
   );
 

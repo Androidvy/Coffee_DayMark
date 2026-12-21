@@ -320,7 +320,10 @@ function normalizeProductDoc(id: string, data: Record<string, unknown>, idx: num
   const dims = (data.dimensionsCm && typeof data.dimensionsCm === "object"
     ? data.dimensionsCm
     : {}) as Record<string, unknown>;
-  const stockNum = typeof data.stock === "number" ? Math.max(0, Math.floor(data.stock)) : 25;
+  const stockNum =
+    typeof data.stock === "number" && Number.isFinite(data.stock)
+      ? Math.max(0, Math.floor(data.stock))
+      : 0;
   const categoryName = String(data.category || "House Blend");
   const originName = String(data.origin || categoryName);
   const additionalImages = Array.isArray(data.additionalImages)
@@ -359,7 +362,7 @@ function normalizeProductDoc(id: string, data: Record<string, unknown>, idx: num
       height: typeof dims.height === "number" ? dims.height : 9,
     },
     stock: stockNum,
-    isAvailable: typeof data.isAvailable === "boolean" ? data.isAvailable : stockNum > 0,
+    isAvailable: stockNum > 0 && (typeof data.isAvailable === "boolean" ? data.isAvailable : true),
     sortOrder: typeof data.sortOrder === "number" ? data.sortOrder : idx + 1,
     createdAt: data.createdAt ? timestampToIso(data.createdAt) : undefined,
     updatedAt: data.updatedAt ? timestampToIso(data.updatedAt) : undefined,
@@ -620,6 +623,22 @@ export function toPublicShippingConfig(settings: ShippingSettings): PublicShippi
 // ---------- User Profile, Addresses & Cart ----------
 
 const inFlightUserProfiles = new Map<string, Promise<CustomerProfile | null>>();
+let inFlightEnableNetwork: Promise<void> | null = null;
+let lastEnableNetworkAt = 0;
+
+async function safeEnableNetwork(): Promise<void> {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
+  const now = Date.now();
+  if (inFlightEnableNetwork) return inFlightEnableNetwork;
+  if (now - lastEnableNetworkAt < 15_000) return;
+  lastEnableNetworkAt = now;
+  inFlightEnableNetwork = enableNetwork(db)
+    .catch(() => undefined)
+    .finally(() => {
+      inFlightEnableNetwork = null;
+    });
+  return inFlightEnableNetwork;
+}
 
 function mapUserProfileDoc(uid: string, user: User, data: Record<string, unknown>): CustomerProfile {
   return {
@@ -650,7 +669,7 @@ export async function ensureUserProfile(user: User): Promise<CustomerProfile | n
     } catch (error) {
       if (isFirestoreOfflineError(error)) {
         try {
-          await enableNetwork(db).catch(() => undefined);
+          await safeEnableNetwork();
           await new Promise((resolve) => globalThis.setTimeout(resolve, 800));
           const retrySnap = await getDoc(docRef);
           if (retrySnap.exists()) {
@@ -961,20 +980,59 @@ export async function syncCartItemToFirestore(
   }
 }
 
+export interface MergeGuestCartResult {
+  merged: Record<string, number>;
+  adjustments: string[];
+}
+
 export async function mergeGuestCartToFirestore(
   uid: string,
-  guestCart: Record<string, number>
-): Promise<Record<string, number>> {
+  guestCart: Record<string, number>,
+  stockLookup?: Map<string, Pick<CatalogProduct, "name" | "stock" | "isAvailable">>
+): Promise<MergeGuestCartResult> {
   const remote = await fetchUserCart(uid);
-  const merged: Record<string, number> = { ...remote };
+  const merged: Record<string, number> = {};
+  const adjustments: string[] = [];
   const batch = writeBatch(db);
   let hasWrites = false;
 
-  Object.entries(guestCart).forEach(([productId, qty]) => {
-    const q = Math.floor(Number(qty) || 0);
-    if (q > 0) {
-      const nextQty = Math.min(99, (merged[productId] || 0) + q);
-      merged[productId] = nextQty;
+  const allProductIds = new Set<string>([
+    ...Object.keys(remote),
+    ...Object.keys(guestCart),
+  ]);
+
+  allProductIds.forEach((productId) => {
+    const remoteQty = Math.max(0, Math.floor(Number(remote[productId]) || 0));
+    const guestQty = Math.max(0, Math.floor(Number(guestCart[productId]) || 0));
+    const combinedQty = remoteQty + guestQty;
+    if (combinedQty <= 0) return;
+
+    const product = stockLookup?.get(productId);
+    let nextQty = Math.min(99, combinedQty);
+
+    if (stockLookup) {
+      if (!product || !product.isAvailable || product.stock <= 0) {
+        if (remoteQty > 0) {
+          batch.delete(doc(db, "users", uid, "cart", productId));
+          hasWrites = true;
+        }
+        if (product) {
+          adjustments.push(`${product.name} is out of stock and was removed from your bag.`);
+        }
+        return;
+      }
+
+      const maxStock = Math.min(99, Math.max(0, Math.floor(product.stock)));
+      if (combinedQty > maxStock) {
+        nextQty = maxStock;
+        adjustments.push(
+          `${product.name} adjusted to ${maxStock} bag${maxStock === 1 ? "" : "s"} to match live stock.`
+        );
+      }
+    }
+
+    merged[productId] = nextQty;
+    if (nextQty !== remoteQty) {
       batch.set(doc(db, "users", uid, "cart", productId), {
         productId,
         userId: uid,
@@ -992,7 +1050,7 @@ export async function mergeGuestCartToFirestore(
       handleFirestoreError(error, OperationType.WRITE, `users/${uid}/cart`);
     }
   }
-  return merged;
+  return { merged, adjustments };
 }
 
 export async function clearUserCartFirestore(uid: string, productIds: string[]): Promise<void> {
@@ -1010,17 +1068,47 @@ export async function clearUserCartFirestore(uid: string, productIds: string[]):
 
 // ---------- Orders & Customer Reviews & Newsletter ----------
 
+const SAFE_ORDER_ID_RE = /^ord-[a-z0-9-]{4,48}$/;
+
 export async function placeFirestoreOrder(params: {
   uid: string;
   order: StoredOrderRecord;
+  idempotencyOrderId?: string;
 }): Promise<AdminOrderRecord> {
-  const orderId = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const candidateId = params.idempotencyOrderId?.trim() || "";
+  const orderId = SAFE_ORDER_ID_RE.test(candidateId)
+    ? candidateId
+    : `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const path = `orders/${orderId}`;
   const { uid, order } = params;
 
   // CRITICAL: Always force a live Firebase Auth check (reload + fresh ID token)
   // right before creating any order so deleted, disabled, or revoked accounts are blocked immediately.
   await requireActiveVerifiedAuthUser(uid, { forceFresh: true });
+
+  // Aggregate quantities per unique productId so duplicate line items cannot bypass stock checks
+  const aggregatedItems = new Map<
+    string,
+    { id: string; name: string; totalQty: number; unitPrice: number }
+  >();
+  for (const item of order.items) {
+    const qty = Math.max(0, Math.floor(Number(item.qty) || 0));
+    if (qty <= 0) continue;
+    const prev = aggregatedItems.get(item.id);
+    if (prev) {
+      prev.totalQty += qty;
+    } else {
+      aggregatedItems.set(item.id, {
+        id: item.id,
+        name: item.name,
+        totalQty: qty,
+        unitPrice: item.unitPrice,
+      });
+    }
+  }
+  if (aggregatedItems.size === 0) {
+    throw new Error("Your bag has no valid items.");
+  }
 
   try {
     await runTransaction(db, async (tx) => {
@@ -1034,38 +1122,42 @@ export async function placeFirestoreOrder(params: {
         );
       }
 
-      // Check and decrement stock for any product that exists in Firestore `products`
+      // Read all unique product documents atomically inside the transaction
       const productSnaps = await Promise.all(
-        order.items.map(async (item) => {
-          const pRef = doc(db, "products", item.id);
+        Array.from(aggregatedItems.values()).map(async (entry) => {
+          const pRef = doc(db, "products", entry.id);
           const pSnap = await tx.get(pRef);
-          return { item, pRef, pSnap };
+          return { entry, pRef, pSnap };
         })
       );
 
-      for (const { item, pRef, pSnap } of productSnaps) {
-        if (pSnap.exists()) {
-          const pData = pSnap.data();
-          const currentStock = Math.max(0, Math.floor(Number(pData.stock) || 0));
-          const isAvail = Boolean(pData.isAvailable);
-          const livePrice = Number(pData.price);
-          if (!isAvail || currentStock < item.qty) {
-            throw new Error(
-              `${item.name} only has ${currentStock} bag${currentStock === 1 ? "" : "s"} left in stock.`
-            );
-          }
-          if (Number.isFinite(livePrice) && Math.abs(livePrice - item.unitPrice) >= 1) {
-            throw new Error(
-              `Price for ${item.name} updated to ₹${Math.round(livePrice).toLocaleString("en-IN")}. Please review your refreshed total and try again.`
-            );
-          }
-          const nextStock = currentStock - item.qty;
-          tx.update(pRef, {
-            stock: nextStock,
-            isAvailable: nextStock > 0,
-            updatedAt: serverTimestamp(),
-          });
+      for (const { entry, pRef, pSnap } of productSnaps) {
+        if (!pSnap.exists()) {
+          throw new Error(`${entry.name} is no longer available.`);
         }
+        const pData = pSnap.data();
+        const currentStock = Math.max(0, Math.floor(Number(pData.stock) || 0));
+        const isAvail = Boolean(pData.isAvailable);
+        const livePrice = Number(pData.price);
+        if (!isAvail || currentStock <= 0) {
+          throw new Error(`${entry.name} is out of stock.`);
+        }
+        if (currentStock < entry.totalQty) {
+          throw new Error(
+            `${entry.name} only has ${currentStock} bag${currentStock === 1 ? "" : "s"} left in stock.`
+          );
+        }
+        if (Number.isFinite(livePrice) && Math.abs(livePrice - entry.unitPrice) >= 1) {
+          throw new Error(
+            `Price for ${entry.name} updated to ₹${Math.round(livePrice).toLocaleString("en-IN")}. Please review your refreshed total and try again.`
+          );
+        }
+        const nextStock = Math.max(0, currentStock - entry.totalQty);
+        tx.update(pRef, {
+          stock: nextStock,
+          isAvailable: nextStock > 0,
+          updatedAt: serverTimestamp(),
+        });
       }
 
       const resolvedPaymentOption: PaymentOption =
@@ -1125,12 +1217,14 @@ export async function placeFirestoreOrder(params: {
         orderDocPayload.razorpayMode = order.razorpayMode;
       }
 
+      // Because `orders/{orderId}` create rules deny overwriting an existing order for non-admins,
+      // writing to the same idempotencyOrderId guarantees stock is deducted at most once per order.
       tx.set(doc(db, "orders", orderId), orderDocPayload);
     });
 
     await clearUserCartFirestore(
       uid,
-      order.items.map((i) => i.id)
+      Array.from(aggregatedItems.keys())
     );
 
     const finalPaymentOption: PaymentOption =
@@ -1156,6 +1250,21 @@ export async function placeFirestoreOrder(params: {
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
+    // If a retried submit hit an already-committed order with the same idempotencyOrderId,
+    // recover cleanly and return the existing order without deducting stock a second time.
+    if (candidateId && SAFE_ORDER_ID_RE.test(candidateId)) {
+      const code = String((error as { code?: unknown })?.code || "").toLowerCase();
+      if (code === "permission-denied" || code === "already-exists" || code === "aborted") {
+        const existingSnap = await getDoc(doc(db, "orders", orderId)).catch(() => null);
+        if (existingSnap?.exists()) {
+          const existingData = existingSnap.data() as Record<string, unknown>;
+          if (existingData.userId === uid) {
+            await clearUserCartFirestore(uid, Array.from(aggregatedItems.keys())).catch(() => undefined);
+            return mapOrderDoc(existingSnap.id, existingData);
+          }
+        }
+      }
+    }
     if (error instanceof AuthSessionError) {
       await signOut(auth).catch(() => undefined);
       clearLocalAuthSessionData();
@@ -1164,8 +1273,11 @@ export async function placeFirestoreOrder(params: {
     if (
       isAuthNetworkError(error) ||
       (error instanceof Error &&
-        (error.message.includes("left in stock") ||
+        (error.message.includes("out of stock") ||
+          error.message.includes("no longer available") ||
+          error.message.includes("left in stock") ||
           error.message.includes("Price for ") ||
+          error.message.includes("no valid items") ||
           error.message.includes("Unable to verify your account right now")))
     ) {
       throw error;

@@ -96,6 +96,15 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+export function isFirestoreInternalAssertionError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return (
+    msg.includes("INTERNAL ASSERTION FAILED") ||
+    msg.includes("(ID: ca9)") ||
+    msg.includes("(ID: b815)")
+  );
+}
+
 // Blueprint-synchronized validation helpers
 export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 export const PINCODE_PATTERN = /^[1-9][0-9]{5}$/;

@@ -316,69 +316,77 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     setAdminProfilePref(profile?.coffeePreference === "ground" ? "ground" : "whole-bean");
   }, [profile, user]);
 
-  const loadAdminWorkspace = useCallback(async () => {
-    if (!user || !isVerified || !isAdmin) return;
-    setLoadingAdminData(true);
-    setAdminError(null);
-    try {
-      const results = await Promise.allSettled([
-        fetchAllOrdersAdmin(),
-        fetchAllCustomersAdmin(),
-        fetchAllReviewsAdmin(),
-        fetchAdminsList(),
-        fetchFrontendShippingSettings(),
-      ]);
+  const adminUid = user?.uid ?? null;
 
-      const errors: string[] = [];
+  const loadAdminWorkspace = useCallback(
+    async (options?: { includeOrders?: boolean }) => {
+      if (!adminUid || !isVerified || !isAdmin) return;
+      const includeOrders = options?.includeOrders ?? true;
+      setLoadingAdminData(true);
+      setAdminError(null);
+      try {
+        const results = await Promise.allSettled([
+          includeOrders ? fetchAllOrdersAdmin() : Promise.resolve(null),
+          fetchAllCustomersAdmin(),
+          fetchAllReviewsAdmin(),
+          fetchAdminsList(),
+          fetchFrontendShippingSettings(),
+        ]);
 
-      if (results[0].status === "fulfilled") {
-        const ordersRes = results[0].value;
-        setOrders(ordersRes);
-        setTrackingDrafts((prev) => {
-          const next = { ...prev };
-          ordersRes.forEach((o) => {
-            if (next[o.id] === undefined) next[o.id] = o.trackingNumber || "";
-          });
-          return next;
-        });
-      } else {
-        errors.push("orders");
+        const errors: string[] = [];
+
+        if (includeOrders) {
+          if (results[0].status === "fulfilled" && Array.isArray(results[0].value)) {
+            const ordersRes = results[0].value;
+            setOrders(ordersRes);
+            setTrackingDrafts((prev) => {
+              const next = { ...prev };
+              ordersRes.forEach((o) => {
+                if (next[o.id] === undefined) next[o.id] = o.trackingNumber || "";
+              });
+              return next;
+            });
+          } else if (results[0].status === "rejected") {
+            errors.push("orders");
+          }
+        }
+
+        if (results[1].status === "fulfilled") {
+          setCustomers(results[1].value);
+        } else {
+          errors.push("customers");
+        }
+
+        if (results[2].status === "fulfilled") {
+          setAdminReviews(results[2].value);
+        } else {
+          errors.push("reviews");
+        }
+
+        if (results[3].status === "fulfilled") {
+          setAdminsList(results[3].value);
+        } else {
+          errors.push("admin team");
+        }
+
+        if (results[4].status === "fulfilled") {
+          setShippingDraft(results[4].value);
+          setBlockedText(results[4].value.blockedPincodes.join(", "));
+        } else {
+          errors.push("shipping rules");
+        }
+
+        if (errors.length > 0) {
+          setAdminError(
+            `Could not load ${errors.join(", ")} from Firestore. Please check your connection and retry.`
+          );
+        }
+      } finally {
+        setLoadingAdminData(false);
       }
-
-      if (results[1].status === "fulfilled") {
-        setCustomers(results[1].value);
-      } else {
-        errors.push("customers");
-      }
-
-      if (results[2].status === "fulfilled") {
-        setAdminReviews(results[2].value);
-      } else {
-        errors.push("reviews");
-      }
-
-      if (results[3].status === "fulfilled") {
-        setAdminsList(results[3].value);
-      } else {
-        errors.push("admin team");
-      }
-
-      if (results[4].status === "fulfilled") {
-        setShippingDraft(results[4].value);
-        setBlockedText(results[4].value.blockedPincodes.join(", "));
-      } else {
-        errors.push("shipping rules");
-      }
-
-      if (errors.length > 0) {
-        setAdminError(
-          `Could not load ${errors.join(", ")} from Firestore. Please check your connection and retry.`
-        );
-      }
-    } finally {
-      setLoadingAdminData(false);
-    }
-  }, [user, isVerified, isAdmin]);
+    },
+    [adminUid, isVerified, isAdmin]
+  );
 
   useEffect(() => {
     if (authReady && !user) {
@@ -388,8 +396,10 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   }, [authReady, user, defaultTab, navigate]);
 
   useEffect(() => {
-    if (user && isVerified && isAdmin) {
-      void loadAdminWorkspace();
+    if (adminUid && isVerified && isAdmin) {
+      // Let subscribeAllOrdersAdmin drive orders directly on mount to avoid racing an
+      // identical getDocs query against the live onSnapshot target.
+      void loadAdminWorkspace({ includeOrders: false });
       const unsubOrders = subscribeAllOrdersAdmin(
         (liveOrders) => {
           setOrders(liveOrders);
@@ -417,7 +427,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       setSelectedCustomer(null);
       setAdminError(null);
     }
-  }, [user, isVerified, isAdmin, loadAdminWorkspace]);
+  }, [adminUid, isVerified, isAdmin, loadAdminWorkspace]);
 
   const todayLabel = useMemo(
     () =>
@@ -1772,10 +1782,16 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                                   value={editingProduct.stock}
                                   onChange={(e) => {
                                     const nextStock = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                    const wasOutOfStock = editingProduct.stock <= 0;
                                     setEditingProduct({
                                       ...editingProduct,
                                       stock: nextStock,
-                                      isAvailable: nextStock > 0 ? editingProduct.isAvailable : false,
+                                      isAvailable:
+                                        nextStock <= 0
+                                          ? false
+                                          : wasOutOfStock
+                                            ? true
+                                            : editingProduct.isAvailable,
                                     });
                                   }}
                                   required
@@ -1816,12 +1832,17 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                                 <label className="admin-check">
                                   <input
                                     type="checkbox"
-                                    checked={editingProduct.isAvailable}
+                                    checked={editingProduct.stock > 0 && editingProduct.isAvailable}
+                                    disabled={editingProduct.stock <= 0}
                                     onChange={(e) =>
                                       setEditingProduct({ ...editingProduct, isAvailable: e.target.checked })
                                     }
                                   />
-                                  <span>Available for purchase</span>
+                                  <span>
+                                    {editingProduct.stock <= 0
+                                      ? "Out of stock (add stock to enable)"
+                                      : "Available for purchase"}
+                                  </span>
                                 </label>
                               </div>
                             </div>

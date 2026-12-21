@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { RoastType } from "../data/products";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import {
+  fetchProductsFromFirestore,
   seedInitialCatalogToFirestore,
-  subscribeFilteredShopProducts,
-  type CatalogProduct,
 } from "../services/firebaseStore";
 import { ProductCard } from "../components/ProductCard";
 
@@ -29,6 +28,7 @@ export function ShopPage() {
     products: allCatalogProducts,
     catalogLoaded,
     catalogError,
+    refreshStorefront,
     showToast,
   } = useCart();
   const { isAdmin } = useAuth();
@@ -38,10 +38,9 @@ export function ShopPage() {
   const [sort, setSort] = useState<SortValue>("featured");
   const [queryText, setQueryText] = useState("");
 
-  const [firestoreProducts, setFirestoreProducts] = useState<CatalogProduct[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [retryToken, setRetryToken] = useState(0);
+  const [fallbackProducts, setFallbackProducts] = useState<typeof allCatalogProducts | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
 
   const activeOrigins = useMemo(() => {
@@ -67,59 +66,15 @@ export function ShopPage() {
     return [...active, ...extras];
   }, [origins, allCatalogProducts]);
 
-  // Reuse the shared CartContext catalog listener when unfiltered to avoid a duplicate Firestore onSnapshot.
-  // Only open a dedicated filtered query when the user chooses a roast or origin filter.
-  const isUnfiltered = filter === "all" && originFilter === "all";
+  // Always reuse the single shared live CartContext catalog listener to avoid duplicate
+  // Firestore onSnapshot target churn when switching roast/origin filter chips.
+  const effectiveProducts = allCatalogProducts.length > 0 ? allCatalogProducts : fallbackProducts ?? [];
+  const loading = !catalogLoaded && effectiveProducts.length === 0 && !retrying;
+  const errorMsg = effectiveProducts.length > 0 ? null : retryError || catalogError;
 
-  useEffect(() => {
-    if (isUnfiltered) {
-      setFirestoreProducts(allCatalogProducts);
-      setLoading(!catalogLoaded);
-      setErrorMsg(catalogError);
-      return;
-    }
-
-    setLoading(true);
-    setErrorMsg(null);
-
-    const unsubscribe = subscribeFilteredShopProducts(
-      {
-        roast: filter,
-        origin: originFilter,
-        category: "all",
-      },
-      (items) => {
-        setFirestoreProducts(items);
-        setLoading(false);
-        setErrorMsg(null);
-      },
-      (err) => {
-        setErrorMsg(err.message || "Could not load products from Firebase Firestore.");
-        setLoading(false);
-      }
-    );
-
-    return () => unsubscribe();
-  }, [isUnfiltered, filter, originFilter, retryToken, allCatalogProducts, catalogLoaded, catalogError]);
-
-  // Apply origin fallback for pre-migration docs missing `origin`, combine search & sort
   const visibleProducts = useMemo(() => {
-    let source = isUnfiltered ? allCatalogProducts : firestoreProducts;
-
-    // If querying origin directly returned 0 only because legacy docs lacked `origin` field
-    if (
-      originFilter !== "all" &&
-      filter === "all" &&
-      source.length === 0 &&
-      allCatalogProducts.length > 0
-    ) {
-      source = allCatalogProducts.filter(
-        (p) => (p.origin || p.category).toLowerCase() === originFilter.toLowerCase()
-      );
-    }
-
     const q = queryText.trim().toLowerCase();
-    const filtered = source.filter((p) => {
+    const filtered = effectiveProducts.filter((p) => {
       const originVal = (p.origin || p.category || "").toLowerCase();
       const matchesRoast = filter === "all" || p.roast === filter;
       const matchesOrigin =
@@ -146,7 +101,7 @@ export function ShopPage() {
           return (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
       }
     });
-  }, [isUnfiltered, firestoreProducts, allCatalogProducts, filter, originFilter, sort, queryText]);
+  }, [effectiveProducts, filter, originFilter, sort, queryText]);
 
   useRevealObserver(
     `${filter}-${originFilter}-${sort}-${queryText}-${visibleProducts.length}-${loading}`
@@ -159,6 +114,20 @@ export function ShopPage() {
     setQueryText("");
   }, []);
 
+  const handleRetryLoad = useCallback(async () => {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await refreshStorefront();
+      const items = await fetchProductsFromFirestore();
+      setFallbackProducts(items);
+    } catch (err) {
+      setRetryError(err instanceof Error ? err.message : "Could not load products from Firebase Firestore.");
+    } finally {
+      setRetrying(false);
+    }
+  }, [refreshStorefront]);
+
   const handleSeedFromShop = async () => {
     setSeeding(true);
     try {
@@ -166,7 +135,7 @@ export function ShopPage() {
       showToast(
         `Seeded ${res.productsSeeded} coffees to Firestore (${res.storageUploaded} images uploaded to Storage).`
       );
-      setRetryToken((n) => n + 1);
+      await handleRetryLoad();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Could not seed starter coffees.");
     } finally {
@@ -317,10 +286,11 @@ export function ShopPage() {
               <button
                 type="button"
                 className="btn-pill btn-pill-outline"
-                onClick={() => setRetryToken((n) => n + 1)}
+                disabled={retrying}
+                onClick={() => void handleRetryLoad()}
               >
                 <RefreshCw size={15} aria-hidden="true" />
-                <span>Try again</span>
+                <span>{retrying ? "Retrying…" : "Try again"}</span>
               </button>
             </div>
           ) : loading ? (

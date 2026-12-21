@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { X } from "lucide-react";
+import { CheckCircle2, X } from "lucide-react";
 import { formatPrice, formatWeightGrams, isFreeShipping } from "../data/products";
 import { useCart } from "../context/CartContext";
 import { ArrowRightIcon } from "./Icons";
@@ -11,6 +11,8 @@ export function CartDrawer() {
     drawerOpen,
     closeDrawer,
     cartLines,
+    itemCount,
+    lastAddedId,
     subtotal,
     grossProductWeightGrams,
     freeShippingThreshold,
@@ -19,6 +21,8 @@ export function CartDrawer() {
     setQty,
     removeItem,
     navigate,
+    hasStockIssues,
+    stockIssues,
   } = useCart();
 
   useEffect(() => {
@@ -42,6 +46,9 @@ export function CartDrawer() {
     freeShippingThreshold > 0
       ? Math.min(100, Math.round((subtotal / freeShippingThreshold) * 100))
       : 100;
+  const justAddedLine = lastAddedId
+    ? cartLines.find((line) => line.product.id === lastAddedId) ?? null
+    : null;
 
   return (
     <>
@@ -58,19 +65,37 @@ export function CartDrawer() {
         aria-labelledby="cartDrawerTitle"
         aria-hidden={!drawerOpen}
       >
+        <div className="cart-sheet-handle" aria-hidden="true" />
+
         <div className="cart-header">
-          <h2 className="drawer-title" id="cartDrawerTitle">
-            Your bag
-          </h2>
+          <div className="cart-header-title-wrap">
+            <h2 className="drawer-title" id="cartDrawerTitle">
+              Your bag
+            </h2>
+            {!empty && (
+              <span className="cart-header-count tabular-nums">
+                ({itemCount})
+              </span>
+            )}
+          </div>
           <button
             type="button"
             className="drawer-close"
-            aria-label="Close cart"
+            aria-label="Close bag"
             onClick={closeDrawer}
           >
             <X size={20} />
           </button>
         </div>
+
+        {justAddedLine && drawerOpen && (
+          <div className="cart-added-banner" role="status" aria-live="polite">
+            <CheckCircle2 size={16} aria-hidden="true" />
+            <span>
+              <strong>{justAddedLine.product.name}</strong> added to your bag
+            </span>
+          </div>
+        )}
 
         {!empty && (
           <div className="cart-shipping-meter" aria-live="polite">
@@ -99,9 +124,13 @@ export function CartDrawer() {
             <ul className="cart-items">
               {cartLines.map(({ product, qty }, idx) => {
                 const productUrl = `/product?id=${product.id}`;
+                const isJustAdded = product.id === lastAddedId;
+                const isOutOfStock = !product.isAvailable || product.stock <= 0;
+                const atStockLimit = isOutOfStock || qty >= Math.min(99, product.stock);
+                const overStock = !isOutOfStock && qty > product.stock;
                 return (
                   <li
-                    className="cart-line"
+                    className={`cart-line${isJustAdded ? " is-just-added" : ""}`}
                     key={product.id}
                     style={{ "--line-idx": Math.min(idx, 6) } as React.CSSProperties}
                   >
@@ -118,7 +147,7 @@ export function CartDrawer() {
                       <ResilientImage
                         src={product.image}
                         fallbackSrc={product.fallbackImage}
-                        alt=""
+                        alt={product.name}
                         width={76}
                         height={76}
                         loading="lazy"
@@ -139,6 +168,23 @@ export function CartDrawer() {
                       <p className="cart-notes tabular-nums">
                         {formatPrice(product.price)} · {product.category}
                       </p>
+                      {(isOutOfStock || overStock || qty === product.stock || product.stock <= 5) && (
+                        <p
+                          className={
+                            isOutOfStock || overStock
+                              ? "ck-item-stock-warn mt-1"
+                              : "cart-notes mt-1"
+                          }
+                        >
+                          {isOutOfStock
+                            ? "Out of stock — remove to checkout"
+                            : overStock
+                              ? `Only ${product.stock} left in stock`
+                              : qty === product.stock
+                                ? `Max available (${product.stock})`
+                                : `Only ${product.stock} left`}
+                        </p>
+                      )}
                       <div className="qty" role="group" aria-label={`Quantity for ${product.name}`}>
                         <button
                           type="button"
@@ -152,7 +198,12 @@ export function CartDrawer() {
                         </output>
                         <button
                           type="button"
-                          aria-label="Increase quantity"
+                          aria-label={
+                            atStockLimit
+                              ? `Maximum available stock of ${product.name} reached`
+                              : "Increase quantity"
+                          }
+                          disabled={atStockLimit}
                           onClick={() => setQty(product.id, qty + 1)}
                         >
                           +
@@ -213,26 +264,41 @@ export function CartDrawer() {
               <span className="tabular-nums">{formatPrice(subtotal)}</span>
             </div>
 
+            {hasStockIssues && !empty && (
+              <p className="ck-item-stock-warn mt-3" role="alert">
+                {stockIssues[0]}
+              </p>
+            )}
+
             <button
               type="button"
               className="btn-pill btn-pill-dark w-full justify-center mt-3"
-              disabled={empty}
+              disabled={empty || hasStockIssues}
               onClick={() => navigate("/checkout")}
             >
               Checkout
               <ArrowRightIcon />
             </button>
 
-            <a
-              href="/cart"
-              className="back-link justify-center w-full mt-2"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("/cart");
-              }}
-            >
-              View full bag
-            </a>
+            <div className="cart-footer-secondary-row">
+              <button
+                type="button"
+                className="btn-pill btn-pill-outline cart-secondary-btn whitespace-nowrap shrink-0"
+                onClick={closeDrawer}
+              >
+                Continue shopping
+              </button>
+              <a
+                href="/cart"
+                className="btn-pill btn-pill-outline cart-secondary-btn whitespace-nowrap shrink-0"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate("/cart");
+                }}
+              >
+                View bag
+              </a>
+            </div>
           </div>
         </div>
       </aside>

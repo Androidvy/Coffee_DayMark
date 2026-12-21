@@ -1,5 +1,7 @@
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
+import { Check, Loader2 } from "lucide-react";
 import { formatPrice, ROAST_LABELS } from "../data/products";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import type { CatalogProduct } from "../services/firebaseStore";
 import { ResilientImage } from "./ResilientImage";
@@ -12,11 +14,23 @@ interface ProductCardProps {
 }
 
 export const ProductCard = memo(function ProductCard({ product, index, showDescription = false }: ProductCardProps) {
-  const { navigate, addToCart } = useCart();
-  const [added, setAdded] = useState(false);
-  const timerRef = useRef<number | null>(null);
+  const { navigate, addToCart, cart } = useCart();
+  const { user, authReady, isVerified } = useAuth();
+  const [addState, setAddState] = useState<"idle" | "adding" | "added">("idle");
+  const addingLockRef = useRef(false);
+  const addDelayTimerRef = useRef<number | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (addDelayTimerRef.current) window.clearTimeout(addDelayTimerRef.current);
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+    };
+  }, []);
 
   const outOfStock = !product.isAvailable || product.stock <= 0;
+  const inBagQty = cart[product.id] || 0;
+  const maxInBag = !outOfStock && inBagQty >= Math.min(99, product.stock);
   const originLabel = product.origin || product.category;
   const metaLine =
     originLabel.toLowerCase() === product.category.toLowerCase()
@@ -24,12 +38,27 @@ export const ProductCard = memo(function ProductCard({ product, index, showDescr
       : `${product.category} · ${originLabel} · ${ROAST_LABELS[product.roast]}`;
 
   const handleAdd = () => {
-    if (outOfStock) return;
-    const didAdd = addToCart(product.id);
-    if (!didAdd) return;
-    setAdded(true);
-    if (timerRef.current) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setAdded(false), 1200);
+    if (outOfStock || maxInBag || addingLockRef.current) return;
+    // Redirect guests/unverified users immediately without artificial delay
+    if (!authReady || !user || !isVerified) {
+      addToCart(product.id);
+      return;
+    }
+
+    addingLockRef.current = true;
+    setAddState("adding");
+    if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+
+    addDelayTimerRef.current = window.setTimeout(() => {
+      const didAdd = addToCart(product.id, 1, undefined, { openDrawer: true });
+      addingLockRef.current = false;
+      if (!didAdd) {
+        setAddState("idle");
+        return;
+      }
+      setAddState("added");
+      resetTimerRef.current = window.setTimeout(() => setAddState("idle"), 1800);
+    }, 240);
   };
 
   const productUrl = `/product?id=${product.id}`;
@@ -85,26 +114,46 @@ export const ProductCard = memo(function ProductCard({ product, index, showDescr
             <span className="product-weight">
               {outOfStock
                 ? "Out of stock"
-                : product.stock <= 5
-                  ? `${product.weight} · ${product.stock} left`
-                  : product.weight}
+                : maxInBag
+                  ? `Max in bag (${product.stock})`
+                  : product.stock <= 5
+                    ? `${product.weight} · ${product.stock} left`
+                    : product.weight}
             </span>
           </div>
           <button
-            className={`add-btn${added ? " is-added" : ""}`}
+            className={`add-btn${addState === "adding" ? " is-adding" : ""}${
+              addState === "added" || maxInBag ? " is-added" : ""
+            }`}
             type="button"
-            disabled={outOfStock}
+            disabled={outOfStock || maxInBag || addState === "adding"}
+            aria-busy={addState === "adding"}
             aria-label={
               outOfStock
                 ? `${product.name} is out of stock`
-                : added
-                  ? `${product.name} added to bag`
-                  : `Add ${product.name} to bag`
+                : maxInBag
+                  ? `Maximum available stock of ${product.name} is in your bag`
+                  : addState === "adding"
+                    ? `Adding ${product.name} to bag`
+                    : addState === "added"
+                      ? `${product.name} added to bag`
+                      : `Add ${product.name} to bag`
             }
             onClick={handleAdd}
           >
-            <span className={`add-btn-glyph${added ? " is-added" : ""}`} aria-hidden="true">
-              {outOfStock ? "×" : added ? "✓" : "+"}
+            <span
+              className={`add-btn-glyph${addState === "added" || maxInBag ? " is-added" : ""}`}
+              aria-hidden="true"
+            >
+              {outOfStock ? (
+                "×"
+              ) : addState === "adding" ? (
+                <Loader2 size={17} className="dm-btn-spin" />
+              ) : addState === "added" || maxInBag ? (
+                <Check size={17} strokeWidth={2.8} />
+              ) : (
+                "+"
+              )}
             </span>
           </button>
         </div>

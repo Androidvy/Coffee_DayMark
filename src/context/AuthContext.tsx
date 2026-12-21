@@ -265,7 +265,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const tokenRes = await active.getIdTokenResult();
         const verified = active.emailVerified && tokenRes.claims.email_verified === true;
 
-        setUser(auth.currentUser || active);
+        const nextActive = auth.currentUser || active;
+        setUser((prev) =>
+          prev &&
+          prev.uid === nextActive.uid &&
+          prev.emailVerified === nextActive.emailVerified &&
+          prev.displayName === nextActive.displayName
+            ? prev
+            : nextActive
+        );
         setIsVerified(verified);
 
         if (requireVerified && !verified) {
@@ -507,7 +515,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await reload(active);
       const outcome = await hydrateUserState(active, true, false);
       if (outcome.invalidated) return false;
-      setUser(auth.currentUser);
+      const refreshedUser = auth.currentUser;
+      setUser((prev) =>
+        prev &&
+        refreshedUser &&
+        prev.uid === refreshedUser.uid &&
+        prev.emailVerified === refreshedUser.emailVerified &&
+        prev.displayName === refreshedUser.displayName
+          ? prev
+          : refreshedUser
+      );
       return outcome.verified;
     } catch (error) {
       const classified = classifyInvalidAuthError(error);

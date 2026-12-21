@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { Check, Loader2 } from "lucide-react";
 import { formatPrice, ROAST_LABELS } from "../data/products";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import { ArrowLeftIcon, ArrowRightIcon } from "../components/Icons";
@@ -8,21 +10,49 @@ import { ProductCard } from "../components/ProductCard";
 import { PincodeChecker } from "../components/PincodeChecker";
 
 export function ProductPage() {
-  const { search, navigate, addToCart, products, productMap, siteContent } = useCart();
+  const { search, navigate, addToCart, products, productMap, siteContent, cart } = useCart();
+  const { user, authReady, isVerified } = useAuth();
   const params = new URLSearchParams(search);
   const productId = params.get("id") || "";
   const product = productMap.get(productId);
 
+  const outOfStock = !product || !product.isAvailable || product.stock <= 0;
+  const inBagQty = product ? cart[product.id] || 0 : 0;
+  const remainingToAdd = outOfStock
+    ? 0
+    : Math.max(0, Math.min(99, product.stock) - inBagQty);
+  const maxInBag = !outOfStock && remainingToAdd === 0;
+
   const [qty, setQty] = useState(1);
-  const [added, setAdded] = useState(false);
+  const [addState, setAddState] = useState<"idle" | "adding" | "added">("idle");
   const [selectedImage, setSelectedImage] = useState("");
-  const timerRef = useRef<number | null>(null);
+  const addingLockRef = useRef(false);
+  const addDelayTimerRef = useRef<number | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setQty(1);
-    setAdded(false);
+    setAddState("idle");
+    addingLockRef.current = false;
     setSelectedImage(product?.image || "");
+    if (addDelayTimerRef.current) window.clearTimeout(addDelayTimerRef.current);
+    if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
   }, [productId, product?.image]);
+
+  useEffect(() => {
+    if (remainingToAdd <= 0) {
+      setQty(1);
+      return;
+    }
+    setQty((q) => Math.max(1, Math.min(q, remainingToAdd)));
+  }, [remainingToAdd]);
+
+  useEffect(() => {
+    return () => {
+      if (addDelayTimerRef.current) window.clearTimeout(addDelayTimerRef.current);
+      if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+    };
+  }, []);
 
   useRevealObserver(`product-${productId}-${products.length}`);
 
@@ -71,8 +101,7 @@ export function ProductPage() {
     );
   }
 
-  const outOfStock = !product.isAvailable || product.stock <= 0;
-  const maxQty = Math.min(99, Math.max(1, product.stock));
+  const maxQty = remainingToAdd;
   const relatedProducts = products.filter((p) => p.id !== product.id).slice(0, 3);
   const galleryImages = [product.image, ...(product.additionalImages || [])].filter(
     (img, idx, arr) => Boolean(img) && arr.indexOf(img) === idx
@@ -83,12 +112,32 @@ export function ProductPage() {
   const originLabel = product.origin || product.category;
 
   const handleAdd = () => {
-    if (outOfStock) return;
-    const didAdd = addToCart(product.id, qty, `${qty} × ${product.name} added to bag.`);
-    if (!didAdd) return;
-    setAdded(true);
-    if (timerRef.current) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setAdded(false), 1400);
+    if (outOfStock || maxInBag || addingLockRef.current) return;
+    // Redirect guests/unverified users immediately without artificial delay
+    if (!authReady || !user || !isVerified) {
+      addToCart(product.id, qty, `${qty} × ${product.name} added to bag.`);
+      return;
+    }
+
+    addingLockRef.current = true;
+    setAddState("adding");
+    if (resetTimerRef.current) window.clearTimeout(resetTimerRef.current);
+
+    addDelayTimerRef.current = window.setTimeout(() => {
+      const didAdd = addToCart(
+        product.id,
+        qty,
+        `${qty} × ${product.name} added to bag.`,
+        { openDrawer: true }
+      );
+      addingLockRef.current = false;
+      if (!didAdd) {
+        setAddState("idle");
+        return;
+      }
+      setAddState("added");
+      resetTimerRef.current = window.setTimeout(() => setAddState("idle"), 2000);
+    }, 260);
   };
 
   return (
@@ -192,7 +241,21 @@ export function ProductPage() {
                 </div>
                 <div>
                   <dt>Availability</dt>
-                  <dd>{outOfStock ? "Out of stock" : `${product.stock} bags available`}</dd>
+                  <dd>
+                    {outOfStock ? (
+                      <span className="ck-item-stock-warn">Out of stock</span>
+                    ) : product.stock <= 5 ? (
+                      <span>
+                        Only {product.stock} bag{product.stock === 1 ? "" : "s"} left
+                        {inBagQty > 0 ? ` (${inBagQty} in bag)` : ""}
+                      </span>
+                    ) : (
+                      <span>
+                        {product.stock} bags available
+                        {inBagQty > 0 ? ` (${inBagQty} in bag)` : ""}
+                      </span>
+                    )}
+                  </dd>
                 </div>
               </dl>
 
@@ -201,18 +264,18 @@ export function ProductPage() {
                   <button
                     type="button"
                     aria-label="Decrease quantity"
-                    disabled={qty <= 1 || outOfStock}
+                    disabled={qty <= 1 || outOfStock || maxInBag}
                     onClick={() => setQty((q) => Math.max(1, q - 1))}
                   >
                     &minus;
                   </button>
                   <output aria-live="polite" className="tabular-nums">
-                    {outOfStock ? 0 : qty}
+                    {outOfStock || maxInBag ? 0 : qty}
                   </output>
                   <button
                     type="button"
                     aria-label="Increase quantity"
-                    disabled={qty >= maxQty || outOfStock}
+                    disabled={qty >= maxQty || outOfStock || maxInBag}
                     onClick={() => setQty((q) => Math.min(maxQty, q + 1))}
                   >
                     +
@@ -221,14 +284,35 @@ export function ProductPage() {
 
                 <button
                   type="button"
-                  disabled={outOfStock}
-                  className={`btn-pill detail-add${added ? " is-added" : ""}`}
+                  disabled={outOfStock || maxInBag || addState === "adding"}
+                  aria-busy={addState === "adding"}
+                  className={`btn-pill detail-add${addState === "adding" ? " is-adding" : ""}${
+                    addState === "added" ? " is-added" : ""
+                  }`}
                   onClick={handleAdd}
                 >
-                  <span className="btn-label">
-                    {outOfStock ? "Sold out" : added ? "Added to bag" : "Add to bag"}
-                  </span>
-                  <ArrowRightIcon />
+                  {addState === "adding" ? (
+                    <>
+                      <Loader2 size={17} className="dm-btn-spin" aria-hidden="true" />
+                      <span className="btn-label">Adding…</span>
+                    </>
+                  ) : addState === "added" ? (
+                    <>
+                      <Check size={17} strokeWidth={2.8} aria-hidden="true" />
+                      <span className="btn-label">Added to Bag</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="btn-label">
+                        {outOfStock
+                          ? "Sold out"
+                          : maxInBag
+                            ? "Max stock in bag"
+                            : "Add to Bag"}
+                      </span>
+                      {!outOfStock && !maxInBag && <ArrowRightIcon />}
+                    </>
+                  )}
                 </button>
               </div>
 

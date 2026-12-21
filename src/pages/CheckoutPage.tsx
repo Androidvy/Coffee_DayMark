@@ -146,6 +146,9 @@ export function CheckoutPage() {
   });
   const submitLockRef = useRef(false);
   const orderCompletedRef = useRef(false);
+  const idempotencyOrderIdRef = useRef<string>(
+    `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  );
 
   // Redirect to Shopping Bag (/cart) whenever the cart is empty after hydration,
   // including real-time removals (drawer/other tabs) and page refreshes on /checkout.
@@ -219,6 +222,13 @@ export function CheckoutPage() {
     [cartLines]
   );
   const itemKey = useMemo(() => JSON.stringify(itemPayload), [itemPayload]);
+  const prevItemKeyRef = useRef(itemKey);
+  useEffect(() => {
+    if (prevItemKeyRef.current !== itemKey) {
+      prevItemKeyRef.current = itemKey;
+      idempotencyOrderIdRef.current = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+  }, [itemKey]);
   const cleanPostal = form.postal.replace(/\D/g, "").slice(0, 6);
   const validPinLength = cleanPostal.length === 6 && /^[1-9]/.test(cleanPostal);
 
@@ -544,9 +554,11 @@ export function CheckoutPage() {
         razorpayOrderId: verifiedRazorpay?.orderId,
         razorpayPaymentId: verifiedRazorpay?.paymentId,
         razorpayMode: verifiedRazorpay?.mode,
+        idempotencyOrderId: idempotencyOrderIdRef.current,
       });
 
       orderCompletedRef.current = true;
+      idempotencyOrderIdRef.current = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       completeOrder(orderRecord);
     } catch (err) {
       const invalidAuth =

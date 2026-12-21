@@ -47,6 +47,7 @@ export interface PlaceOrderPayload {
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   razorpayMode?: "test" | "live";
+  idempotencyOrderId?: string;
 }
 
 const SETTINGS_TTL_MS = 60_000;
@@ -212,7 +213,11 @@ export async function submitOrderApi(payload: PlaceOrderPayload): Promise<AdminO
     deliveryStatus: "Order Placed",
   };
 
-  return placeFirestoreOrder({ uid: payload.uid, order: record });
+  return placeFirestoreOrder({
+    uid: payload.uid,
+    order: record,
+    idempotencyOrderId: payload.idempotencyOrderId,
+  });
 }
 
 // ---------- Admin Shipping Settings Service (Firestore-backed) ----------

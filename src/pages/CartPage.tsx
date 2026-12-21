@@ -17,6 +17,8 @@ export function CartPage() {
     setQty,
     removeItem,
     navigate,
+    hasStockIssues,
+    stockIssues,
   } = useCart();
   const empty = cartLines.length === 0;
   useRevealObserver(`cart-${cartLines.length}`);
@@ -63,6 +65,9 @@ export function CartPage() {
                 <ul className="bag-items">
                   {cartLines.map(({ product, qty }) => {
                     const productUrl = `/product?id=${product.id}`;
+                    const isOutOfStock = !product.isAvailable || product.stock <= 0;
+                    const atStockLimit = isOutOfStock || qty >= Math.min(99, product.stock);
+                    const overStock = !isOutOfStock && qty > product.stock;
                     return (
                       <li className="bag-line" key={product.id}>
                         <a
@@ -100,6 +105,23 @@ export function CartPage() {
                           <p className="bag-notes">
                             {product.category} · {product.notes}
                           </p>
+                          {(isOutOfStock || overStock || qty === product.stock || product.stock <= 5) && (
+                            <p
+                              className={
+                                isOutOfStock || overStock
+                                  ? "ck-item-stock-warn mt-1"
+                                  : "bag-notes mt-1"
+                              }
+                            >
+                              {isOutOfStock
+                                ? "Out of stock — remove to checkout"
+                                : overStock
+                                  ? `Only ${product.stock} left in stock`
+                                  : qty === product.stock
+                                    ? `Max available (${product.stock})`
+                                    : `Only ${product.stock} left`}
+                            </p>
+                          )}
                           <div
                             className="qty qty-lg"
                             role="group"
@@ -117,7 +139,12 @@ export function CartPage() {
                             </output>
                             <button
                               type="button"
-                              aria-label="Increase quantity"
+                              aria-label={
+                                atStockLimit
+                                  ? `Maximum available stock of ${product.name} reached`
+                                  : "Increase quantity"
+                              }
+                              disabled={atStockLimit}
                               onClick={() => setQty(product.id, qty + 1)}
                             >
                               +
@@ -223,9 +250,15 @@ export function CartPage() {
                   <div className="mt-3">
                     <PincodeChecker compact heading="Estimate delivery & shipping" />
                   </div>
+                  {hasStockIssues && (
+                    <p className="ck-item-stock-warn mt-3" role="alert">
+                      {stockIssues[0]}
+                    </p>
+                  )}
                   <button
                     type="button"
                     className="btn-pill btn-pill-dark w-full justify-center mt-3"
+                    disabled={hasStockIssues}
                     onClick={() => navigate("/checkout")}
                   >
                     Checkout
