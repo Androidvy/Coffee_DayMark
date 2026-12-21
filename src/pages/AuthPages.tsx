@@ -26,6 +26,15 @@ import {
   sanitizeRedirectPath,
 } from "../utils/authRedirect";
 import { getLoginNoticeFromReason } from "../utils/authSession";
+import {
+  clearActivePendingResetSession,
+  extractResetSyncParams,
+  readActivePendingResetSession,
+  subscribeToPasswordResetSession,
+  updatePasswordResetSessionStatus,
+  type ActivePendingResetSession,
+  type CreatedResetSession,
+} from "../services/passwordResetSync";
 
 export function GoogleGlyph() {
   return (
@@ -227,6 +236,8 @@ export function LoginPage() {
   const [resetBannerVisible, setResetBannerVisible] = useState(passwordJustReset);
   const awaitingFreshSignInRef = useRef(passwordJustReset);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileSyncNotifiedRef = useRef(false);
+  const resetSyncParamsRef = useRef(extractResetSyncParams(search));
 
   const signupHref = buildAuthRouteUrl("signup", safeRedirect || undefined);
   const createAccountHref = (() => {
@@ -255,8 +266,80 @@ export function LoginPage() {
     }
   }, [prefillResetEmail]);
 
-  // When redirected directly from Firebase's hosted password reset page (e.g. via Gmail mobile app),
-  // clear any stale session so Login stays visible and show the animated green checkmark for 2.6s.
+  // Capture any one-time cross-device sync params on mobile redirect, notify the
+  // waiting desktop browser via Firestore, and scrub the secret token from the URL bar.
+  useEffect(() => {
+    if (!passwordJustReset || fromAppReset) return;
+    const syncParams = resetSyncParamsRef.current || extractResetSyncParams(search);
+    if (!syncParams) return;
+    resetSyncParamsRef.current = syncParams;
+
+    if (!mobileSyncNotifiedRef.current) {
+      mobileSyncNotifiedRef.current = true;
+      void updatePasswordResetSessionStatus({
+        sessionId: syncParams.sessionId,
+        syncKey: syncParams.syncKey,
+        status: "completed",
+        source: "hosted_redirect",
+        email: prefillResetEmail || undefined,
+      });
+    }
+
+    try {
+      const cleanedParams = new URLSearchParams(window.location.search);
+      if (cleanedParams.has("resetSession") || cleanedParams.has("resetToken")) {
+        cleanedParams.delete("resetSession");
+        cleanedParams.delete("resetToken");
+        const nextQuery = cleanedParams.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+        window.history.replaceState({}, "", nextUrl);
+      }
+    } catch {
+      /* history API unavailable */
+    }
+  }, [passwordJustReset, fromAppReset, search, prefillResetEmail]);
+
+  // If this desktop tab already initiated a reset and navigated back to /login,
+  // keep listening via Firestore so mobile completion still triggers the success animation here.
+  useEffect(() => {
+    if (passwordJustReset) {
+      clearActivePendingResetSession();
+      return;
+    }
+    const pending = readActivePendingResetSession();
+    if (!pending) return;
+
+    let heroTimer: number | undefined;
+    let focusTimer: number | undefined;
+    const unsubscribe = subscribeToPasswordResetSession(pending.sessionId, {
+      onUpdate: (snapshot) => {
+        if (snapshot.status === "completed") {
+          clearActivePendingResetSession();
+          awaitingFreshSignInRef.current = true;
+          setEmail(pending.email);
+          setResetBannerVisible(true);
+          setShowResetSuccessHero(true);
+          void forceInvalidateSession().catch(() => undefined);
+          showToast("Your password has been successfully reset!");
+          heroTimer = window.setTimeout(() => {
+            setShowResetSuccessHero(false);
+            focusTimer = window.setTimeout(() => passwordInputRef.current?.focus(), 60);
+          }, 2600);
+        } else if (snapshot.status === "expired" || snapshot.status === "invalid") {
+          clearActivePendingResetSession();
+        }
+      },
+    });
+    return () => {
+      if (heroTimer !== undefined) window.clearTimeout(heroTimer);
+      if (focusTimer !== undefined) window.clearTimeout(focusTimer);
+      unsubscribe();
+    };
+  }, [passwordJustReset, forceInvalidateSession, showToast]);
+
+  // When redirected directly from Firebase's hosted password reset page (e.g. via Gmail mobile app)
+  // or auto-synced from mobile, clear any stale session so Login stays visible and show the
+  // animated green checkmark for 2.6s.
   useEffect(() => {
     if (!passwordJustReset) return;
     awaitingFreshSignInRef.current = true;
@@ -886,7 +969,7 @@ function InlineResetResendPanel({
 }: {
   initialEmail?: string;
   buttonLabel?: string;
-  onSent?: (email: string) => void;
+  onSent?: (email: string, session: CreatedResetSession | null) => void;
 }) {
   const { requestPasswordReset } = useAuth();
   const { showToast } = useCart();
@@ -929,12 +1012,12 @@ function InlineResetResendPanel({
     setSending(true);
     setSendError(null);
     try {
-      await requestPasswordReset(trimmed);
+      const session = await requestPasswordReset(trimmed);
       setSentTo(trimmed);
       setCooldownSec(RESET_COOLDOWN_SECONDS);
       saveResetCooldown(RESET_COOLDOWN_SECONDS);
       showToast("Password reset email sent!");
-      onSent?.(trimmed);
+      onSent?.(trimmed, session);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Could not send a new reset email right now.";
@@ -1052,20 +1135,30 @@ function InlineResetResendPanel({
 
 export function ForgotPasswordPage() {
   const { search, navigate, showToast } = useCart();
-  const { requestPasswordReset } = useAuth();
+  const { requestPasswordReset, forceInvalidateSession } = useAuth();
   useRevealObserver("forgot-password");
 
   const params = new URLSearchParams(search);
   const prefilledEmail = params.get("email") || "";
-  const [email, setEmail] = useState(() =>
-    EMAIL_RE.test(prefilledEmail.trim()) ? prefilledEmail.trim() : ""
-  );
-  const [sent, setSent] = useState(false);
+  const restoredPendingRef = useRef<ActivePendingResetSession | null>(readActivePendingResetSession());
+
+  const [email, setEmail] = useState(() => {
+    if (EMAIL_RE.test(prefilledEmail.trim())) return prefilledEmail.trim();
+    return restoredPendingRef.current?.email || "";
+  });
+  const [sent, setSent] = useState(() => Boolean(restoredPendingRef.current));
   const [sentAnimKey, setSentAnimKey] = useState(0);
   const [cooldownSec, setCooldownSec] = useState<number>(() => readResetCooldown());
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [activeSyncSession, setActiveSyncSession] = useState<ActivePendingResetSession | null>(
+    () => restoredPendingRef.current
+  );
+  const [syncState, setSyncState] = useState<"idle" | "waiting" | "expired" | "invalid" | "offline">(
+    () => (restoredPendingRef.current ? "waiting" : "idle")
+  );
+  const syncRedirectedRef = useRef(false);
 
   const safeRedirect = sanitizeRedirectPath(params.get("redirect"));
   const signupHref = buildAuthRouteUrl("signup", safeRedirect || undefined);
@@ -1093,17 +1186,90 @@ export function ForgotPasswordPage() {
     return () => window.clearInterval(timer);
   }, [cooldownActive]);
 
+  // Real-time cross-device listener: when the user completes (or hits an expired/invalid)
+  // reset link in Gmail on mobile, automatically update this open desktop tab.
+  useEffect(() => {
+    if (!activeSyncSession) return;
+    syncRedirectedRef.current = false;
+    setSyncState("waiting");
+
+    const remainingMs = activeSyncSession.expiresAtMs - Date.now();
+    if (remainingMs <= 0) {
+      clearActivePendingResetSession();
+      setActiveSyncSession(null);
+      setSyncState("expired");
+      setCooldownSec(0);
+      return;
+    }
+
+    const expiryTimer = window.setTimeout(() => {
+      clearActivePendingResetSession();
+      setActiveSyncSession(null);
+      setSyncState("expired");
+      setCooldownSec(0);
+    }, remainingMs);
+
+    const unsubscribe = subscribeToPasswordResetSession(activeSyncSession.sessionId, {
+      onUpdate: (snapshot) => {
+        if (snapshot.status === "completed") {
+          if (syncRedirectedRef.current) return;
+          syncRedirectedRef.current = true;
+          clearActivePendingResetSession();
+          setActiveSyncSession(null);
+          const target = `/login?reset=1&sync=1&email=${encodeURIComponent(activeSyncSession.email)}`;
+          void forceInvalidateSession().catch(() => undefined);
+          showToast("Your password has been successfully reset!");
+          navigate(target, { replace: true });
+          return;
+        }
+        if (snapshot.status === "expired") {
+          clearActivePendingResetSession();
+          setActiveSyncSession(null);
+          setSyncState("expired");
+          setCooldownSec(0);
+          return;
+        }
+        if (snapshot.status === "invalid") {
+          clearActivePendingResetSession();
+          setActiveSyncSession(null);
+          setSyncState("invalid");
+          setCooldownSec(0);
+        }
+      },
+      onError: () => {
+        setSyncState("offline");
+      },
+    });
+
+    return () => {
+      window.clearTimeout(expiryTimer);
+      unsubscribe();
+    };
+  }, [activeSyncSession, forceInvalidateSession, navigate, showToast]);
+
   const sendReset = async (targetEmail: string) => {
     if (loading || cooldownSec > 0) return;
     setError(null);
     setErrorCode(null);
     setLoading(true);
     try {
-      await requestPasswordReset(targetEmail);
+      const session = await requestPasswordReset(targetEmail);
+      const normalized = targetEmail.trim().toLowerCase();
       setSent(true);
       setSentAnimKey((k) => k + 1);
       setCooldownSec(RESET_COOLDOWN_SECONDS);
       saveResetCooldown(RESET_COOLDOWN_SECONDS);
+      if (session) {
+        setActiveSyncSession({
+          sessionId: session.sessionId,
+          email: normalized,
+          expiresAtMs: session.expiresAtMs,
+        });
+        setSyncState("waiting");
+      } else {
+        setActiveSyncSession(null);
+        setSyncState("idle");
+      }
       showToast("Password reset email sent. Check your inbox.");
     } catch (err) {
       const code = (err as { code?: unknown })?.code;
@@ -1163,15 +1329,63 @@ export function ForgotPasswordPage() {
               <Check size={12} strokeWidth={3} />
             </span>
           </div>
-          <h3 className="pw-sent-title">Check your inbox</h3>
+          <h3 className="pw-sent-title">
+            {syncState === "expired"
+              ? "Reset link expired"
+              : syncState === "invalid"
+                ? "Reset link unavailable"
+                : "Check your inbox"}
+          </h3>
           <p className="pw-sent-copy">
-            If an active account exists for <strong>{email.trim()}</strong>, we&apos;ve sent a
-            password reset link. Open the link from your email to choose a new password.
+            {syncState === "expired" ? (
+              <>
+                Your previous password reset link for <strong>{email.trim()}</strong> has expired.
+                Request a fresh link below to continue.
+              </>
+            ) : syncState === "invalid" ? (
+              <>
+                That reset link for <strong>{email.trim()}</strong> is invalid or has already been
+                used. Send a fresh link below to reset your password.
+              </>
+            ) : (
+              <>
+                If an active account exists for <strong>{email.trim()}</strong>, we&apos;ve sent a
+                password reset link. Open the link from your email on mobile or desktop—this page
+                will update automatically once your password is reset.
+              </>
+            )}
           </p>
-          <p className="pw-sent-note">
-            Don&apos;t see it? Check your spam folder, or confirm your account wasn&apos;t created
-            with Google Sign-In.
-          </p>
+
+          {syncState === "waiting" && (
+            <div className="pw-sync-status" role="status" aria-live="polite">
+              <span className="pw-sync-dot" aria-hidden="true" />
+              <span>Waiting for reset completion on any device…</span>
+            </div>
+          )}
+
+          {(syncState === "expired" || syncState === "invalid") && (
+            <div className="pw-sync-status is-expired" role="alert">
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>
+                {syncState === "expired"
+                  ? "Link expired — resend to try again"
+                  : "Link invalid or already used — resend below"}
+              </span>
+            </div>
+          )}
+
+          {syncState === "offline" && (
+            <p className="pw-sent-note">
+              Real-time sync is temporarily unavailable, but your email link will still work.
+            </p>
+          )}
+
+          {syncState === "waiting" && (
+            <p className="pw-sent-note">
+              Don&apos;t see it? Check your spam folder, or confirm your account wasn&apos;t created
+              with Google Sign-In.
+            </p>
+          )}
 
           {error && (
             <div className="ck-alert is-error mt-3 items-start w-full text-left" role="alert">
@@ -1208,7 +1422,9 @@ export function ForgotPasswordPage() {
                   ? "Sending…"
                   : cooldownSec > 0
                     ? `Resend in ${cooldownSec}s`
-                    : "Resend reset email"}
+                    : syncState === "expired" || syncState === "invalid"
+                      ? "Send new reset link"
+                      : "Resend reset email"}
               </span>
             </button>
           </div>
@@ -1218,6 +1434,9 @@ export function ForgotPasswordPage() {
               type="button"
               className="auth-inline-link cursor-pointer"
               onClick={() => {
+                clearActivePendingResetSession();
+                setActiveSyncSession(null);
+                setSyncState("idle");
                 setSent(false);
                 setError(null);
                 setErrorCode(null);
@@ -1336,6 +1555,7 @@ export function ResetPasswordPage() {
   const params = new URLSearchParams(search);
   const urlCode = params.get("oobCode") || "";
   const emailHint = params.get("email") || "";
+  const resetSyncParamsRef = useRef(extractResetSyncParams(search));
 
   const [oobCode, setOobCode] = useState(urlCode);
   const [targetEmail, setTargetEmail] = useState<string | null>(
@@ -1358,6 +1578,11 @@ export function ResetPasswordPage() {
   const [redirectCountdown, setRedirectCountdown] = useState(REDIRECT_SECONDS);
   const [loading, setLoading] = useState(false);
   const verifiedOnceRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const nextSync = extractResetSyncParams(search);
+    if (nextSync) resetSyncParamsRef.current = nextSync;
+  }, [search]);
 
   useEffect(() => {
     setOobCode(urlCode);
@@ -1389,11 +1614,26 @@ export function ResetPasswordPage() {
             : "This reset link is invalid, expired, or has already been used."
         );
         setCodeStatus("invalid");
+
+        const syncParams = resetSyncParamsRef.current;
+        if (
+          syncParams &&
+          (normalizedCode === "auth/expired-action-code" ||
+            normalizedCode === "auth/invalid-action-code")
+        ) {
+          void updatePasswordResetSessionStatus({
+            sessionId: syncParams.sessionId,
+            syncKey: syncParams.syncKey,
+            status: normalizedCode === "auth/expired-action-code" ? "expired" : "invalid",
+            source: "in_app",
+            email: emailHint || undefined,
+          });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [urlCode, verifyResetCode]);
+  }, [urlCode, verifyResetCode, emailHint]);
 
   // Smooth countdown & automatic redirect to Login after successful password update
   useEffect(() => {
@@ -1487,6 +1727,17 @@ export function ResetPasswordPage() {
     setLoading(true);
     try {
       await confirmNewPassword(trimmedCode, newPass);
+      const syncParams = resetSyncParamsRef.current;
+      if (syncParams) {
+        void updatePasswordResetSessionStatus({
+          sessionId: syncParams.sessionId,
+          syncKey: syncParams.syncKey,
+          status: "completed",
+          source: "in_app",
+          email: targetEmail || emailHint || undefined,
+        });
+      }
+      clearActivePendingResetSession();
       setDone(true);
       showToast("Your password has been successfully reset!");
     } catch (err) {
@@ -1501,6 +1752,20 @@ export function ResetPasswordPage() {
         normalizedCode === "auth/user-not-found"
       ) {
         setCodeStatus("invalid");
+        const syncParams = resetSyncParamsRef.current;
+        if (
+          syncParams &&
+          (normalizedCode === "auth/expired-action-code" ||
+            normalizedCode === "auth/invalid-action-code")
+        ) {
+          void updatePasswordResetSessionStatus({
+            sessionId: syncParams.sessionId,
+            syncKey: syncParams.syncKey,
+            status: normalizedCode === "auth/expired-action-code" ? "expired" : "invalid",
+            source: "in_app",
+            email: targetEmail || emailHint || undefined,
+          });
+        }
       }
     } finally {
       setLoading(false);
@@ -1632,6 +1897,13 @@ export function ResetPasswordPage() {
                 <InlineResetResendPanel
                   initialEmail={targetEmail || emailHint}
                   buttonLabel="Send new reset link"
+                  onSent={(resentEmail, session) => {
+                    if (session) {
+                      navigate(`/forgot-password?email=${encodeURIComponent(resentEmail)}`, {
+                        replace: true,
+                      });
+                    }
+                  }}
                 />
               )}
 
@@ -1650,6 +1922,13 @@ export function ResetPasswordPage() {
               <InlineResetResendPanel
                 initialEmail={emailHint}
                 buttonLabel="Send reset link"
+                onSent={(resentEmail, session) => {
+                  if (session) {
+                    navigate(`/forgot-password?email=${encodeURIComponent(resentEmail)}`, {
+                      replace: true,
+                    });
+                  }
+                }}
               />
 
               <button

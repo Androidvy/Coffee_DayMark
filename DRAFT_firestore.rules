@@ -135,7 +135,7 @@ service cloud.firestore {
           'id', 'announcementText', 'heroEyebrow', 'heroTitleLine1', 'heroTitleLine2',
           'heroLead', 'heroImage', 'approachEyebrow', 'approachTitleLine1',
           'approachTitleLine2', 'approachText', 'approachImage',
-          'roastScheduleNote', 'footerTagline', 'updatedAt'
+          'roastScheduleNote', 'footerTagline', 'featuredProductIds', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.announcementText is string && data.announcementText.size() >= 1 && data.announcementText.size() <= 180
@@ -151,6 +151,7 @@ service cloud.firestore {
         && data.approachImage is string && data.approachImage.size() >= 1 && data.approachImage.size() <= 1000
         && data.roastScheduleNote is string && data.roastScheduleNote.size() >= 1 && data.roastScheduleNote.size() <= 200
         && data.footerTagline is string && data.footerTagline.size() >= 1 && data.footerTagline.size() <= 240
+        && (!data.keys().hasAny(['featuredProductIds']) || (data.featuredProductIds is list && data.featuredProductIds.size() <= 8 && (data.featuredProductIds.size() == 0 || data.featuredProductIds[0] is string)))
         && data.updatedAt is timestamp;
     }
 
@@ -279,7 +280,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'orderNumber', 'userId', 'email', 'phone', 'address', 'items',
-          'paymentMethod', 'courierId', 'courierName', 'rateSource', 'zone',
+          'paymentMethod', 'paymentOption', 'paymentStatus',
+          'razorpayOrderId', 'razorpayPaymentId', 'razorpayMode',
+          'courierId', 'courierName', 'rateSource', 'zone',
           'zoneLabel', 'weightBreakdown', 'productSubtotal', 'discountCode',
           'discountAmount', 'shippingCharge', 'codFee', 'finalTotal',
           'estimatedDeliveryLabel', 'deliveryStatus', 'trackingNumber',
@@ -303,6 +306,11 @@ service cloud.firestore {
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 30
         && data.items[0] is map
         && data.paymentMethod in ['prepaid', 'cod']
+        && (!('paymentOption' in data) || data.paymentOption in ['upi', 'card', 'cod'])
+        && (!('paymentStatus' in data) || data.paymentStatus in ['Pending Payment', 'Paid', 'COD Due', 'Payment Failed'])
+        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 64 && data.razorpayOrderId.matches('^order_[A-Za-z0-9]+$')))
+        && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 64 && data.razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$')))
+        && (!('razorpayMode' in data) || data.razorpayMode in ['test', 'live'])
         && data.courierId is string && data.courierId.size() <= 64
         && data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120
         && data.rateSource in ['free_shipping', 'shiprocket_live', 'rule_estimate', 'unavailable']
@@ -339,6 +347,36 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && isValidId(data.addedBy)
         && data.createdAt is timestamp;
+    }
+
+    function isValidResetSessionId(id) {
+      return id is string && id.size() == 52 && id.matches('^pwr_[a-f0-9]{48}$');
+    }
+
+    function isValidSha256Hex(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidPasswordResetSession(data) {
+      return data.keys().hasAll(['id', 'syncKeyHash', 'emailHash', 'status', 'createdAt', 'updatedAt', 'expiresAt'])
+        && data.keys().hasOnly([
+          'id', 'syncKeyHash', 'emailHash', 'status', 'source',
+          'completionProof', 'createdAt', 'updatedAt', 'expiresAt', 'completedAt'
+        ])
+        && isValidResetSessionId(data.id)
+        && isValidSha256Hex(data.syncKeyHash)
+        && isValidSha256Hex(data.emailHash)
+        && data.status in ['pending', 'completed', 'expired', 'invalid']
+        && (!data.keys().hasAny(['source']) || data.source in ['hosted_redirect', 'in_app'])
+        && (!data.keys().hasAny(['completionProof']) || (
+          data.completionProof is string
+          && data.completionProof.size() == 48
+          && data.completionProof.matches('^[a-f0-9]{48}$')
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.expiresAt is timestamp
+        && (!data.keys().hasAny(['completedAt']) || data.completedAt is timestamp);
     }
 
     // ---------- Connection Validation Doc ----------
@@ -539,6 +577,7 @@ service cloud.firestore {
           (
             incoming().userId == request.auth.uid
             && incoming().deliveryStatus == 'Order Placed'
+            && (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['Pending Payment', 'COD Due'])
             && hasActiveUserProfile(request.auth.uid)
           )
         );
@@ -551,7 +590,7 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'trackingNumber', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'trackingNumber', 'paymentStatus', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
@@ -588,6 +627,47 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    // ---------- Cross-Device Password Reset Sync (Zero-PII Capability Tokens) ----------
+    match /passwordResetSessions/{sessionId} {
+      allow get: if isValidResetSessionId(sessionId);
+      allow list: if false;
+      allow create: if isValidResetSessionId(sessionId)
+        && isValidPasswordResetSession(incoming())
+        && incoming().id == sessionId
+        && incoming().status == 'pending'
+        && !incoming().keys().hasAny(['completionProof', 'completedAt', 'source'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().expiresAt > request.time
+        && incoming().expiresAt <= request.time + duration.value(65, 'm');
+      allow update: if isValidResetSessionId(sessionId)
+        && isValidPasswordResetSession(incoming())
+        && existing().status == 'pending'
+        && incoming().id == existing().id
+        && incoming().syncKeyHash == existing().syncKeyHash
+        && incoming().emailHash == existing().emailHash
+        && incoming().createdAt == existing().createdAt
+        && incoming().expiresAt == existing().expiresAt
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasAny(['completionProof'])
+        && hashing.sha256(incoming().completionProof.toUtf8()).toHexString().lower() == existing().syncKeyHash
+        && (
+          (
+            incoming().status == 'completed'
+            && request.time <= existing().expiresAt
+            && incoming().keys().hasAny(['completedAt', 'source'])
+            && incoming().completedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'source', 'completionProof', 'completedAt', 'updatedAt'])
+          )
+          || (
+            incoming().status in ['expired', 'invalid']
+            && !incoming().keys().hasAny(['completedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'source', 'completionProof', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidResetSessionId(sessionId);
     }
   }
 }

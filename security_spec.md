@@ -8,6 +8,7 @@
 5. **Catalog & Config Authority**: Only verified admins may create or delete `products`, `categories`, `siteContent`, `shippingConfig`, or `admins`. Verified customers may only perform a bounded inventory decrement on `products` (`stock` strictly decreases and stays `>= 0`) or create orders with initial status `"Order Placed"`.
 6. **Terminal Order Protection**: Once an order reaches `"Delivered"`, non-admin updates are strictly blocked; only admins can advance or correct order fulfillment statuses.
 7. **PII Isolation & Query Enforcement**: `users`, `addresses`, `cart`, `orders`, and `newsletterSubscribers` forbid blanket reads. Customers may only `get` or `list` records where `resource.data.userId == request.auth.uid` (or `userId == request.auth.uid` path wildcard).
+8. **Cross-Device Password Reset Sync Integrity**: `passwordResetSessions/{sessionId}` stores zero raw PII (only lowercase SHA-256 `emailHash` and `syncKeyHash`), uses 192-bit random IDs (`^pwr_[a-f0-9]{48}$`), forbids `list` queries, enforces server-time creation/expiry bounds (`<= 65 minutes`), requires SHA-256 `completionProof` matching `syncKeyHash` on updates, and locks terminal states (`completed`, `expired`, `invalid`).
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Shadow Field Injection on User Profile**: Creating `users/{uid}` with extra field `isAdmin: true` or `role: "admin"` -> `PERMISSION_DENIED` (`keys().hasOnly(...)`).
@@ -22,3 +23,8 @@
 10. **Arbitrary Product Tampering by Customer**: Customer attempting `update` on `products/{id}` changing `price` or `name` instead of only decrementing `stock` -> `PERMISSION_DENIED`.
 11. **Unbounded Array Exhaustion**: Creating `orders/{id}` with 100 items or `shippingConfig/default` with oversized arrays -> `PERMISSION_DENIED` (array `.size()` guard).
 12. **PII Newsletter Scraping**: Customer calling `list(/newsletterSubscribers)` -> `PERMISSION_DENIED`.
+13. **Reset Session Enumeration**: Unauthenticated or signed-in caller issuing `list(/passwordResetSessions)` -> `PERMISSION_DENIED`.
+14. **Reset Session Forged Completion**: Updating `passwordResetSessions/{sessionId}` to `status: "completed"` with missing or wrong `completionProof` -> `PERMISSION_DENIED`.
+15. **Reset Session Raw Email Shadow Field**: Creating `passwordResetSessions/{sessionId}` with a raw `email` field -> `PERMISSION_DENIED` (`keys().hasOnly(...)`).
+16. **Reset Session Terminal Replay**: Updating a session already in `completed` / `expired` / `invalid` status -> `PERMISSION_DENIED`.
+

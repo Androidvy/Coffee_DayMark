@@ -22,6 +22,11 @@ import {
   type CustomerProfile,
 } from "../services/firebaseStore";
 import {
+  clearActivePendingResetSession,
+  createPasswordResetSession,
+  type CreatedResetSession,
+} from "../services/passwordResetSync";
+import {
   classifyInvalidAuthError,
   clearLocalAuthSessionData,
   getAuthSessionMessage,
@@ -47,7 +52,7 @@ interface AuthContextValue {
     password: string,
     coffeePreference?: "whole-bean" | "ground"
   ) => Promise<User>;
-  requestPasswordReset: (email: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<CreatedResetSession | null>;
   verifyResetCode: (oobCode: string) => Promise<string>;
   confirmNewPassword: (oobCode: string, newPassword: string) => Promise<void>;
   verifyEmailActionCode: (oobCode: string) => Promise<void>;
@@ -421,11 +426,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [hydrateUserState]
   );
 
-  const requestPasswordReset = useCallback(async (email: string) => {
+  const requestPasswordReset = useCallback(async (email: string): Promise<CreatedResetSession | null> => {
     const trimmed = email.trim();
     const encodedEmail = encodeURIComponent(trimmed);
-    const primaryUrl = `${window.location.origin}/login?reset=1&email=${encodedEmail}`;
-    const prodFallbackUrl = `https://coffee-day-mark.vercel.app/login?reset=1&email=${encodedEmail}`;
+
+    // Create a zero-PII cross-device sync session so an open desktop tab reacts
+    // in real time when the user completes the reset on mobile (e.g. via Gmail).
+    let resetSession: CreatedResetSession | null = null;
+    try {
+      resetSession = await createPasswordResetSession(trimmed);
+    } catch {
+      // Non-fatal: still allow the Firebase password reset email to send even if sync init fails
+      resetSession = null;
+    }
+
+    const syncQuery = resetSession
+      ? `&resetSession=${encodeURIComponent(resetSession.sessionId)}&resetToken=${encodeURIComponent(resetSession.syncKey)}`
+      : "";
+    const primaryUrl = `${window.location.origin}/login?reset=1&email=${encodedEmail}${syncQuery}`;
+    const prodFallbackUrl = `https://coffee-day-mark.vercel.app/login?reset=1&email=${encodedEmail}${syncQuery}`;
 
     try {
       await retryOnAuthNetworkError(() =>
@@ -434,6 +453,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           handleCodeInApp: false,
         })
       );
+      return resetSession;
     } catch (error) {
       const code = (error as { code?: unknown })?.code;
       if (code === "auth/unauthorized-continue-uri" || code === "auth/invalid-continue-uri") {
@@ -444,18 +464,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               url: prodFallbackUrl,
               handleCodeInApp: false,
             });
-            return;
+            return resetSession;
           } catch {
             /* fall through to bare sendPasswordResetEmail */
           }
         }
         try {
+          clearActivePendingResetSession();
           await sendPasswordResetEmail(auth, trimmed);
-          return;
+          return null;
         } catch (fallbackError) {
+          clearActivePendingResetSession();
           throw createAuthError(fallbackError);
         }
       }
+      clearActivePendingResetSession();
       throw createAuthError(error);
     }
   }, []);

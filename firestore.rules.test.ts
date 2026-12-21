@@ -131,4 +131,50 @@ export const DIRTY_DOZEN_PAYLOADS: SecurityTestCase[] = [
     auth: { uid: "cust_1", email: "cust1@example.com", email_verified: true },
     expected: "PERMISSION_DENIED",
   },
+  {
+    id: 13,
+    name: "Password Reset Session Enumeration",
+    collectionPath: "passwordResetSessions",
+    operation: "list",
+    auth: null,
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 14,
+    name: "Password Reset Forged Completion Without Valid SHA-256 Proof",
+    collectionPath: "passwordResetSessions/pwr_000000000000000000000000000000000000000000000000",
+    operation: "update",
+    auth: null,
+    payload: {
+      status: "completed",
+      source: "hosted_redirect",
+      completionProof: "111111111111111111111111111111111111111111111111",
+    },
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 15,
+    name: "Password Reset Session Raw Email Shadow Field Injection",
+    collectionPath: "passwordResetSessions/pwr_000000000000000000000000000000000000000000000000",
+    operation: "create",
+    auth: null,
+    payload: {
+      id: "pwr_000000000000000000000000000000000000000000000000",
+      email: "victim@example.com",
+      status: "pending",
+    },
+    expected: "PERMISSION_DENIED",
+  },
+  {
+    id: 16,
+    name: "Password Reset Session Terminal State Replay",
+    collectionPath: "passwordResetSessions/pwr_000000000000000000000000000000000000000000000000",
+    operation: "update",
+    auth: null,
+    payload: {
+      status: "pending",
+    },
+    expected: "PERMISSION_DENIED",
+  },
 ];
+

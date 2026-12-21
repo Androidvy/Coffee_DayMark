@@ -568,6 +568,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "addedBy", "createdAt"]
+    },
+    "PasswordResetSession": {
+      "title": "PasswordResetSession",
+      "description": "Zero-PII cross-device password reset sync record secured with 192-bit capability IDs and SHA-256 completion proof.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 52, "maxLength": 52, "pattern": "^pwr_[a-f0-9]{48}$" },
+        "syncKeyHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "emailHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "status": { "type": "string", "enum": ["pending", "completed", "expired", "invalid"] },
+        "source": { "type": "string", "enum": ["hosted_redirect", "in_app"] },
+        "completionProof": { "type": "string", "minLength": 48, "maxLength": 48, "pattern": "^[a-f0-9]{48}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "syncKeyHash", "emailHash", "status", "createdAt", "updatedAt", "expiresAt"]
     }
   },
   "firestore": {
@@ -618,6 +636,10 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Admin RBAC registry managed strictly by admins."
+    },
+    "/passwordResetSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/PasswordResetSession" },
+      "description": "Zero-PII cross-device password reset sync sessions; list forbidden, updates verified via SHA-256 proof and terminal state locking."
     }
   }
 }
