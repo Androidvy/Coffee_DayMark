@@ -4,6 +4,7 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { logger } from "firebase-functions/v2";
 import { onDocumentCreated, onDocumentUpdated } from "firebase-functions/v2/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
+import { createPaymentRecoveryHandlers } from "./paymentRecovery";
 
 const app = initializeApp();
 const adminAuth = getAuth(app);
@@ -212,6 +213,9 @@ export const placeVerifiedOrder = onCall(
         finalTotal,
         estimatedDeliveryLabel: clampStr(payload.estimatedDeliveryLabel || "3–5 business days", 80),
         deliveryStatus: "Order Placed",
+        orderStatus: paymentMethod === "cod" ? "confirmed" : "awaiting_payment",
+        paymentStatus: paymentMethod === "cod" ? "COD Due" : "Pending Payment",
+        stockDeducted: true,
         trackingNumber: "",
         serverVerified: true,
         serverProcessedAt: FieldValue.serverTimestamp(),
@@ -294,21 +298,24 @@ export const onOrderCreated = onDocumentCreated(
       });
 
       await db.runTransaction(async (tx) => {
-        for (const rawItem of items) {
-          const item = rawItem as Record<string, unknown>;
-          const productId = String(item.id || "");
-          const qty = Math.max(0, Math.floor(Number(item.qty) || 0));
-          if (!productId || qty <= 0) continue;
-          const pRef = db.collection("products").doc(productId);
-          const pSnap = await tx.get(pRef);
-          if (pSnap.exists) {
-            const currentStock = Math.max(0, Math.floor(Number(pSnap.data()?.stock) || 0));
-            const restoredStock = currentStock + qty;
-            tx.update(pRef, {
-              stock: restoredStock,
-              isAvailable: restoredStock > 0,
-              updatedAt: FieldValue.serverTimestamp(),
-            });
+        // Restore stock ONLY if it was actually deducted when the order was created
+        if (orderData.stockDeducted === true) {
+          for (const rawItem of items) {
+            const item = rawItem as Record<string, unknown>;
+            const productId = String(item.id || "");
+            const qty = Math.max(0, Math.floor(Number(item.qty) || 0));
+            if (!productId || qty <= 0) continue;
+            const pRef = db.collection("products").doc(productId);
+            const pSnap = await tx.get(pRef);
+            if (pSnap.exists) {
+              const currentStock = Math.max(0, Math.floor(Number(pSnap.data()?.stock) || 0));
+              const restoredStock = currentStock + qty;
+              tx.update(pRef, {
+                stock: restoredStock,
+                isAvailable: restoredStock > 0,
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            }
           }
         }
 
@@ -316,6 +323,8 @@ export const onOrderCreated = onDocumentCreated(
           serverVerified: false,
           authRejected: true,
           rejectionReason,
+          stockDeducted: false,
+          orderStatus: "cancelled",
           serverProcessedAt: FieldValue.serverTimestamp(),
         });
       });
@@ -408,3 +417,10 @@ export const getAdminStoreSummary = onCall(
     };
   }
 );
+
+export const {
+  razorpayWebhook,
+  reconcilePendingPaymentsScheduled,
+  triggerPaymentReconciliation,
+  initiateOrderRefund,
+} = createPaymentRecoveryHandlers(db, adminAuth);

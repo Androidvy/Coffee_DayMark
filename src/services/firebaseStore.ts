@@ -25,9 +25,11 @@ import {
   DEFAULT_SHIPPING_SETTINGS,
   isValidIndianPincode,
   type DeliveryStatus,
+  type OrderLifecycleStatus,
   type PaymentOption,
   type PaymentStatus,
   type PublicShippingConfig,
+  type RefundLifecycleStatus,
   type ShippingSettings,
   type StoredOrderRecord,
 } from "../../shared/shippingTypes";
@@ -1354,6 +1356,10 @@ export async function placeFirestoreOrder(params: {
         finalTotal: order.finalTotal,
         estimatedDeliveryLabel: clampStr(order.estimatedDeliveryLabel, 80),
         deliveryStatus: "Order Placed" as DeliveryStatus,
+        orderStatus: (order.paymentMethod === "cod" || resolvedPaymentStatus === "Paid"
+          ? "confirmed"
+          : "awaiting_payment") as OrderLifecycleStatus,
+        stockDeducted: true,
         trackingNumber: "",
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1561,6 +1567,11 @@ export async function createRecoveredOrderAdmin(params: {
         finalTotal: order.finalTotal,
         estimatedDeliveryLabel: clampStr(order.estimatedDeliveryLabel, 80),
         deliveryStatus: "Order Placed" as DeliveryStatus,
+        orderStatus: "confirmed" as OrderLifecycleStatus,
+        stockDeducted: true,
+        recoveredFromPayment: true,
+        recoveredAt: serverTimestamp(),
+        recoveryReason: "Recovered via Admin Dashboard after verified Razorpay capture.",
         trackingNumber: "",
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1592,6 +1603,370 @@ export async function createRecoveredOrderAdmin(params: {
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Step 1 of resilient Razorpay checkout:
+ * Creates the pending order BEFORE opening the Razorpay popup.
+ * Sets paymentStatus = "Pending Payment", orderStatus = "awaiting_payment", stockDeducted = false.
+ * Does NOT deduct stock or clear the customer's shopping bag.
+ */
+export async function createPendingOrderBeforePayment(params: {
+  uid: string;
+  order: StoredOrderRecord;
+  orderId: string;
+}): Promise<AdminOrderRecord> {
+  const { uid, order } = params;
+  const orderId = SAFE_ORDER_ID_RE.test(params.orderId)
+    ? params.orderId
+    : `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const path = `orders/${orderId}`;
+
+  await requireActiveVerifiedAuthUser(uid, { forceFresh: true });
+
+  const payload: Record<string, unknown> = {
+    id: orderId,
+    orderNumber: clampStr(order.orderNumber, 24),
+    userId: uid,
+    email: clampStr(order.email, 160),
+    phone: clampStr(order.phone || "", 20),
+    address: {
+      firstName: clampStr(order.address.firstName, 60),
+      lastName: clampStr(order.address.lastName, 60),
+      address: clampStr(order.address.address, 200),
+      apartment: clampStr(order.address.apartment || "", 120),
+      city: clampStr(order.address.city, 80),
+      state: clampStr(order.address.state, 80),
+      postal: clampStr(order.address.postal, 6),
+    },
+    items: order.items.slice(0, 30),
+    paymentMethod: "prepaid",
+    paymentOption: order.paymentOption === "card" ? "card" : "upi",
+    paymentStatus: "Pending Payment" as PaymentStatus,
+    orderStatus: "awaiting_payment" as OrderLifecycleStatus,
+    stockDeducted: false,
+    courierId: clampStr(order.courierId, 64),
+    courierName: clampStr(order.courierName, 120),
+    rateSource: order.rateSource,
+    zone: order.zone,
+    zoneLabel: clampStr(order.zoneLabel, 120),
+    weightBreakdown: order.weightBreakdown,
+    productSubtotal: order.productSubtotal,
+    discountCode: clampStr(order.discountCode || "", 40),
+    discountAmount: order.discountAmount,
+    shippingCharge: order.shippingCharge,
+    codFee: 0,
+    finalTotal: order.finalTotal,
+    estimatedDeliveryLabel: clampStr(order.estimatedDeliveryLabel, 80),
+    deliveryStatus: "Order Placed" as DeliveryStatus,
+    trackingNumber: "",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, "orders", orderId), payload);
+    return {
+      ...order,
+      id: orderId,
+      userId: uid,
+      paymentMethod: "prepaid",
+      paymentOption: order.paymentOption === "card" ? "card" : "upi",
+      paymentStatus: "Pending Payment",
+      orderStatus: "awaiting_payment",
+      stockDeducted: false,
+      trackingNumber: "",
+      deliveryStatus: "Order Placed",
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function attachRazorpayOrderToPendingOrder(
+  orderId: string,
+  razorpayOrderId: string,
+  mode: "test" | "live"
+): Promise<void> {
+  if (!SAFE_ORDER_ID_RE.test(orderId) || !RZP_ORDER_ID_STRICT_RE.test(razorpayOrderId)) return;
+  try {
+    await updateDoc(doc(db, "orders", orderId), {
+      razorpayOrderId: razorpayOrderId.slice(0, 64),
+      razorpayMode: mode,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    /* non-fatal; payment doc & Razorpay notes also store the link */
+  }
+}
+
+export async function markPendingOrderFailed(
+  orderId: string,
+  razorpayPaymentId?: string
+): Promise<void> {
+  if (!SAFE_ORDER_ID_RE.test(orderId)) return;
+  try {
+    const patch: Record<string, unknown> = {
+      paymentStatus: "Payment Failed" as PaymentStatus,
+      updatedAt: serverTimestamp(),
+    };
+    if (razorpayPaymentId && RZP_PAYMENT_ID_STRICT_RE.test(razorpayPaymentId)) {
+      patch.razorpayPaymentId = razorpayPaymentId.slice(0, 64);
+    }
+    await updateDoc(doc(db, "orders", orderId), patch);
+  } catch {
+    /* never throw if order already confirmed by webhook */
+  }
+}
+
+export interface ConfirmPendingOrderResult {
+  order: AdminOrderRecord;
+  outcome: "confirmed" | "already_confirmed" | "refund_required";
+  refundReason?: string;
+}
+
+/**
+ * Atomically confirms a pending order after server-side Razorpay verification.
+ * - Checks `stockDeducted` so stock is deducted AT MOST ONCE.
+ * - If stock ran out before recovery completes, marks `refund_required` instead of confirming silently.
+ * - Clears customer cart ONLY once confirmed or flagged refund_required.
+ */
+export async function confirmPendingOrderAtomically(params: {
+  uid: string;
+  orderId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpayMode: "test" | "live";
+  recoveredFromPayment?: boolean;
+  recoveryReason?: string;
+}): Promise<ConfirmPendingOrderResult> {
+  const { orderId, uid, razorpayOrderId, razorpayPaymentId, razorpayMode } = params;
+  if (!SAFE_ORDER_ID_RE.test(orderId)) {
+    throw new Error("Invalid order ID.");
+  }
+  if (!RZP_PAYMENT_ID_STRICT_RE.test(razorpayPaymentId) || !RZP_ORDER_ID_STRICT_RE.test(razorpayOrderId)) {
+    throw new Error("Valid verified Razorpay IDs are required to confirm an order.");
+  }
+
+  const path = `orders/${orderId}`;
+  let resultOrder: AdminOrderRecord | null = null;
+  let outcome: "confirmed" | "already_confirmed" | "refund_required" = "confirmed";
+  let refundReason = "";
+  let itemIdsToClear: string[] = [];
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, "orders", orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new Error("Pending order not found.");
+      }
+      const data = orderSnap.data() as Record<string, unknown>;
+      const existingStatus = String(data.orderStatus || "awaiting_payment");
+      const existingPayStatus = String(data.paymentStatus || "Pending Payment");
+      const stockAlreadyDeducted = Boolean(data.stockDeducted);
+      const items = Array.isArray(data.items) ? (data.items as StoredOrderRecord["items"]) : [];
+      itemIdsToClear = items.map((i) => i.id).filter(Boolean);
+
+      if (existingStatus === "confirmed" || existingPayStatus === "Paid") {
+        outcome = "already_confirmed";
+        resultOrder = mapOrderDoc(orderSnap.id, data);
+        return;
+      }
+
+      if (existingStatus === "refund_required" || existingStatus === "refunded") {
+        outcome = "refund_required";
+        refundReason = String(data.refundReason || "This order is already queued for a refund.");
+        resultOrder = mapOrderDoc(orderSnap.id, data);
+        return;
+      }
+
+      if (!stockAlreadyDeducted) {
+        const productChecks = await Promise.all(
+          items.map(async (item) => {
+            const pRef = doc(db, "products", item.id);
+            const pSnap = await tx.get(pRef);
+            return { item, pRef, pSnap };
+          })
+        );
+
+        for (const check of productChecks) {
+          const pData = check.pSnap.data();
+          const currentStock = Math.max(0, Math.floor(Number(pData?.stock) || 0));
+          const isAvail = Boolean(pData?.isAvailable);
+          if (!check.pSnap.exists() || !isAvail || currentStock < check.item.qty) {
+            refundReason = `${check.item.name} became unavailable (needed ${check.item.qty}, left ${currentStock}) before order confirmation.`;
+            outcome = "refund_required";
+            tx.update(orderRef, {
+              orderStatus: "refund_required" as OrderLifecycleStatus,
+              paymentStatus: "Refund Required" as PaymentStatus,
+              stockDeducted: false,
+              refundStatus: "pending" as RefundLifecycleStatus,
+              refundReason: clampStr(refundReason, 300),
+              razorpayOrderId: razorpayOrderId.slice(0, 64),
+              razorpayPaymentId: razorpayPaymentId.slice(0, 64),
+              razorpayMode,
+              updatedAt: serverTimestamp(),
+            });
+            resultOrder = mapOrderDoc(orderSnap.id, {
+              ...data,
+              orderStatus: "refund_required",
+              paymentStatus: "Refund Required",
+              stockDeducted: false,
+              refundStatus: "pending",
+              refundReason,
+              razorpayOrderId,
+              razorpayPaymentId,
+              razorpayMode,
+            });
+            return;
+          }
+        }
+
+        for (const check of productChecks) {
+          const currentStock = Math.max(0, Math.floor(Number(check.pSnap.data()?.stock) || 0));
+          const nextStock = Math.max(0, currentStock - check.item.qty);
+          tx.update(check.pRef, {
+            stock: nextStock,
+            isAvailable: nextStock > 0,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      const patch: Record<string, unknown> = {
+        orderStatus: "confirmed" as OrderLifecycleStatus,
+        paymentStatus: "Paid" as PaymentStatus,
+        stockDeducted: true,
+        razorpayOrderId: razorpayOrderId.slice(0, 64),
+        razorpayPaymentId: razorpayPaymentId.slice(0, 64),
+        razorpayMode,
+        updatedAt: serverTimestamp(),
+      };
+      if (params.recoveredFromPayment) {
+        patch.recoveredFromPayment = true;
+        patch.recoveredAt = serverTimestamp();
+        patch.recoveryReason = clampStr(
+          params.recoveryReason || "Recovered automatically after verified Razorpay payment.",
+          300
+        );
+      }
+      tx.update(orderRef, patch);
+      outcome = "confirmed";
+      resultOrder = mapOrderDoc(orderSnap.id, {
+        ...data,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+
+    if (itemIdsToClear.length > 0 && uid) {
+      await clearUserCartFirestore(uid, itemIdsToClear).catch(() => undefined);
+    }
+
+    if (!resultOrder) {
+      throw new Error("Could not finalize order state.");
+    }
+    return { order: resultOrder, outcome, refundReason: refundReason || undefined };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function confirmOrderFromAdminRecovery(params: {
+  orderId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpayMode: "test" | "live";
+  recoveryReason?: string;
+}): Promise<ConfirmPendingOrderResult> {
+  return confirmPendingOrderAtomically({
+    uid: "",
+    orderId: params.orderId,
+    razorpayOrderId: params.razorpayOrderId,
+    razorpayPaymentId: params.razorpayPaymentId,
+    razorpayMode: params.razorpayMode,
+    recoveredFromPayment: true,
+    recoveryReason:
+      params.recoveryReason || "Manually recovered & confirmed from Admin Dashboard.",
+  });
+}
+
+export async function applyOrderRefundAdmin(params: {
+  orderId?: string;
+  paymentAttemptId?: string;
+  refundId: string;
+  refundStatus: "pending" | "processed" | "failed";
+  refundAmount: number;
+  refundReason: string;
+}): Promise<void> {
+  const { orderId, paymentAttemptId, refundId, refundStatus, refundAmount, refundReason } = params;
+  const safeRefundReason = clampStr(refundReason || "Refund issued by admin.", 300);
+
+  if (orderId && SAFE_ORDER_ID_RE.test(orderId)) {
+    const path = `orders/${orderId}`;
+    try {
+      await runTransaction(db, async (tx) => {
+        const orderRef = doc(db, "orders", orderId);
+        const orderSnap = await tx.get(orderRef);
+        if (!orderSnap.exists()) return;
+        const data = orderSnap.data() as Record<string, unknown>;
+        const alreadyRefundedSame =
+          data.orderStatus === "refunded" &&
+          String(data.refundId || "") === clampStr(refundId, 64) &&
+          data.stockDeducted !== true;
+        if (alreadyRefundedSame) return;
+
+        // Restore stock ONLY if stock was actually deducted
+        if (data.stockDeducted === true && Array.isArray(data.items)) {
+          for (const rawItem of data.items as StoredOrderRecord["items"]) {
+            if (!rawItem.id || rawItem.qty <= 0) continue;
+            const pRef = doc(db, "products", rawItem.id);
+            const pSnap = await tx.get(pRef);
+            if (pSnap.exists()) {
+              const nextStock = Math.max(0, Math.floor(Number(pSnap.data()?.stock) || 0)) + rawItem.qty;
+              tx.update(pRef, {
+                stock: nextStock,
+                isAvailable: nextStock > 0,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
+        tx.update(orderRef, {
+          orderStatus: (refundStatus === "processed" ? "refunded" : "refund_required") as OrderLifecycleStatus,
+          paymentStatus: (refundStatus === "processed" ? "Refunded" : "Refund Required") as PaymentStatus,
+          stockDeducted: false,
+          refundId: clampStr(refundId, 64),
+          refundStatus,
+          refundAmount: Math.max(0, Math.min(550000, refundAmount)),
+          refundReason: safeRefundReason,
+          ...(refundStatus === "processed" ? { refundedAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
+  if (paymentAttemptId && SAFE_ORDER_ID_RE.test(paymentAttemptId)) {
+    try {
+      await updateDoc(doc(db, "payments", paymentAttemptId), {
+        refundId: clampStr(refundId, 64),
+        refundStatus,
+        refundAmount: Math.max(0, Math.min(550000, refundAmount)),
+        refundReason: safeRefundReason,
+        ...(refundStatus === "processed"
+          ? { rawGatewayStatus: "refunded", refundedAt: serverTimestamp() }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      /* payment doc may not exist if legacy order */
+    }
   }
 }
 
@@ -1674,8 +2049,27 @@ function mapOrderDoc(id: string, data: Record<string, unknown>): AdminOrderRecor
     rawPayStatus === "Pending Payment" ||
     rawPayStatus === "Paid" ||
     rawPayStatus === "COD Due" ||
-    rawPayStatus === "Payment Failed"
+    rawPayStatus === "Payment Failed" ||
+    rawPayStatus === "Refund Required" ||
+    rawPayStatus === "Refunded"
       ? rawPayStatus
+      : undefined;
+  const rawOrderStatus = data.orderStatus;
+  const orderStatus: OrderLifecycleStatus | undefined =
+    rawOrderStatus === "awaiting_payment" ||
+    rawOrderStatus === "confirmed" ||
+    rawOrderStatus === "cancelled" ||
+    rawOrderStatus === "refund_required" ||
+    rawOrderStatus === "refunded"
+      ? rawOrderStatus
+      : undefined;
+  const rawRefundStatus = data.refundStatus;
+  const refundStatus: RefundLifecycleStatus | undefined =
+    rawRefundStatus === "none" ||
+    rawRefundStatus === "pending" ||
+    rawRefundStatus === "processed" ||
+    rawRefundStatus === "failed"
+      ? rawRefundStatus
       : undefined;
   return {
     id,
@@ -1725,6 +2119,21 @@ function mapOrderDoc(id: string, data: Record<string, unknown>): AdminOrderRecor
     estimatedDeliveryLabel: String(data.estimatedDeliveryLabel || ""),
     deliveryStatus: (data.deliveryStatus as DeliveryStatus) || "Order Placed",
     trackingNumber: String(data.trackingNumber || ""),
+    orderStatus,
+    stockDeducted: typeof data.stockDeducted === "boolean" ? data.stockDeducted : undefined,
+    recoveredFromPayment: data.recoveredFromPayment === true ? true : undefined,
+    recoveredAt: data.recoveredAt ? timestampToIso(data.recoveredAt) : undefined,
+    recoveryReason: typeof data.recoveryReason === "string" && data.recoveryReason ? data.recoveryReason : undefined,
+    refundId: typeof data.refundId === "string" && data.refundId ? data.refundId : undefined,
+    refundStatus,
+    refundAmount: typeof data.refundAmount === "number" ? data.refundAmount : undefined,
+    refundReason: typeof data.refundReason === "string" && data.refundReason ? data.refundReason : undefined,
+    refundedAt: data.refundedAt ? timestampToIso(data.refundedAt) : undefined,
+    confirmationEmailSent: data.confirmationEmailSent === true ? true : undefined,
+    confirmationEmailSentAt: data.confirmationEmailSentAt ? timestampToIso(data.confirmationEmailSentAt) : undefined,
+    duplicatePaymentIds: Array.isArray(data.duplicatePaymentIds)
+      ? (data.duplicatePaymentIds as unknown[]).map((x) => String(x)).filter(Boolean)
+      : undefined,
   };
 }
 

@@ -37,6 +37,9 @@ const CheckoutPage = lazyRoute(() => routeLoaders.checkout().then((m) => ({ defa
 const OrderConfirmationPage = lazyRoute(() =>
   routeLoaders.orderConfirmation().then((m) => ({ default: m.OrderConfirmationPage }))
 );
+const PaymentRecoveryPage = lazyRoute(() =>
+  routeLoaders.paymentRecovery().then((m) => ({ default: m.PaymentRecoveryPage }))
+);
 const ShippingPage = lazyRoute(() => routeLoaders.shipping().then((m) => ({ default: m.ShippingPage })));
 const AdminDashboardPage = lazyRoute(() =>
   routeLoaders.admin().then((m) => ({ default: m.AdminDashboardPage }))
@@ -159,6 +162,9 @@ function DaymarkShell() {
       case "/order-confirmation":
         document.title = "Order Confirmation | DAYMARK";
         break;
+      case "/payment-recovery":
+        document.title = "Confirming Your Order | DAYMARK";
+        break;
       case "/pages/shipping":
         document.title = `Free Shipping ${freeShippingLabel} | DAYMARK`;
         break;
@@ -223,6 +229,11 @@ function DaymarkShell() {
           {route === "/order-confirmation" && (
             <RequireAuth blockUntilVerified>
               <OrderConfirmationPage />
+            </RequireAuth>
+          )}
+          {route === "/payment-recovery" && (
+            <RequireAuth blockUntilVerified>
+              <PaymentRecoveryPage />
             </RequireAuth>
           )}
           {route === "/pages/shipping" && <ShippingPage />}

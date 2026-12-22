@@ -113,6 +113,19 @@ function mapPaymentDoc(id: string, data: Record<string, unknown>): PaymentRecord
     paymentMethodDetail: clampStr(data.paymentMethodDetail, 60),
     methodProvider: clampStr(data.methodProvider, 60),
     transactionRef: sanitizeTransactionRef(data.transactionRef),
+    refundId: typeof data.refundId === "string" && data.refundId ? clampStr(data.refundId, 64) : undefined,
+    refundStatus:
+      data.refundStatus === "none" ||
+      data.refundStatus === "pending" ||
+      data.refundStatus === "processed" ||
+      data.refundStatus === "failed"
+        ? data.refundStatus
+        : undefined,
+    refundAmount: typeof data.refundAmount === "number" ? data.refundAmount : undefined,
+    refundReason: typeof data.refundReason === "string" && data.refundReason ? sanitizePaymentFailureReason(data.refundReason) : undefined,
+    refundedAt: data.refundedAt ? timestampToIso(data.refundedAt) : undefined,
+    isDuplicate: data.isDuplicate === true ? true : undefined,
+    recoveredOrder: data.recoveredOrder === true ? true : undefined,
     createdAt: timestampToIso(data.createdAt),
     updatedAt: timestampToIso(data.updatedAt),
   };
@@ -720,6 +733,8 @@ export function loadLastPaymentSession(): LastPaymentSession | null {
 
 export interface PendingPaymentRecoveryRecord {
   attemptId: string;
+  orderId?: string;
+  orderNumber?: string;
   uid: string;
   razorpayOrderId: string;
   razorpayPaymentId?: string;
@@ -806,4 +821,96 @@ export function clearPendingPaymentRecovery(uid: string): void {
   if (!(uid in map)) return;
   delete map[uid];
   writeRecoveryMap(map);
+}
+
+export async function issueRazorpayRefundApi(
+  idToken: string,
+  params: {
+    paymentId: string;
+    orderId?: string;
+    amountInRupees?: number;
+    reason: string;
+  }
+): Promise<{
+  refundId: string;
+  status: "pending" | "processed";
+  amountInRupees: number;
+  mode: "test" | "live";
+}> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 20_000);
+  try {
+    const resp = await fetch("/api/razorpay/refund", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(params),
+      signal: controller.signal,
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      refundId?: string;
+      status?: "pending" | "processed";
+      amountInRupees?: number;
+      mode?: "test" | "live";
+      error?: string;
+    };
+    if (!resp.ok || !data.refundId) {
+      throw new Error(data.error || "Could not process refund with Razorpay.");
+    }
+    return {
+      refundId: data.refundId,
+      status: data.status === "processed" ? "processed" : "pending",
+      amountInRupees: typeof data.amountInRupees === "number" ? data.amountInRupees : params.amountInRupees || 0,
+      mode: data.mode === "live" ? "live" : "test",
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export interface BatchReconcileResultItem {
+  orderId: string;
+  razorpayOrderId: string;
+  paymentId: string;
+  status: PaymentAttemptStatus;
+  rawGatewayStatus: PaymentGatewayStatus;
+  verified: boolean;
+  amountInRupees: number;
+  method?: PaymentMethodLabel;
+  paymentMethodDetail?: string;
+  methodProvider?: string;
+  transactionRef?: string;
+  failureReason?: string;
+  failureCode?: string;
+  mode?: "test" | "live";
+}
+
+export async function runBatchReconcileApi(
+  idToken: string,
+  items: Array<{ orderId?: string; paymentId?: string; razorpayOrderId?: string }>
+): Promise<{ checked: number; mode: "test" | "live"; results: BatchReconcileResultItem[] }> {
+  const resp = await fetch("/api/razorpay/reconcile", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ items }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    checked?: number;
+    mode?: "test" | "live";
+    results?: BatchReconcileResultItem[];
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(data.error || "Could not run payment reconciliation right now.");
+  }
+  return {
+    checked: Number(data.checked) || 0,
+    mode: data.mode === "live" ? "live" : "test",
+    results: Array.isArray(data.results) ? data.results : [],
+  };
 }

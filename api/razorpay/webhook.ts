@@ -15,6 +15,8 @@ const SUPPORTED_EVENTS = new Set([
   "payment.captured",
   "payment.failed",
   "order.paid",
+  "refund.processed",
+  "refund.failed",
 ]);
 
 // Bounded in-memory deduplication cache for warm serverless instances.
@@ -79,6 +81,14 @@ interface RazorpayWebhookPayload {
         receipt?: string;
       };
     };
+    refund?: {
+      entity?: {
+        id?: string;
+        payment_id?: string;
+        amount?: number;
+        status?: string;
+      };
+    };
   };
 }
 
@@ -131,9 +141,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const eventName = typeof parsed.event === "string" ? parsed.event.trim() : "";
   const paymentEntity = parsed.payload?.payment?.entity;
   const orderEntity = parsed.payload?.order?.entity;
+  const refundEntity = parsed.payload?.refund?.entity;
   const dedupeKey =
     eventId ||
-    `${eventName}:${paymentEntity?.id || orderEntity?.id || "unknown"}:${paymentEntity?.status || orderEntity?.status || ""}`;
+    `${eventName}:${paymentEntity?.id || refundEntity?.id || orderEntity?.id || "unknown"}:${paymentEntity?.status || refundEntity?.status || orderEntity?.status || ""}`;
 
   if (markEventSeen(dedupeKey)) {
     sendJson(res, 200, {
@@ -155,11 +166,17 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
 
+  const isRefundEvent = eventName === "refund.processed" || eventName === "refund.failed";
   const rawStatus = String(
-    paymentEntity?.status || (eventName === "order.paid" ? "captured" : "pending")
+    isRefundEvent
+      ? refundEntity?.status || (eventName === "refund.processed" ? "processed" : "failed")
+      : paymentEntity?.status || (eventName === "order.paid" ? "captured" : "pending")
   ).toLowerCase();
-  const status =
-    rawStatus === "captured" || rawStatus === "authorized" || eventName === "order.paid"
+  const status = isRefundEvent
+    ? eventName === "refund.processed"
+      ? "Refunded"
+      : "Refund Failed"
+    : rawStatus === "captured" || rawStatus === "authorized" || eventName === "order.paid"
       ? "Success"
       : rawStatus === "failed" || eventName === "payment.failed"
         ? "Failed"
@@ -169,7 +186,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const sanitizedSummary = {
     eventId: dedupeKey,
     event: eventName,
-    paymentId: typeof paymentEntity?.id === "string" ? paymentEntity.id.slice(0, 64) : "",
+    paymentId: typeof paymentEntity?.id === "string"
+      ? paymentEntity.id.slice(0, 64)
+      : typeof refundEntity?.payment_id === "string"
+        ? refundEntity.payment_id.slice(0, 64)
+        : "",
+    refundId: typeof refundEntity?.id === "string" ? refundEntity.id.slice(0, 64) : "",
     razorpayOrderId:
       typeof paymentEntity?.order_id === "string"
         ? paymentEntity.order_id.slice(0, 64)
@@ -179,9 +201,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     amountInRupees:
       typeof paymentEntity?.amount === "number"
         ? Math.round(paymentEntity.amount) / 100
-        : typeof orderEntity?.amount === "number"
-          ? Math.round(orderEntity.amount) / 100
-          : null,
+        : typeof refundEntity?.amount === "number"
+          ? Math.round(refundEntity.amount) / 100
+          : typeof orderEntity?.amount === "number"
+            ? Math.round(orderEntity.amount) / 100
+            : null,
     currency: "INR",
     method: safeDetails.method,
     paymentMethodDetail: safeDetails.paymentMethodDetail,
@@ -207,6 +231,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     received: true,
     duplicate: false,
     verified: true,
+    architecture: "vercel-hobby-free-tier",
+    persistenceNote:
+      "Signature verified and deduplicated in warm memory on Vercel Hobby (zero Blaze billing). Final Firestore order confirmation runs atomically via server-verified Razorpay API checks on /payment-recovery and Admin Recovery & Refunds reconciliation.",
     summary: sanitizedSummary,
   });
 }

@@ -19,6 +19,8 @@ import {
   type PaymentRecord,
 } from "../../../shared/paymentTypes";
 import { formatPrice } from "../../data/products";
+import type { AdminOrderRecord } from "../../services/firebaseStore";
+import { AdminPaymentRecoverySection } from "./AdminPaymentRecoverySection";
 
 const METHOD_OPTIONS: PaymentMethodLabel[] = [
   "UPI",
@@ -85,28 +87,84 @@ function PaymentStatusCell({ status }: { status: PaymentAttemptStatus }) {
 
 export function AdminPaymentsSection({
   payments,
+  orders = [],
   loading,
   reconcilingId,
   verifyingPending = false,
+  getIdToken,
   onSelectPayment,
+  onSelectOrder,
   onReconcilePayment,
   onVerifyPending,
   onOpenRecovery,
+  onOpenRefund,
+  onOrderMutated,
+  onPaymentMutated,
   onRefresh,
+  showToast,
 }: {
   payments: PaymentRecord[];
+  orders?: AdminOrderRecord[];
   loading: boolean;
   reconcilingId: string | null;
   verifyingPending?: boolean;
+  getIdToken?: () => Promise<string>;
   onSelectPayment: (payment: PaymentRecord) => void;
+  onSelectOrder?: (order: AdminOrderRecord) => void;
   onReconcilePayment: (payment: PaymentRecord) => Promise<void>;
   onVerifyPending?: () => Promise<void>;
-  onOpenRecovery?: () => void;
+  onOpenRecovery?: (paymentId?: string, attemptId?: string) => void;
+  onOpenRefund?: (target: { order?: AdminOrderRecord; payment?: PaymentRecord }) => void;
+  onOrderMutated?: (order: AdminOrderRecord) => void;
+  onPaymentMutated?: (payment: PaymentRecord) => void;
   onRefresh: () => void;
+  showToast?: (msg: string) => void;
 }) {
+  const [viewMode, setViewMode] = useState<"transactions" | "recovery">("transactions");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | PaymentAttemptStatus>("all");
   const [methodFilter, setMethodFilter] = useState<"all" | PaymentMethodLabel>("all");
+
+  const recoveryAttentionCount = useMemo(() => {
+    const orderById = new Map<string, AdminOrderRecord>();
+    const orderByRzpPayId = new Map<string, AdminOrderRecord>();
+    for (const o of orders) {
+      orderById.set(o.id, o);
+      if (o.razorpayPaymentId) orderByRzpPayId.set(o.razorpayPaymentId, o);
+    }
+
+    let count = 0;
+    const countedOrders = new Set<string>();
+    for (const p of payments) {
+      const linkedOrder =
+        (p.orderId ? orderById.get(p.orderId) : undefined) ||
+        (p.paymentId ? orderByRzpPayId.get(p.paymentId) : undefined);
+      const isConfirmed =
+        linkedOrder &&
+        (linkedOrder.orderStatus === "confirmed" ||
+          linkedOrder.paymentStatus === "Paid" ||
+          linkedOrder.orderStatus === "refund_required" ||
+          linkedOrder.orderStatus === "refunded");
+      if (p.status === "Success" && p.mode !== "cod" && !isConfirmed) count += 1;
+      if (p.isDuplicate && p.refundStatus !== "processed") count += 1;
+      if (p.refundStatus === "pending") {
+        count += 1;
+        if (linkedOrder) countedOrders.add(linkedOrder.id);
+      }
+    }
+    for (const o of orders) {
+      if (
+        !countedOrders.has(o.id) &&
+        (o.orderStatus === "refund_required" || o.paymentStatus === "Refund Required")
+      ) {
+        count += 1;
+      }
+      if (Array.isArray(o.duplicatePaymentIds) && o.duplicatePaymentIds.length > 0) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [payments, orders]);
 
   const summary = useMemo(() => {
     let totalAmount = 0;
@@ -181,7 +239,7 @@ export function AdminPaymentsSection({
             <button
               type="button"
               className="acct-btn acct-btn-outline"
-              onClick={onOpenRecovery}
+              onClick={() => onOpenRecovery()}
             >
               <span>Recover Payment</span>
             </button>
@@ -213,6 +271,48 @@ export function AdminPaymentsSection({
         </div>
       </div>
 
+      {/* View Switcher */}
+      {getIdToken && onOpenRefund && (
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Payment views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "transactions"}
+            className={`acct-btn ${viewMode === "transactions" ? "acct-btn-dark" : "acct-btn-outline"}`}
+            onClick={() => setViewMode("transactions")}
+          >
+            <span>All Transactions ({payments.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "recovery"}
+            className={`acct-btn ${viewMode === "recovery" ? "acct-btn-dark" : "acct-btn-outline"}`}
+            onClick={() => setViewMode("recovery")}
+          >
+            <span>
+              Recovery &amp; Refunds
+              {recoveryAttentionCount > 0 ? ` (${recoveryAttentionCount})` : ""}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {viewMode === "recovery" && getIdToken && onOpenRefund ? (
+        <AdminPaymentRecoverySection
+          payments={payments}
+          orders={orders}
+          getIdToken={getIdToken}
+          onSelectPayment={onSelectPayment}
+          onSelectOrder={onSelectOrder}
+          onOpenRecoverModal={(paymentId, attemptId) => onOpenRecovery?.(paymentId, attemptId)}
+          onOpenRefund={onOpenRefund}
+          onOrderMutated={onOrderMutated}
+          onPaymentMutated={onPaymentMutated}
+          showToast={showToast || (() => undefined)}
+        />
+      ) : (
+        <>
       {/* 4 KPI Summary Cards */}
       <div className="admin-pay-kpi-grid" aria-label="Payment totals">
         <button
@@ -458,6 +558,8 @@ export function AdminPaymentsSection({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

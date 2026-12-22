@@ -1,6 +1,7 @@
 import { DEFAULT_SHIPPING_SETTINGS, type DeliveryStatus, type PaymentMethod, type PaymentOption, type PublicShippingConfig, type ShippingCalculationResult, type ShippingSettings, type StoredOrderRecord } from "../../shared/shippingTypes";
 import { PRODUCT_MAP, type Product } from "../data/products";
 import {
+  createPendingOrderBeforePayment,
   fetchAllOrdersAdmin,
   fetchShippingConfigFromFirestore,
   placeFirestoreOrder,
@@ -222,6 +223,94 @@ export async function submitOrderApi(payload: PlaceOrderPayload): Promise<AdminO
     uid: payload.uid,
     order: record,
     idempotencyOrderId: payload.idempotencyOrderId,
+  });
+}
+
+export async function createPendingOrderApi(
+  payload: Omit<PlaceOrderPayload, "razorpayOrderId" | "razorpayPaymentId" | "razorpayMode"> & {
+    orderId: string;
+  }
+): Promise<AdminOrderRecord> {
+  const settings = await resolveShippingSettings();
+  const lookup = buildLookup(payload.products);
+  const quote = calculateFrontendShippingQuote({
+    items: payload.items,
+    destinationPincode: payload.address.postal,
+    discountCode: payload.discountCode,
+    paymentMethod: "prepaid",
+    selectedCourierId: payload.selectedCourierId,
+    settings,
+    productLookup: lookup,
+  });
+
+  if (!quote.serviceable) {
+    throw new Error(quote.unavailableReason || "Delivery is unavailable for this PIN code.");
+  }
+
+  const validItems = payload.items
+    .map((entry) => {
+      const product = lookup.get(entry.id);
+      const qty = Math.max(0, Math.min(99, Math.floor(Number(entry.qty) || 0)));
+      if (!product || qty <= 0) return null;
+      return {
+        id: product.id,
+        name: product.name,
+        qty,
+        unitPrice: product.price,
+        weightGrams: product.grossWeightGrams,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  if (validItems.length === 0) {
+    throw new Error("Your bag has no valid items.");
+  }
+
+  const selectedCourier =
+    quote.courierOptions.find((c) => c.id === quote.selectedCourierId) || quote.courierOptions[0];
+
+  const record: StoredOrderRecord = {
+    orderNumber: `#DM-${Math.floor(1000 + Math.random() * 9000)}`,
+    createdAt: new Date().toISOString(),
+    email: payload.email.trim(),
+    phone: payload.phone?.trim() || undefined,
+    address: {
+      firstName: payload.address.firstName.trim(),
+      lastName: payload.address.lastName.trim(),
+      address: payload.address.address.trim(),
+      apartment: payload.address.apartment?.trim() || undefined,
+      city: payload.address.city.trim(),
+      state: payload.address.state.trim(),
+      postal: payload.address.postal.trim(),
+    },
+    items: validItems,
+    paymentMethod: "prepaid",
+    paymentOption: payload.paymentOption === "card" ? "card" : "upi",
+    paymentStatus: "Pending Payment",
+    orderStatus: "awaiting_payment",
+    stockDeducted: false,
+    courierId: quote.selectedCourierId || "standard",
+    courierName: quote.qualifiesForFreeShipping
+      ? `Free Shipping (${selectedCourier?.name || "Standard"})`
+      : selectedCourier?.name || "Standard Courier",
+    rateSource: quote.rateSource,
+    zone: quote.zone,
+    zoneLabel: quote.zoneLabel,
+    weightBreakdown: quote.weightBreakdown,
+    productSubtotal: quote.productSubtotal,
+    discountCode: quote.discountCode,
+    discountAmount: quote.discountAmount,
+    shippingCharge: quote.shippingCharge,
+    codFee: 0,
+    finalTotal: quote.finalTotal,
+    estimatedDeliveryLabel: quote.estimatedDeliveryLabel,
+    deliveryStatus: "Order Placed",
+  };
+
+  return createPendingOrderBeforePayment({
+    uid: payload.uid,
+    order: record,
+    orderId: payload.orderId,
   });
 }
 

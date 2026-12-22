@@ -1,5 +1,17 @@
 import { useEffect, useState } from "react";
-import { Check, Coffee, Mail, MapPin, PackageCheck, Phone, Truck, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Coffee,
+  Mail,
+  MapPin,
+  PackageCheck,
+  Phone,
+  RotateCcw,
+  ShieldCheck,
+  Truck,
+  X,
+} from "lucide-react";
 import type { DeliveryStatus, PaymentStatus } from "../../../shared/shippingTypes";
 import { formatPrice } from "../../data/products";
 import type { AdminOrderRecord, CatalogProduct } from "../../services/firebaseStore";
@@ -18,6 +30,8 @@ const PAYMENT_STATUSES: PaymentStatus[] = [
   "Paid",
   "COD Due",
   "Payment Failed",
+  "Refund Required",
+  "Refunded",
 ];
 
 function formatDateTime(iso: string): string {
@@ -37,6 +51,7 @@ export function AdminOrderDetailModal({
   products = [],
   onClose,
   onUpdateOrder,
+  onOpenRefund,
 }: {
   order: AdminOrderRecord;
   products?: CatalogProduct[];
@@ -47,6 +62,7 @@ export function AdminOrderDetailModal({
     trackingNumber: string,
     nextPaymentStatus?: PaymentStatus
   ) => Promise<void>;
+  onOpenRefund?: (order: AdminOrderRecord) => void;
 }) {
   const [status, setStatus] = useState<DeliveryStatus>(order.deliveryStatus);
   const [tracking, setTracking] = useState<string>(order.trackingNumber || "");
@@ -129,6 +145,84 @@ export function AdminOrderDetailModal({
         </div>
 
         <div className="admin-modal-body">
+          {/* Recovery / Duplicate / Refund Notices */}
+          {(order.orderStatus === "awaiting_payment" ||
+            order.recoveredFromPayment ||
+            (order.duplicatePaymentIds && order.duplicatePaymentIds.length > 0) ||
+            order.orderStatus === "refund_required" ||
+            order.orderStatus === "refunded" ||
+            order.refundId) && (
+            <div className="space-y-2">
+              {order.orderStatus === "awaiting_payment" && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 flex items-start gap-2">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <div>
+                    <strong>Awaiting Payment Confirmation.</strong> Stock has{" "}
+                    {order.stockDeducted ? "already been deducted" : "not been deducted yet"}.
+                  </div>
+                </div>
+              )}
+
+              {order.recoveredFromPayment && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-900 flex items-start gap-2">
+                  <ShieldCheck size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <div>
+                    <strong>Recovered Order.</strong>{" "}
+                    {order.recoveryReason || "Confirmed from verified Razorpay payment."}
+                    {order.recoveredAt ? ` (${formatDateTime(order.recoveredAt)})` : ""}
+                  </div>
+                </div>
+              )}
+
+              {order.duplicatePaymentIds && order.duplicatePaymentIds.length > 0 && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-950 flex items-start gap-2">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <div className="tabular-nums">
+                    <strong>Duplicate payment(s) detected:</strong>{" "}
+                    {order.duplicatePaymentIds.join(", ")}. Review under Payments → Recovery &amp; Refunds to refund extra captures.
+                  </div>
+                </div>
+              )}
+
+              {(order.orderStatus === "refund_required" ||
+                order.orderStatus === "refunded" ||
+                order.refundId) && (
+                <div className="rounded-lg border border-[#E5DEC9] bg-[#FAF8F2] px-3.5 py-2.5 text-sm text-[#26231B] flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <strong>
+                      {order.orderStatus === "refunded" ? "Refund Processed" : "Refund Required"}
+                    </strong>
+                    {order.refundId && (
+                      <span className="ml-2 text-xs tabular-nums text-[#6B6558]">
+                        ({order.refundId})
+                      </span>
+                    )}
+                    {typeof order.refundAmount === "number" && order.refundAmount > 0 && (
+                      <span className="ml-2 text-xs tabular-nums font-semibold">
+                        {formatPrice(order.refundAmount)}
+                      </span>
+                    )}
+                    {order.refundReason && (
+                      <p className="mb-0 mt-0.5 text-xs text-[#6B6558]">{order.refundReason}</p>
+                    )}
+                  </div>
+                  {onOpenRefund &&
+                    order.razorpayPaymentId &&
+                    order.orderStatus !== "refunded" && (
+                      <button
+                        type="button"
+                        className="acct-btn acct-btn-dark admin-pay-inline-btn"
+                        onClick={() => onOpenRefund(order)}
+                      >
+                        <RotateCcw size={13} aria-hidden="true" />
+                        <span>Issue Refund</span>
+                      </button>
+                    )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Fulfillment Progress */}
           <div className="admin-modal-section">
             <h3 className="admin-modal-section-title">Fulfillment Progress</h3>
@@ -208,6 +302,22 @@ export function AdminOrderDetailModal({
                 <span>{saving ? "Saving…" : "Save changes"}</span>
               </button>
             </div>
+            {onOpenRefund &&
+              order.paymentMethod === "prepaid" &&
+              order.razorpayPaymentId &&
+              order.orderStatus !== "refunded" &&
+              order.orderStatus !== "refund_required" && (
+                <div className="mt-3 flex justify-end">
+                  <button
+                    type="button"
+                    className="acct-btn acct-btn-outline admin-pay-inline-btn"
+                    onClick={() => onOpenRefund(order)}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>Issue Razorpay Refund</span>
+                  </button>
+                </div>
+              )}
           </div>
 
           {/* Customer & Shipping Info */}

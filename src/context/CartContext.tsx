@@ -72,6 +72,7 @@ export type RoutePath =
   | "/cart"
   | "/checkout"
   | "/order-confirmation"
+  | "/payment-recovery"
   | "/pages/shipping"
   | "/login"
   | "/signup"
@@ -182,6 +183,9 @@ function normalizeRoute(pathname: string): RoutePath {
     case "/order-confirmation":
     case "/order-confirmation.html":
       return "/order-confirmation";
+    case "/payment-recovery":
+    case "/payment-recovery.html":
+      return "/payment-recovery";
     case "/pages/shipping":
     case "/pages/shipping.html":
       return "/pages/shipping";

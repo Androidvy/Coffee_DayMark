@@ -171,8 +171,14 @@ export function OrderConfirmationPage() {
   const isCodOrder = order?.paymentMethod === "cod" || livePayment?.mode === "cod";
 
   // Determine exact payment view state strictly from verified DB records
-  const paymentViewState: "success" | "failed" | "pending" | "cod" | "empty" = useMemo(() => {
+  const paymentViewState: "success" | "failed" | "pending" | "cod" | "refund_required" | "refunded" | "empty" = useMemo(() => {
     if (!order && !livePayment) return loadingPayment ? "pending" : "empty";
+    if (order?.orderStatus === "refunded" || order?.paymentStatus === "Refunded") {
+      return "refunded";
+    }
+    if (order?.orderStatus === "refund_required" || order?.paymentStatus === "Refund Required") {
+      return "refund_required";
+    }
     if (livePayment?.status === "Failed" || order?.paymentStatus === "Payment Failed") {
       return "failed";
     }
@@ -421,11 +427,15 @@ export function OrderConfirmationPage() {
   const paymentStatusLabel =
     paymentViewState === "success"
       ? "Success"
-      : paymentViewState === "failed"
-        ? "Failed"
-        : paymentViewState === "cod"
-          ? "COD Due"
-          : "Pending";
+      : paymentViewState === "refunded"
+        ? "Refunded"
+        : paymentViewState === "refund_required"
+          ? "Refund Required"
+          : paymentViewState === "failed"
+            ? "Failed"
+            : paymentViewState === "cod"
+              ? "COD Due"
+              : "Pending";
 
   const isModeTest = livePayment?.mode === "test" || order?.razorpayMode === "test";
 
@@ -514,22 +524,31 @@ export function OrderConfirmationPage() {
               <h1 className="oc-title-v2">
                 {paymentViewState === "failed"
                   ? "Payment Failed"
-                  : paymentViewState === "pending"
-                    ? "Payment Pending Verification"
-                    : paymentViewState === "cod"
-                      ? "Order Confirmed!"
-                      : "Payment Successful!"}
+                  : paymentViewState === "refunded"
+                    ? "Payment Refunded"
+                    : paymentViewState === "refund_required"
+                      ? "Refund Required"
+                      : paymentViewState === "pending"
+                        ? "Payment Received – Confirming Your Order"
+                        : paymentViewState === "cod"
+                          ? "Order Confirmed!"
+                          : "Payment Successful!"}
               </h1>
 
               <p className="oc-lead-v2">
                 {paymentViewState === "failed"
                   ? livePayment?.failureReason ||
                     "Your payment could not be completed. No order was placed—your bag is still saved so you can try again."
-                  : paymentViewState === "pending"
-                    ? "We're confirming your payment status with Razorpay automatically. Please keep this tab open for a moment."
-                    : paymentViewState === "cod"
-                      ? "Your Cash on Delivery order has been confirmed and queued for roasting."
-                      : "Your payment has been received successfully."}
+                  : paymentViewState === "refunded"
+                    ? `Refund ${order?.refundId ? `(${order.refundId}) ` : ""}has been processed back to your original payment method.`
+                    : paymentViewState === "refund_required"
+                      ? order?.refundReason ||
+                        "We received your payment, but an item sold out before confirmation. Please do not pay again — a refund has been queued."
+                      : paymentViewState === "pending"
+                        ? "Do not pay again — we're confirming your payment status with Razorpay automatically."
+                        : paymentViewState === "cod"
+                          ? "Your Cash on Delivery order has been confirmed and queued for roasting."
+                          : "Your payment has been received successfully."}
               </p>
             </div>
 
@@ -625,6 +644,19 @@ export function OrderConfirmationPage() {
                         <span>Check Status Now</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn-pill btn-pill-dark shrink-0"
+                      onClick={() =>
+                        navigate(
+                          `/payment-recovery?${activeOrderId ? `order=${encodeURIComponent(activeOrderId)}&` : ""}${
+                            activeAttemptId ? `attempt=${encodeURIComponent(activeAttemptId)}` : ""
+                          }`
+                        )
+                      }
+                    >
+                      <span>Open Recovery Status</span>
+                    </button>
                   </div>
                 )}
 

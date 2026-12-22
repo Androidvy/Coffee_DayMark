@@ -102,6 +102,7 @@ import { AdminCustomerDetailModal } from "../components/admin/AdminCustomerDetai
 import { AdminPaymentsSection } from "../components/admin/AdminPaymentsSection";
 import { AdminPaymentDetailModal } from "../components/admin/AdminPaymentDetailModal";
 import { AdminRecoverPaymentModal } from "../components/admin/AdminRecoverPaymentModal";
+import { AdminRefundModal } from "../components/admin/AdminRefundModal";
 
 export type DashboardTab =
   | "overview"
@@ -211,6 +212,10 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     open: boolean;
     paymentId: string;
     attemptId?: string;
+  } | null>(null);
+  const [refundTarget, setRefundTarget] = useState<{
+    order?: AdminOrderRecord;
+    payment?: PaymentRecord;
   } | null>(null);
 
   const [customers, setCustomers] = useState<CustomerProfile[]>([]);
@@ -2656,14 +2661,35 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
           {activeTab === "payments" && (
             <AdminPaymentsSection
               payments={payments}
+              orders={orders}
               loading={loadingPayments}
               reconcilingId={reconcilingPaymentId}
               verifyingPending={verifyingPendingPayments}
+              getIdToken={user ? () => user.getIdToken(true) : undefined}
               onSelectPayment={(p) => setSelectedPaymentId(p.id)}
+              onSelectOrder={(o) => setSelectedOrderId(o.id)}
               onReconcilePayment={handleReconcilePayment}
               onVerifyPending={handleVerifyAllPendingPayments}
-              onOpenRecovery={() => setRecoveryTarget({ open: true, paymentId: "" })}
+              onOpenRecovery={(paymentId, attemptId) =>
+                setRecoveryTarget({ open: true, paymentId: paymentId || "", attemptId })
+              }
+              onOpenRefund={(target) => setRefundTarget(target)}
+              onOrderMutated={(updatedOrder) => {
+                setOrders((prev) =>
+                  prev.some((o) => o.id === updatedOrder.id)
+                    ? prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
+                    : [updatedOrder, ...prev]
+                );
+              }}
+              onPaymentMutated={(updatedPayment) => {
+                setPayments((prev) =>
+                  prev.some((p) => p.id === updatedPayment.id)
+                    ? prev.map((p) => (p.id === updatedPayment.id ? updatedPayment : p))
+                    : [updatedPayment, ...prev]
+                );
+              }}
               onRefresh={() => void handleRefreshPayments()}
+              showToast={showToast}
             />
           )}
 
@@ -3985,6 +4011,10 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
           products={products}
           onClose={() => setSelectedOrderId(null)}
           onUpdateOrder={handleOrderUpdate}
+          onOpenRefund={(orderToRefund) => {
+            setSelectedOrderId(null);
+            setRefundTarget({ order: orderToRefund });
+          }}
         />
       )}
 
@@ -4037,6 +4067,55 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
               alreadyExisted
                 ? `Linked payment to existing order ${recoveredOrder.orderNumber}.`
                 : `Recovered order ${recoveredOrder.orderNumber} and linked payment!`
+            );
+          }}
+        />
+      )}
+
+      {/* Razorpay Refund Modal */}
+      {refundTarget && user && (
+        <AdminRefundModal
+          order={refundTarget.order}
+          payment={refundTarget.payment}
+          getIdToken={() => user.getIdToken(true)}
+          onClose={() => setRefundTarget(null)}
+          onRefunded={(res) => {
+            if (res.orderId) {
+              setOrders((prev) =>
+                prev.map((o) =>
+                  o.id === res.orderId
+                    ? {
+                        ...o,
+                        orderStatus: res.refundStatus === "processed" ? "refunded" : "refund_required",
+                        paymentStatus: res.refundStatus === "processed" ? "Refunded" : "Refund Required",
+                        stockDeducted: false,
+                        refundId: res.refundId,
+                        refundStatus: res.refundStatus,
+                        refundAmount: res.refundAmount,
+                        refundReason: res.refundReason,
+                      }
+                    : o
+                )
+              );
+            }
+            if (res.paymentAttemptId) {
+              setPayments((prev) =>
+                prev.map((p) =>
+                  p.id === res.paymentAttemptId
+                    ? {
+                        ...p,
+                        refundId: res.refundId,
+                        refundStatus: res.refundStatus,
+                        refundAmount: res.refundAmount,
+                        refundReason: res.refundReason,
+                      }
+                    : p
+                )
+              );
+            }
+            setRefundTarget(null);
+            showToast(
+              `Refund ${res.refundId} submitted (${res.refundStatus}).`
             );
           }}
         />

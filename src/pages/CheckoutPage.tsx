@@ -33,15 +33,18 @@ import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
 import {
+  attachRazorpayOrderToPendingOrder,
+  confirmPendingOrderAtomically,
   deriveRazorpayOrderDocId,
   fetchUserAddresses,
   findExistingOrderByRazorpayPaymentId,
+  markPendingOrderFailed,
   saveUserAddress,
   type CustomerAddress,
 } from "../services/firebaseStore";
 import { ArrowLeftIcon, ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
-import { calculateShippingApi, submitOrderApi } from "../services/shippingApi";
+import { calculateShippingApi, createPendingOrderApi, submitOrderApi } from "../services/shippingApi";
 import {
   fetchRazorpayStatus,
   openRazorpayPaymentFlow,
@@ -699,6 +702,9 @@ export function CheckoutPage() {
         bg: product.bg,
       }));
 
+      let pendingOrderId: string | undefined;
+      let pendingOrderNumber: string | undefined;
+
       if (paymentOption !== "cod" && razorpayStatus.configured) {
         const idToken = await authCheck.user.getIdToken();
         const nextAttemptNumber = paymentAttemptCountRef.current + 1;
@@ -706,20 +712,51 @@ export function CheckoutPage() {
         const attemptId = generatePaymentAttemptId();
         activePaymentAttemptId = attemptId;
 
+        // 1. Create pending order in Firestore BEFORE initiating Razorpay checkout.
+        //    No stock is deducted and the shopping bag stays intact until verified confirmation.
+        const candidatePendingOrderId = idempotencyOrderIdRef.current;
+        const pendingOrder = await createPendingOrderApi({
+          orderId: candidatePendingOrderId,
+          uid: authCheck.user.uid,
+          email: form.email.trim(),
+          phone: form.phone.trim() || undefined,
+          address: {
+            firstName: form.firstName.trim(),
+            lastName: form.lastName.trim(),
+            address: form.address.trim(),
+            apartment: form.apartment.trim() || undefined,
+            city: form.city.trim(),
+            state: form.state.trim(),
+            postal: cleanPostal,
+          },
+          items: itemPayload,
+          discountCode: appliedPromo || undefined,
+          paymentMethod: "prepaid",
+          paymentOption,
+          selectedCourierId: selectedCourierId || undefined,
+          products,
+        });
+        pendingOrderId = pendingOrder.id;
+        pendingOrderNumber = pendingOrder.orderNumber;
+
         const paymentResult = await openRazorpayPaymentFlow({
           idToken,
           getFreshIdToken: () => authCheck.user.getIdToken(true),
-          amountInRupees: finalTotal,
+          amountInRupees: pendingOrder.finalTotal || finalTotal,
           receipt: `dm-${Date.now().toString(36)}`,
           paymentOption,
           customerName: customerDisplayName,
           customerEmail: form.email.trim(),
           customerPhone: form.phone.trim() || undefined,
-          description: `${itemCount} DAYMARK coffee item${itemCount === 1 ? "" : "s"}`,
+          description: `${itemCount} DAYMARK coffee item${itemCount === 1 ? "" : "s"} (${pendingOrderNumber})`,
+          orderId: pendingOrderId,
+          orderNumber: pendingOrderNumber,
           callbacks: {
             onAttemptCreated: async ({ razorpayOrderId, amountInRupees, mode, method }) => {
               const recoveryDraft: PendingPaymentRecoveryRecord = {
                 attemptId,
+                orderId: pendingOrderId,
+                orderNumber: pendingOrderNumber,
                 uid: authCheck.user.uid,
                 razorpayOrderId,
                 amountInRupees,
@@ -743,8 +780,13 @@ export function CheckoutPage() {
                 createdAt: new Date().toISOString(),
               };
               savePendingPaymentRecovery(recoveryDraft);
+              if (pendingOrderId) {
+                await attachRazorpayOrderToPendingOrder(pendingOrderId, razorpayOrderId, mode);
+              }
               await createPaymentAttempt({
                 attemptId,
+                orderId: pendingOrderId,
+                orderNumber: pendingOrderNumber,
                 razorpayOrderId,
                 customerId: authCheck.user.uid,
                 customerEmail: form.email.trim(),
@@ -769,6 +811,9 @@ export function CheckoutPage() {
               transactionRef,
             }) => {
               clearPendingPaymentRecovery(authCheck.user.uid);
+              if (pendingOrderId) {
+                await markPendingOrderFailed(pendingOrderId, paymentId);
+              }
               await updatePaymentAttemptOutcome(attemptId, {
                 paymentId,
                 method: normalizePaymentMethodLabel(method),
@@ -838,13 +883,24 @@ export function CheckoutPage() {
               });
               const updatedDraft = loadPendingPaymentRecovery(authCheck.user.uid);
               if (updatedDraft) setPendingRecovery(updatedDraft);
+              saveLastPaymentSession({
+                attemptId: activePaymentAttemptId,
+                orderId: pendingOrderId,
+                items: attemptedItemsSnapshot,
+                email: form.email.trim(),
+              });
+              navigate(
+                `/payment-recovery?${pendingOrderId ? `order=${encodeURIComponent(pendingOrderId)}&` : ""}attempt=${encodeURIComponent(activePaymentAttemptId)}`
+              );
+            } else {
+              saveLastPaymentSession({
+                attemptId: activePaymentAttemptId,
+                orderId: pendingOrderId,
+                items: attemptedItemsSnapshot,
+                email: form.email.trim(),
+              });
+              navigate(`/order-confirmation?attempt=${encodeURIComponent(activePaymentAttemptId)}`);
             }
-            saveLastPaymentSession({
-              attemptId: activePaymentAttemptId,
-              items: attemptedItemsSnapshot,
-              email: form.email.trim(),
-            });
-            navigate(`/order-confirmation?attempt=${encodeURIComponent(activePaymentAttemptId)}`);
           }
           throw payErr;
         });
@@ -878,44 +934,76 @@ export function CheckoutPage() {
 
       let orderRecord;
       try {
-        orderRecord = await submitOrderApi({
-          uid: authCheck.user.uid,
-          email: form.email.trim(),
-          phone: form.phone.trim() || undefined,
-          address: {
-            firstName: form.firstName.trim(),
-            lastName: form.lastName.trim(),
-            address: form.address.trim(),
-            apartment: form.apartment.trim() || undefined,
-            city: form.city.trim(),
-            state: form.state.trim(),
-            postal: cleanPostal,
-          },
-          items: itemPayload,
-          discountCode: appliedPromo || undefined,
-          paymentMethod,
-          paymentOption,
-          selectedCourierId: selectedCourierId || undefined,
-          products,
-          razorpayOrderId: verifiedRazorpay?.orderId,
-          razorpayPaymentId: verifiedRazorpay?.paymentId,
-          razorpayMode: verifiedRazorpay?.mode,
-          idempotencyOrderId: deterministicOrderId || idempotencyOrderIdRef.current,
-        });
+        if (verifiedRazorpay && pendingOrderId) {
+          // Confirm the pre-created pending order atomically (deducts stock exactly once;
+          // flags refund_required if stock became unavailable during checkout).
+          const confirmed = await confirmPendingOrderAtomically({
+            uid: authCheck.user.uid,
+            orderId: pendingOrderId,
+            razorpayOrderId: verifiedRazorpay.orderId,
+            razorpayPaymentId: verifiedRazorpay.paymentId,
+            razorpayMode: verifiedRazorpay.mode,
+          });
+          orderRecord = confirmed.order;
+          if (confirmed.outcome === "refund_required") {
+            clearPendingPaymentRecovery(authCheck.user.uid);
+            setPendingRecovery(null);
+            if (activePaymentAttemptId) {
+              saveLastPaymentSession({
+                attemptId: activePaymentAttemptId,
+                orderId: orderRecord.id,
+                items: attemptedItemsSnapshot,
+                email: form.email.trim(),
+              });
+            }
+            showToast("Payment received — item sold out; refund queued.");
+            navigate(
+              `/payment-recovery?order=${encodeURIComponent(orderRecord.id)}${
+                activePaymentAttemptId ? `&attempt=${encodeURIComponent(activePaymentAttemptId)}` : ""
+              }`
+            );
+            return;
+          }
+        } else {
+          orderRecord = await submitOrderApi({
+            uid: authCheck.user.uid,
+            email: form.email.trim(),
+            phone: form.phone.trim() || undefined,
+            address: {
+              firstName: form.firstName.trim(),
+              lastName: form.lastName.trim(),
+              address: form.address.trim(),
+              apartment: form.apartment.trim() || undefined,
+              city: form.city.trim(),
+              state: form.state.trim(),
+              postal: cleanPostal,
+            },
+            items: itemPayload,
+            discountCode: appliedPromo || undefined,
+            paymentMethod,
+            paymentOption,
+            selectedCourierId: selectedCourierId || undefined,
+            products,
+            razorpayOrderId: verifiedRazorpay?.orderId,
+            razorpayPaymentId: verifiedRazorpay?.paymentId,
+            razorpayMode: verifiedRazorpay?.mode,
+            idempotencyOrderId: deterministicOrderId || idempotencyOrderIdRef.current,
+          });
+        }
       } catch (orderErr) {
         if (verifiedRazorpay && activePaymentAttemptId) {
           const savedDraft = loadPendingPaymentRecovery(authCheck.user.uid);
           if (savedDraft) setPendingRecovery(savedDraft);
-          setSubmitErrorPaymentId(verifiedRazorpay.paymentId);
-          setSubmitError(
-            `Payment ${verifiedRazorpay.paymentId} was captured, but saving your order timed out. Do not pay again—click below to finish creating your order.`
-          );
           saveLastPaymentSession({
             attemptId: activePaymentAttemptId,
+            orderId: pendingOrderId,
             items: attemptedItemsSnapshot,
             email: form.email.trim(),
           });
-          showToast("Payment captured! Finishing order recovery…");
+          showToast("Payment received! Confirming your order automatically…");
+          navigate(
+            `/payment-recovery?${pendingOrderId ? `order=${encodeURIComponent(pendingOrderId)}&` : ""}attempt=${encodeURIComponent(activePaymentAttemptId)}`
+          );
           return;
         }
         throw orderErr;

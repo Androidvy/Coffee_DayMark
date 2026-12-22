@@ -186,6 +186,8 @@ export async function openRazorpayPaymentFlow(params: {
   customerEmail: string;
   customerPhone?: string;
   description: string;
+  orderId?: string;
+  orderNumber?: string;
   callbacks?: RazorpayLifecycleCallbacks;
 }): Promise<VerifiedRazorpayPayment> {
   const amountInPaise = Math.round(params.amountInRupees * 100);
@@ -206,6 +208,8 @@ export async function openRazorpayPaymentFlow(params: {
         amountInPaise,
         receipt: params.receipt,
         paymentOption: params.paymentOption,
+        ...(params.orderId ? { orderId: params.orderId } : {}),
+        ...(params.orderNumber ? { orderNumber: params.orderNumber } : {}),
       }),
     }),
   ]);

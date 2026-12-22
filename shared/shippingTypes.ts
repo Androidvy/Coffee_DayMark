@@ -6,7 +6,22 @@ export type PaymentMethod = "prepaid" | "cod";
 
 export type PaymentOption = "upi" | "card" | "cod";
 
-export type PaymentStatus = "Pending Payment" | "Paid" | "COD Due" | "Payment Failed";
+export type PaymentStatus =
+  | "Pending Payment"
+  | "Paid"
+  | "COD Due"
+  | "Payment Failed"
+  | "Refund Required"
+  | "Refunded";
+
+export type OrderLifecycleStatus =
+  | "awaiting_payment"
+  | "confirmed"
+  | "cancelled"
+  | "refund_required"
+  | "refunded";
+
+export type RefundLifecycleStatus = "none" | "pending" | "processed" | "failed";
 
 export type DeliveryStatus =
   | "Order Placed"
@@ -197,6 +212,19 @@ export interface StoredOrderRecord {
   finalTotal: number;
   estimatedDeliveryLabel: string;
   deliveryStatus: DeliveryStatus;
+  orderStatus?: OrderLifecycleStatus;
+  stockDeducted?: boolean;
+  recoveredFromPayment?: boolean;
+  recoveredAt?: string;
+  recoveryReason?: string;
+  refundId?: string;
+  refundStatus?: RefundLifecycleStatus;
+  refundAmount?: number;
+  refundReason?: string;
+  refundedAt?: string;
+  confirmationEmailSent?: boolean;
+  confirmationEmailSentAt?: string;
+  duplicatePaymentIds?: string[];
 }
 
 export const DEFAULT_SHIPPING_SETTINGS: ShippingSettings = {

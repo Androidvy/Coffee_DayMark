@@ -496,6 +496,11 @@
         "address": { "type": "object" },
         "items": { "type": "array" },
         "paymentMethod": { "type": "string", "enum": ["prepaid", "cod"] },
+        "paymentOption": { "type": "string", "enum": ["upi", "card", "cod"] },
+        "paymentStatus": { "type": "string", "enum": ["Pending Payment", "Paid", "COD Due", "Payment Failed", "Refund Required", "Refunded"] },
+        "razorpayOrderId": { "type": "string", "maxLength": 64, "pattern": "^order_[A-Za-z0-9]+$" },
+        "razorpayPaymentId": { "type": "string", "maxLength": 64, "pattern": "^pay_[A-Za-z0-9]+$" },
+        "razorpayMode": { "type": "string", "enum": ["test", "live"] },
         "courierId": { "type": "string", "maxLength": 64 },
         "courierName": { "type": "string", "maxLength": 120 },
         "rateSource": { "type": "string", "enum": ["free_shipping", "shiprocket_live", "rule_estimate", "unavailable"] },
@@ -514,6 +519,22 @@
           "enum": ["Order Placed", "Roasted & Packed", "Dispatched", "Out for Delivery", "Delivered"]
         },
         "trackingNumber": { "type": "string", "maxLength": 64 },
+        "orderStatus": {
+          "type": "string",
+          "enum": ["awaiting_payment", "confirmed", "cancelled", "refund_required", "refunded"]
+        },
+        "stockDeducted": { "type": "boolean" },
+        "recoveredFromPayment": { "type": "boolean" },
+        "recoveredAt": { "type": "string", "format": "date-time" },
+        "recoveryReason": { "type": "string", "maxLength": 300 },
+        "refundId": { "type": "string", "maxLength": 64, "pattern": "^rfnd_[A-Za-z0-9]+$" },
+        "refundStatus": { "type": "string", "enum": ["none", "pending", "processed", "failed"] },
+        "refundAmount": { "type": "number" },
+        "refundReason": { "type": "string", "maxLength": 300 },
+        "refundedAt": { "type": "string", "format": "date-time" },
+        "confirmationEmailSent": { "type": "boolean" },
+        "confirmationEmailSentAt": { "type": "string", "format": "date-time" },
+        "duplicatePaymentIds": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -621,6 +642,13 @@
         "paymentMethodDetail": { "type": "string", "maxLength": 60 },
         "methodProvider": { "type": "string", "maxLength": 60 },
         "transactionRef": { "type": "string", "maxLength": 64 },
+        "refundId": { "type": "string", "maxLength": 64, "pattern": "^rfnd_[A-Za-z0-9]+$" },
+        "refundStatus": { "type": "string", "enum": ["none", "pending", "processed", "failed"] },
+        "refundAmount": { "type": "number" },
+        "refundReason": { "type": "string", "maxLength": 300 },
+        "refundedAt": { "type": "string", "format": "date-time" },
+        "isDuplicate": { "type": "boolean" },
+        "recoveredOrder": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -648,6 +676,41 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WebhookEvent": {
+      "title": "WebhookEvent",
+      "description": "Server-only Razorpay webhook deduplication log preventing replay or duplicate state transitions.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 128 },
+        "eventType": { "type": "string", "maxLength": 64 },
+        "paymentId": { "type": "string", "maxLength": 64 },
+        "razorpayOrderId": { "type": "string", "maxLength": 64 },
+        "outcome": { "type": "string", "maxLength": 64 },
+        "processedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "eventType", "outcome", "processedAt"]
+    },
+    "EmailOutboxItem": {
+      "title": "EmailOutboxItem",
+      "description": "Deduplicated transactional email record (order confirmation, pending, failed, refund) keyed by deterministic dedupeKey.",
+      "type": "object",
+      "properties": {
+        "dedupeKey": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["order_confirmation", "payment_pending", "payment_failed", "refund_update"] },
+        "to": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "orderId": { "type": "string", "maxLength": 64 },
+        "paymentId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["sent", "queued_no_provider", "failed"] },
+        "provider": { "type": "string", "maxLength": 40 },
+        "providerMessageId": { "type": "string", "maxLength": 128 },
+        "error": { "type": "string", "maxLength": 300 },
+        "userId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dedupeKey", "type", "to", "subject", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -706,6 +769,14 @@
     "/payments/{paymentAttemptId}": {
       "schema": { "$ref": "#/entities/Payment" },
       "description": "Immutable-history payment attempt ledger readable by owning customer or admin; full history listing strictly restricted to admins."
+    },
+    "/webhookEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/WebhookEvent" },
+      "description": "Server-only Razorpay webhook deduplication ledger; all client reads and writes denied."
+    },
+    "/emailOutbox/{mailId}": {
+      "schema": { "$ref": "#/entities/EmailOutboxItem" },
+      "description": "Deduplicated transactional email outbox readable only by admins and written strictly by backend Cloud Functions."
     }
   }
 }

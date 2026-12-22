@@ -53,6 +53,13 @@ export interface PaymentRecord {
   paymentMethodDetail?: string;
   methodProvider?: string;
   transactionRef?: string;
+  refundId?: string;
+  refundStatus?: "none" | "pending" | "processed" | "failed";
+  refundAmount?: number;
+  refundReason?: string;
+  refundedAt?: string;
+  isDuplicate?: boolean;
+  recoveredOrder?: boolean;
   createdAt: string;
   updatedAt: string;
 }

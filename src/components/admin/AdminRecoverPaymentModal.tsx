@@ -75,6 +75,7 @@ export function AdminRecoverPaymentModal({
   const [postal, setPostal] = useState("");
 
   const [items, setItems] = useState<SelectedLineItem[]>([]);
+  const [autoFilledMatch, setAutoFilledMatch] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [recoverError, setRecoverError] = useState<string | null>(null);
 
@@ -144,6 +145,8 @@ export function AdminRecoverPaymentModal({
     setRecoverError(null);
     setExistingOrder(null);
     setVerifiedData(null);
+    setItems([]);
+    setAutoFilledMatch(false);
 
     try {
       const idToken = await getIdToken();
@@ -194,6 +197,21 @@ export function AdminRecoverPaymentModal({
         await loadCustomerDefaults(matched);
       } else if (checked.customerEmail) {
         setEmail(checked.customerEmail);
+      }
+
+      // If there is exactly one unambiguous single-product match for the verified
+      // Razorpay amount (e.g. 8 × Highland = ₹5,480), pre-select it for review so
+      // the admin isn't stuck on a disabled button.
+      if (typeof checked.amountInRupees === "number" && checked.amountInRupees > 0) {
+        const verifiedAmt = checked.amountInRupees;
+        const singleMatches = products
+          .filter((p) => p.price > 0 && verifiedAmt % p.price === 0)
+          .map((p) => ({ product: p, qty: Math.round(verifiedAmt / p.price) }))
+          .filter((entry) => entry.qty >= 1 && entry.qty <= 50);
+        if (singleMatches.length === 1) {
+          setItems([{ id: singleMatches[0].product.id, qty: singleMatches[0].qty }]);
+          setAutoFilledMatch(true);
+        }
       }
     } catch (err) {
       setVerifyError(
@@ -532,7 +550,10 @@ export function AdminRecoverPaymentModal({
                         key={product.id}
                         type="button"
                         className="acct-btn acct-btn-outline admin-pay-inline-btn"
-                        onClick={() => setItems([{ id: product.id, qty }])}
+                        onClick={() => {
+                          setItems([{ id: product.id, qty }]);
+                          setAutoFilledMatch(false);
+                        }}
                       >
                         {qty} × {product.name} ({formatPrice(product.price * qty)})
                       </button>
@@ -541,11 +562,16 @@ export function AdminRecoverPaymentModal({
                 )}
 
                 {items.length === 0 ? (
-                  <p className="text-xs opacity-75 mb-0">
-                    Click &ldquo;Add coffee&rdquo; or a quick-fill match above to specify the items purchased.
+                  <p className="text-xs font-medium mb-0" style={{ color: "#8c4a1d" }}>
+                    Select a quick-fill match above or click &ldquo;Add coffee&rdquo; to enable order creation.
                   </p>
                 ) : (
                   <div className="space-y-2">
+                    {autoFilledMatch && (
+                      <p className="text-xs mb-1" style={{ color: "var(--dm-green)" }}>
+                        Auto-selected from exact {formatPrice(verifiedAmount)} Razorpay match — please review or edit before creating the order.
+                      </p>
+                    )}
                     {items.map((entry, idx) => (
                       <div key={idx} className="flex items-center gap-2">
                         <select
@@ -660,6 +686,14 @@ export function AdminRecoverPaymentModal({
                   <AlertTriangle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
                   <div className="text-sm">{recoverError}</div>
                 </div>
+              )}
+
+              {(!selectedCustomerUid || items.length === 0) && (
+                <p className="text-xs mb-0" style={{ color: "#8c4a1d" }}>
+                  {!selectedCustomerUid
+                    ? "Select a customer account above to enable order creation."
+                    : "Select at least one coffee line item above (e.g. click the quick-fill match) to enable order creation."}
+                </p>
               )}
 
               <div className="admin-pay-modal-actions">

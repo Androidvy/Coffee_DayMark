@@ -286,6 +286,10 @@ service cloud.firestore {
           'zoneLabel', 'weightBreakdown', 'productSubtotal', 'discountCode',
           'discountAmount', 'shippingCharge', 'codFee', 'finalTotal',
           'estimatedDeliveryLabel', 'deliveryStatus', 'trackingNumber',
+          'orderStatus', 'stockDeducted', 'recoveredFromPayment', 'recoveredAt',
+          'recoveryReason', 'refundId', 'refundStatus', 'refundAmount',
+          'refundReason', 'refundedAt', 'confirmationEmailSent',
+          'confirmationEmailSentAt', 'duplicatePaymentIds',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -307,10 +311,23 @@ service cloud.firestore {
         && data.items[0] is map
         && data.paymentMethod in ['prepaid', 'cod']
         && (!('paymentOption' in data) || data.paymentOption in ['upi', 'card', 'cod'])
-        && (!('paymentStatus' in data) || data.paymentStatus in ['Pending Payment', 'Paid', 'COD Due', 'Payment Failed'])
+        && (!('paymentStatus' in data) || data.paymentStatus in ['Pending Payment', 'Paid', 'COD Due', 'Payment Failed', 'Refund Required', 'Refunded'])
         && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 64 && data.razorpayOrderId.matches('^order_[A-Za-z0-9]+$')))
         && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 64 && data.razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$')))
         && (!('razorpayMode' in data) || data.razorpayMode in ['test', 'live'])
+        && (!('orderStatus' in data) || data.orderStatus in ['awaiting_payment', 'confirmed', 'cancelled', 'refund_required', 'refunded'])
+        && (!('stockDeducted' in data) || data.stockDeducted is bool)
+        && (!('recoveredFromPayment' in data) || data.recoveredFromPayment is bool)
+        && (!('recoveredAt' in data) || data.recoveredAt is timestamp)
+        && (!('recoveryReason' in data) || (data.recoveryReason is string && data.recoveryReason.size() <= 300))
+        && (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 64 && data.refundId.matches('^rfnd_[A-Za-z0-9]+$')))
+        && (!('refundStatus' in data) || data.refundStatus in ['none', 'pending', 'processed', 'failed'])
+        && (!('refundAmount' in data) || (data.refundAmount is number && data.refundAmount >= 0 && data.refundAmount <= 550000))
+        && (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 300))
+        && (!('refundedAt' in data) || data.refundedAt is timestamp)
+        && (!('confirmationEmailSent' in data) || data.confirmationEmailSent is bool)
+        && (!('confirmationEmailSentAt' in data) || data.confirmationEmailSentAt is timestamp)
+        && (!('duplicatePaymentIds' in data) || (data.duplicatePaymentIds is list && data.duplicatePaymentIds.size() <= 20 && (data.duplicatePaymentIds.size() == 0 || data.duplicatePaymentIds[0] is string)))
         && data.courierId is string && data.courierId.size() <= 64
         && data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120
         && data.rateSource in ['free_shipping', 'shiprocket_live', 'rule_estimate', 'unavailable']
@@ -393,6 +410,8 @@ service cloud.firestore {
           'method', 'status', 'rawGatewayStatus', 'failureReason', 'failureCode',
           'verificationSource', 'verified', 'mode', 'attemptNumber',
           'lastWebhookEventId', 'paymentMethodDetail', 'methodProvider', 'transactionRef',
+          'refundId', 'refundStatus', 'refundAmount', 'refundReason', 'refundedAt',
+          'isDuplicate', 'recoveredOrder',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -421,8 +440,38 @@ service cloud.firestore {
         && (!('paymentMethodDetail' in data) || (data.paymentMethodDetail is string && data.paymentMethodDetail.size() <= 60))
         && (!('methodProvider' in data) || (data.methodProvider is string && data.methodProvider.size() <= 60))
         && (!('transactionRef' in data) || (data.transactionRef is string && data.transactionRef.size() <= 64))
+        && (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 64 && data.refundId.matches('^rfnd_[A-Za-z0-9]+$')))
+        && (!('refundStatus' in data) || data.refundStatus in ['none', 'pending', 'processed', 'failed'])
+        && (!('refundAmount' in data) || (data.refundAmount is number && data.refundAmount >= 0 && data.refundAmount <= 550000))
+        && (!('refundReason' in data) || (data.refundReason is string && data.refundReason.size() <= 300))
+        && (!('refundedAt' in data) || data.refundedAt is timestamp)
+        && (!('isDuplicate' in data) || data.isDuplicate is bool)
+        && (!('recoveredOrder' in data) || data.recoveredOrder is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailOutboxItem(data, expectedId) {
+      return data.keys().hasAll(['dedupeKey', 'type', 'to', 'subject', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'dedupeKey', 'type', 'to', 'subject', 'orderId', 'paymentId',
+          'status', 'provider', 'providerMessageId', 'error', 'userId',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(expectedId)
+        && data.dedupeKey == expectedId
+        && data.type in ['order_confirmation', 'payment_pending', 'payment_failed', 'refund_update']
+        && data.to is string && data.to.size() >= 3 && data.to.size() <= 160
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200
+        && (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 64))
+        && (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() <= 64))
+        && (!('userId' in data) || isValidId(data.userId))
+        && data.status in ['sent', 'queued_no_provider', 'failed']
+        && (!('provider' in data) || (data.provider is string && data.provider.size() <= 40))
+        && (!('providerMessageId' in data) || (data.providerMessageId is string && data.providerMessageId.size() <= 128))
+        && (!('error' in data) || (data.error is string && data.error.size() <= 300))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     // ---------- Connection Validation Doc ----------
@@ -623,9 +672,19 @@ service cloud.firestore {
           (
             incoming().userId == request.auth.uid
             && incoming().deliveryStatus == 'Order Placed'
+            && (!('orderStatus' in incoming()) || incoming().orderStatus in ['awaiting_payment', 'confirmed'])
+            && (!('refundId' in incoming()) && !('refundedAt' in incoming()) && !('refundAmount' in incoming()))
             && (
               !('paymentStatus' in incoming())
-              || incoming().paymentStatus in ['Pending Payment', 'COD Due']
+              || (
+                incoming().paymentStatus == 'Pending Payment'
+                && (!('orderStatus' in incoming()) || incoming().orderStatus == 'awaiting_payment')
+              )
+              || (
+                incoming().paymentStatus == 'COD Due'
+                && incoming().paymentMethod == 'cod'
+                && (!('orderStatus' in incoming()) || incoming().orderStatus == 'confirmed')
+              )
               || (
                 incoming().paymentStatus == 'Paid'
                 && incoming().paymentMethod == 'prepaid'
@@ -648,25 +707,78 @@ service cloud.firestore {
         && (
           (
             isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'trackingNumber', 'paymentStatus', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryStatus', 'trackingNumber', 'paymentStatus', 'orderStatus',
+              'stockDeducted', 'recoveredFromPayment', 'recoveredAt', 'recoveryReason',
+              'refundId', 'refundStatus', 'refundAmount', 'refundReason', 'refundedAt',
+              'confirmationEmailSent', 'confirmationEmailSentAt', 'duplicatePaymentIds',
+              'updatedAt'
+            ])
           )
           || (
             isVerifiedUser()
             && existing().userId == request.auth.uid
             && hasActiveUserProfile(request.auth.uid)
             && existing().paymentMethod == 'prepaid'
-            && existing().paymentStatus == 'Pending Payment'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'razorpayPaymentId', 'updatedAt'])
+            && existing().paymentStatus in ['Pending Payment', 'Payment Failed']
+            && (!('orderStatus' in existing()) || existing().orderStatus == 'awaiting_payment')
             && (
-              incoming().paymentStatus == 'Payment Failed'
-              || (
-                incoming().paymentStatus == 'Paid'
+              // Attach Razorpay Order ID right after server create-order call (cannot swap once set)
+              (
+                (!('razorpayOrderId' in existing()) || existing().razorpayOrderId == '')
+                && incoming().diff(existing()).affectedKeys().hasOnly(['razorpayOrderId', 'razorpayMode', 'updatedAt'])
                 && ('razorpayOrderId' in incoming())
                 && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
+              )
+              // Mark pending order failed without deducting stock
+              || (
+                incoming().paymentStatus == 'Payment Failed'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'razorpayPaymentId', 'updatedAt'])
+              )
+              // Confirm pending order atomically after verified Razorpay payment
+              || (
+                incoming().paymentStatus == 'Paid'
+                && incoming().orderStatus == 'confirmed'
+                && incoming().stockDeducted == true
+                && ('razorpayOrderId' in incoming())
+                && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
+                && (!('razorpayOrderId' in existing()) || existing().razorpayOrderId == '' || incoming().razorpayOrderId == existing().razorpayOrderId)
                 && ('razorpayPaymentId' in incoming())
                 && incoming().razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$')
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'paymentStatus', 'orderStatus', 'stockDeducted',
+                  'razorpayOrderId', 'razorpayPaymentId', 'razorpayMode',
+                  'recoveredFromPayment', 'recoveredAt', 'recoveryReason', 'updatedAt'
+                ])
+              )
+              // Flag refund_required when payment captured but stock ran out before recovery
+              || (
+                incoming().paymentStatus == 'Refund Required'
+                && incoming().orderStatus == 'refund_required'
+                && incoming().refundStatus == 'pending'
+                && incoming().stockDeducted == false
+                && ('razorpayOrderId' in incoming())
+                && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
+                && (!('razorpayOrderId' in existing()) || existing().razorpayOrderId == '' || incoming().razorpayOrderId == existing().razorpayOrderId)
+                && ('razorpayPaymentId' in incoming())
+                && incoming().razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$')
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'paymentStatus', 'orderStatus', 'stockDeducted',
+                  'refundStatus', 'refundReason',
+                  'razorpayOrderId', 'razorpayPaymentId', 'razorpayMode', 'updatedAt'
+                ])
               )
             )
+          )
+          || (
+            // Allow owner to record confirmationEmailSent=true once provider confirms dispatch
+            isVerifiedUser()
+            && existing().userId == request.auth.uid
+            && hasActiveUserProfile(request.auth.uid)
+            && incoming().confirmationEmailSent == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'confirmationEmailSent', 'confirmationEmailSentAt', 'updatedAt'
+            ])
           )
         );
       allow delete: if isAdmin() && isValidId(orderId);
@@ -844,6 +956,46 @@ service cloud.firestore {
           )
         );
       allow delete: if isAdmin() && isValidId(paymentAttemptId);
+    }
+
+    // ---------- Razorpay Webhook Deduplication Ledger (Server/Admin SDK Only) ----------
+    match /webhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    // ---------- Transactional Email Outbox (Spark-Compatible Deduplicated Queue) ----------
+    match /emailOutbox/{mailId} {
+      allow get: if isValidId(mailId) && (
+        isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(mailId)
+        && isValidEmailOutboxItem(incoming(), mailId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (
+            hasActiveUserProfile(request.auth.uid)
+            && ('userId' in incoming())
+            && incoming().userId == request.auth.uid
+            && incoming().to.lower() == request.auth.token.get('email', '').lower()
+          )
+        );
+      allow update: if isValidId(mailId)
+        && isValidEmailOutboxItem(incoming(), mailId)
+        && incoming().dedupeKey == existing().dedupeKey
+        && incoming().type == existing().type
+        && incoming().to == existing().to
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'provider', 'providerMessageId', 'error', 'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (isVerifiedUser() && ('userId' in existing()) && existing().userId == request.auth.uid)
+        );
+      allow delete: if false;
     }
   }
 }

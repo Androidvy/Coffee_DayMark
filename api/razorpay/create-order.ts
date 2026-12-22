@@ -56,6 +56,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const receipt = rawReceipt.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || `dm-${Date.now().toString(36)}`;
   const paymentOption =
     body.paymentOption === "card" ? "card" : body.paymentOption === "upi" ? "upi" : "prepaid";
+  const daymarkOrderId =
+    typeof body.orderId === "string"
+      ? body.orderId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64)
+      : "";
+  const daymarkOrderNumber =
+    typeof body.orderNumber === "string"
+      ? body.orderNumber.replace(/[^#a-zA-Z0-9_-]/g, "").slice(0, 24)
+      : "";
 
   try {
     const rzpResp = await fetchWithTimeoutAndRetry(
@@ -74,6 +82,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
             userId: caller.uid.slice(0, 64),
             email: caller.email.slice(0, 120),
             paymentOption,
+            ...(daymarkOrderId ? { orderId: daymarkOrderId } : {}),
+            ...(daymarkOrderNumber ? { orderNumber: daymarkOrderNumber } : {}),
             store: "DAYMARK Specialty Coffee",
           },
         }),

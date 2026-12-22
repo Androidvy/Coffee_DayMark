@@ -21,6 +21,7 @@ const ALLOWED_REDIRECT_PATHS = new Set([
   "/cart",
   "/checkout",
   "/order-confirmation",
+  "/payment-recovery",
   "/pages/shipping",
   "/account",
   "/admin",
