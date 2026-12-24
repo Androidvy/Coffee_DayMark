@@ -11,6 +11,8 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from "../_razorpayHelpers.js";
+import { getFirebaseAdminDb } from "../_firebaseAdmin.js";
+import { processVerifiedWebhookWithAdmin } from "../_webhookProcessor.js";
 
 const ORDER_ID_RE = /^order_[A-Za-z0-9]{6,40}$/;
 const PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,40}$/;
@@ -28,8 +30,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
 
+  let caller;
   try {
-    await verifyFirebaseCaller(req);
+    caller = await verifyFirebaseCaller(req);
   } catch (err) {
     sendJson(res, 401, {
       error: err instanceof Error ? err.message : "Authentication failed.",
@@ -96,6 +99,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         bank_transaction_id?: string;
         auth_code?: string;
       };
+      notes?: Record<string, unknown>;
       error_description?: string;
       error_reason?: string;
       error_code?: string;
@@ -168,6 +172,41 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return;
     }
 
+    let serverOrderOutcome: string | undefined;
+    let serverOrderId: string | undefined;
+    let orderConfirmedServerSide = false;
+    const adminDb = getFirebaseAdminDb();
+    if (adminDb) {
+      try {
+        const result = await processVerifiedWebhookWithAdmin(adminDb, {
+          eventId: `verify_${paymentId}`,
+          eventName: rawStatus === "captured" ? "payment.captured" : "payment.authorized",
+          paymentEntity: payment,
+          razorpayOrderIdFallback: orderId,
+          mode: config.mode,
+          verificationSource: "razorpay_verified",
+          expectedUserId: caller.uid,
+        });
+        if (result.outcome === "rejected_owner_mismatch") {
+          sendJson(res, 403, {
+            verified: false,
+            error: "Order ownership verification failed.",
+          });
+          return;
+        }
+        serverOrderOutcome = result.outcome;
+        serverOrderId = result.orderId;
+        orderConfirmedServerSide =
+          result.outcome === "order_confirmed_by_webhook" ||
+          result.outcome === "already_confirmed_idempotent" ||
+          result.outcome === "duplicate_payment_flagged" ||
+          result.outcome === "flagged_refund_stock_unavailable" ||
+          result.outcome === "flagged_refund_amount_mismatch";
+      } catch {
+        // Non-fatal: webhook will still confirm atomically in background with retry
+      }
+    }
+
     sendJson(res, 200, {
       verified: true,
       orderId,
@@ -180,6 +219,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       transactionRef: safeDetails.transactionRef,
       amount: payment.amount,
       mode: config.mode,
+      orderConfirmedServerSide,
+      serverOrderOutcome,
+      serverOrderId,
       createdAt:
         typeof payment.created_at === "number" && Number.isFinite(payment.created_at)
           ? new Date(payment.created_at * 1000).toISOString()

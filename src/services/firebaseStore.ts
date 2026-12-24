@@ -1623,7 +1623,8 @@ export async function createPendingOrderBeforePayment(params: {
     : `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const path = `orders/${orderId}`;
 
-  await requireActiveVerifiedAuthUser(uid, { forceFresh: true });
+  const verifiedUser = await requireActiveVerifiedAuthUser(uid, { forceFresh: true });
+  await ensureUserProfile(verifiedUser);
 
   const payload: Record<string, unknown> = {
     id: orderId,

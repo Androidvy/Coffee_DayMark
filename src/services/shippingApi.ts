@@ -226,6 +226,48 @@ export async function submitOrderApi(payload: PlaceOrderPayload): Promise<AdminO
   });
 }
 
+export async function placeCodOrderServerApi(
+  idToken: string,
+  payload: {
+    orderId: string;
+    email: string;
+    phone?: string;
+    customerName?: string;
+    address: PlaceOrderPayload["address"];
+    items: { id: string; qty: number }[];
+    discountCode?: string;
+    selectedCourierId?: string;
+    attemptNumber?: number;
+  }
+): Promise<{ order: AdminOrderRecord; paymentAttemptId: string; duplicate: boolean }> {
+  const resp = await fetch("/api/orders/place-cod", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    duplicate?: boolean;
+    paymentAttemptId?: string;
+    order?: AdminOrderRecord;
+    error?: string;
+  };
+
+  if (!resp.ok || !data.order) {
+    throw new Error(data.error || "Unable to place your Cash on Delivery order.");
+  }
+
+  return {
+    order: data.order,
+    paymentAttemptId: data.paymentAttemptId || "",
+    duplicate: Boolean(data.duplicate),
+  };
+}
+
 export async function createPendingOrderApi(
   payload: Omit<PlaceOrderPayload, "razorpayOrderId" | "razorpayPaymentId" | "razorpayMode"> & {
     orderId: string;

@@ -489,22 +489,12 @@ service cloud.firestore {
         && incoming().id == productId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
+      allow update: if isAdmin()
         && isValidId(productId)
         && isValidProduct(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            hasActiveUserProfile(request.auth.uid)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'isAvailable', 'updatedAt'])
-            && incoming().stock < existing().stock
-            && incoming().stock >= 0
-            && (incoming().stock == 0 ? incoming().isAvailable == false : incoming().isAvailable == existing().isAvailable)
-          )
-        );
+        && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(productId);
     }
 
@@ -671,30 +661,27 @@ service cloud.firestore {
           isAdmin() ||
           (
             incoming().userId == request.auth.uid
+            && hasActiveUserProfile(request.auth.uid)
             && incoming().deliveryStatus == 'Order Placed'
-            && (!('orderStatus' in incoming()) || incoming().orderStatus in ['awaiting_payment', 'confirmed'])
-            && (!('refundId' in incoming()) && !('refundedAt' in incoming()) && !('refundAmount' in incoming()))
+            && (!('stockDeducted' in incoming()) || incoming().stockDeducted == false)
+            && !incoming().keys().hasAny([
+              'razorpayOrderId', 'razorpayPaymentId', 'razorpayMode',
+              'recoveredFromPayment', 'recoveredAt', 'recoveryReason',
+              'refundId', 'refundStatus', 'refundAmount', 'refundReason', 'refundedAt',
+              'confirmationEmailSent', 'confirmationEmailSentAt', 'duplicatePaymentIds'
+            ])
             && (
-              !('paymentStatus' in incoming())
-              || (
-                incoming().paymentStatus == 'Pending Payment'
-                && (!('orderStatus' in incoming()) || incoming().orderStatus == 'awaiting_payment')
+              (
+                incoming().paymentMethod == 'prepaid'
+                && incoming().paymentStatus == 'Pending Payment'
+                && incoming().orderStatus == 'awaiting_payment'
               )
               || (
-                incoming().paymentStatus == 'COD Due'
-                && incoming().paymentMethod == 'cod'
-                && (!('orderStatus' in incoming()) || incoming().orderStatus == 'confirmed')
-              )
-              || (
-                incoming().paymentStatus == 'Paid'
-                && incoming().paymentMethod == 'prepaid'
-                && ('razorpayPaymentId' in incoming())
-                && incoming().razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$')
-                && ('razorpayOrderId' in incoming())
-                && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
+                incoming().paymentMethod == 'cod'
+                && incoming().paymentStatus == 'COD Due'
+                && incoming().orderStatus == 'confirmed'
               )
             )
-            && hasActiveUserProfile(request.auth.uid)
           )
         );
       allow update: if isValidId(orderId)
@@ -716,69 +703,19 @@ service cloud.firestore {
             ])
           )
           || (
+            // Customer may ONLY attach razorpayOrderId once right after server create-order call.
+            // Customers can NEVER mark orders Paid/confirmed/failed/refunded, set razorpayPaymentId,
+            // change stockDeducted, or spoof confirmation emails.
             isVerifiedUser()
             && existing().userId == request.auth.uid
             && hasActiveUserProfile(request.auth.uid)
             && existing().paymentMethod == 'prepaid'
-            && existing().paymentStatus in ['Pending Payment', 'Payment Failed']
-            && (!('orderStatus' in existing()) || existing().orderStatus == 'awaiting_payment')
-            && (
-              // Attach Razorpay Order ID right after server create-order call (cannot swap once set)
-              (
-                (!('razorpayOrderId' in existing()) || existing().razorpayOrderId == '')
-                && incoming().diff(existing()).affectedKeys().hasOnly(['razorpayOrderId', 'razorpayMode', 'updatedAt'])
-                && ('razorpayOrderId' in incoming())
-                && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
-              )
-              // Mark pending order failed without deducting stock
-              || (
-                incoming().paymentStatus == 'Payment Failed'
-                && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'razorpayPaymentId', 'updatedAt'])
-              )
-              // Confirm pending order atomically after verified Razorpay payment
-              || (
-                incoming().paymentStatus == 'Paid'
-                && incoming().orderStatus == 'confirmed'
-                && incoming().stockDeducted == true
-                && ('razorpayOrderId' in incoming())
-                && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
-                && (!('razorpayOrderId' in existing()) || existing().razorpayOrderId == '' || incoming().razorpayOrderId == existing().razorpayOrderId)
-                && ('razorpayPaymentId' in incoming())
-                && incoming().razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$')
-                && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'paymentStatus', 'orderStatus', 'stockDeducted',
-                  'razorpayOrderId', 'razorpayPaymentId', 'razorpayMode',
-                  'recoveredFromPayment', 'recoveredAt', 'recoveryReason', 'updatedAt'
-                ])
-              )
-              // Flag refund_required when payment captured but stock ran out before recovery
-              || (
-                incoming().paymentStatus == 'Refund Required'
-                && incoming().orderStatus == 'refund_required'
-                && incoming().refundStatus == 'pending'
-                && incoming().stockDeducted == false
-                && ('razorpayOrderId' in incoming())
-                && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
-                && (!('razorpayOrderId' in existing()) || existing().razorpayOrderId == '' || incoming().razorpayOrderId == existing().razorpayOrderId)
-                && ('razorpayPaymentId' in incoming())
-                && incoming().razorpayPaymentId.matches('^pay_[A-Za-z0-9]+$')
-                && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'paymentStatus', 'orderStatus', 'stockDeducted',
-                  'refundStatus', 'refundReason',
-                  'razorpayOrderId', 'razorpayPaymentId', 'razorpayMode', 'updatedAt'
-                ])
-              )
-            )
-          )
-          || (
-            // Allow owner to record confirmationEmailSent=true once provider confirms dispatch
-            isVerifiedUser()
-            && existing().userId == request.auth.uid
-            && hasActiveUserProfile(request.auth.uid)
-            && incoming().confirmationEmailSent == true
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'confirmationEmailSent', 'confirmationEmailSentAt', 'updatedAt'
-            ])
+            && existing().paymentStatus == 'Pending Payment'
+            && existing().orderStatus == 'awaiting_payment'
+            && (!('razorpayOrderId' in existing()) || existing().razorpayOrderId == '')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['razorpayOrderId', 'razorpayMode', 'updatedAt'])
+            && ('razorpayOrderId' in incoming())
+            && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
           )
         );
       allow delete: if isAdmin() && isValidId(orderId);
@@ -875,19 +812,33 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
+            // Customers may ONLY log an unverified Pending attempt without any Razorpay paymentId.
+            // Only Admins / trusted Firebase Admin SDK can set status='Success', verified=true, or pay_... IDs.
             incoming().customerId == request.auth.uid
             && hasActiveUserProfile(request.auth.uid)
+            && incoming().status == 'Pending'
+            && incoming().verified == false
             && incoming().lastWebhookEventId == ''
+            && incoming().rawGatewayStatus in ['created', 'pending', 'cod_due']
+            && incoming().verificationSource in ['checkout_client', 'cod_order']
+            && !incoming().keys().hasAny([
+              'refundId', 'refundStatus', 'refundAmount', 'refundReason', 'refundedAt',
+              'isDuplicate', 'recoveredOrder', 'transactionRef'
+            ])
             && (
-              (
-                incoming().status == 'Pending'
-                && incoming().verified == false
-                && incoming().verificationSource in ['checkout_client', 'cod_order']
-              )
+              incoming().paymentId == ''
               || (
-                incoming().status == 'Failed'
-                && incoming().verified == false
-                && incoming().verificationSource in ['checkout_client', 'razorpay_verified']
+                incoming().mode == 'cod'
+                && incoming().method == 'COD'
+                && incoming().verificationSource == 'cod_order'
+                && incoming().paymentId.matches('^cod_[A-Za-z0-9_\\-]+$')
+              )
+            )
+            && (
+              incoming().orderId == ''
+              || (
+                exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+                && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.userId == request.auth.uid
               )
             )
           )
@@ -904,52 +855,29 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
+            // Customers can NEVER mark a payment Success/verified, write a pay_... ID,
+            // spoof verificationSource, or modify refund/duplicate/recovery fields.
             isVerifiedUser()
             && existing().customerId == request.auth.uid
             && hasActiveUserProfile(request.auth.uid)
+            && existing().status == 'Pending'
             && (
-              // Pending attempt may advance to Failed, stay Pending (attaching paymentId), or verified Success
+              // Allow recording modal dismissal / client failure without touching paymentId or verified
               (
-                existing().status == 'Pending'
-                && (
-                  (
-                    incoming().status == 'Pending'
-                    && incoming().verified == false
-                    && incoming().verificationSource in ['checkout_client', 'razorpay_verified', 'razorpay_status_check']
-                    && incoming().diff(existing()).affectedKeys().hasOnly([
-                      'paymentId', 'method', 'paymentMethodDetail', 'methodProvider', 'transactionRef',
-                      'rawGatewayStatus', 'failureReason', 'failureCode', 'verificationSource', 'updatedAt'
-                    ])
-                  )
-                  || (
-                    incoming().status == 'Failed'
-                    && incoming().verified == false
-                    && incoming().verificationSource in ['checkout_client', 'razorpay_verified', 'razorpay_status_check']
-                    && incoming().diff(existing()).affectedKeys().hasOnly([
-                      'paymentId', 'method', 'paymentMethodDetail', 'methodProvider', 'transactionRef',
-                      'status', 'rawGatewayStatus', 'failureReason', 'failureCode', 'verificationSource',
-                      'verified', 'updatedAt'
-                    ])
-                  )
-                  || (
-                    incoming().status == 'Success'
-                    && incoming().verified == true
-                    && incoming().verificationSource in ['razorpay_verified', 'razorpay_status_check']
-                    && incoming().paymentId.matches('^pay_[A-Za-z0-9]+$')
-                    && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
-                    && incoming().rawGatewayStatus in ['captured', 'authorized']
-                    && incoming().diff(existing()).affectedKeys().hasOnly([
-                      'paymentId', 'method', 'paymentMethodDetail', 'methodProvider', 'transactionRef',
-                      'status', 'rawGatewayStatus', 'failureReason', 'failureCode', 'verificationSource',
-                      'verified', 'mode', 'updatedAt'
-                    ])
-                  )
-                )
+                incoming().status == 'Failed'
+                && incoming().verified == false
+                && incoming().rawGatewayStatus == 'failed'
+                && incoming().verificationSource == 'checkout_client'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'rawGatewayStatus', 'failureReason', 'failureCode', 'updatedAt'
+                ])
               )
               || (
-                // Allow linking DAYMARK orderId/orderNumber once immediately after order creation
+                // Allow linking own orderId/orderNumber once right after pending order creation
                 existing().orderId == ''
                 && incoming().orderId != ''
+                && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+                && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.userId == request.auth.uid
                 && incoming().diff(existing()).affectedKeys().hasOnly(['orderId', 'orderNumber', 'updatedAt'])
               )
             )
@@ -963,26 +891,18 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // ---------- Transactional Email Outbox (Spark-Compatible Deduplicated Queue) ----------
+    // ---------- Transactional Email Outbox (Server/Admin SDK & Admin Only) ----------
     match /emailOutbox/{mailId} {
       allow get: if isValidId(mailId) && (
         isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid)
       );
       allow list: if isAdmin();
-      allow create: if isVerifiedUser()
+      allow create: if isAdmin()
         && isValidId(mailId)
         && isValidEmailOutboxItem(incoming(), mailId)
-        && incoming().createdAt == request.time
-        && (
-          isAdmin()
-          || (
-            hasActiveUserProfile(request.auth.uid)
-            && ('userId' in incoming())
-            && incoming().userId == request.auth.uid
-            && incoming().to.lower() == request.auth.token.get('email', '').lower()
-          )
-        );
-      allow update: if isValidId(mailId)
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(mailId)
         && isValidEmailOutboxItem(incoming(), mailId)
         && incoming().dedupeKey == existing().dedupeKey
         && incoming().type == existing().type
@@ -990,11 +910,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'provider', 'providerMessageId', 'error', 'updatedAt'
-        ])
-        && (
-          isAdmin()
-          || (isVerifiedUser() && ('userId' in existing()) && existing().userId == request.auth.uid)
-        );
+        ]);
       allow delete: if false;
     }
   }

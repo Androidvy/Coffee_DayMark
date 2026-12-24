@@ -15,6 +15,9 @@ export interface VerifiedRazorpayPayment {
   transactionRef?: string;
   amount: number;
   mode: "test" | "live";
+  orderConfirmedServerSide?: boolean;
+  serverOrderOutcome?: string;
+  serverOrderId?: string;
 }
 
 interface RazorpayHandlerResponse {
@@ -344,6 +347,9 @@ export async function openRazorpayPaymentFlow(params: {
                   transactionRef: verified.transactionRef || "",
                   amount: Number(verified.amount ?? expectedAmountInPaise),
                   mode: verified.mode === "live" ? "live" : "test",
+                  orderConfirmedServerSide: Boolean(verified.orderConfirmedServerSide),
+                  serverOrderOutcome: typeof verified.serverOrderOutcome === "string" ? verified.serverOrderOutcome : undefined,
+                  serverOrderId: typeof verified.serverOrderId === "string" ? verified.serverOrderId : undefined,
                 };
               }
 

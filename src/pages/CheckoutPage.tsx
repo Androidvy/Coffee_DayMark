@@ -36,6 +36,7 @@ import {
   attachRazorpayOrderToPendingOrder,
   confirmPendingOrderAtomically,
   deriveRazorpayOrderDocId,
+  fetchCustomerOrders,
   fetchUserAddresses,
   findExistingOrderByRazorpayPaymentId,
   markPendingOrderFailed,
@@ -44,7 +45,12 @@ import {
 } from "../services/firebaseStore";
 import { ArrowLeftIcon, ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
-import { calculateShippingApi, createPendingOrderApi, submitOrderApi } from "../services/shippingApi";
+import {
+  calculateShippingApi,
+  createPendingOrderApi,
+  placeCodOrderServerApi,
+  submitOrderApi,
+} from "../services/shippingApi";
 import {
   fetchRazorpayStatus,
   openRazorpayPaymentFlow,
@@ -58,6 +64,7 @@ import {
   generatePaymentAttemptId,
   linkPaymentAttemptToOrder,
   loadPendingPaymentRecovery,
+  recordClientPaymentAttemptFailed,
   saveLastPaymentSession,
   savePendingPaymentRecovery,
   updatePaymentAttemptOutcome,
@@ -687,7 +694,14 @@ export function CheckoutPage() {
       }
 
       let verifiedRazorpay:
-        | { orderId: string; paymentId: string; mode: "test" | "live" }
+        | {
+            orderId: string;
+            paymentId: string;
+            mode: "test" | "live";
+            orderConfirmedServerSide?: boolean;
+            serverOrderOutcome?: string;
+            serverOrderId?: string;
+          }
         | undefined;
       let activePaymentAttemptId: string | null = null;
       const customerDisplayName =
@@ -804,54 +818,23 @@ export function CheckoutPage() {
               paymentId,
               failureReason,
               failureCode,
-              rawGatewayStatus,
-              method,
-              paymentMethodDetail,
-              methodProvider,
-              transactionRef,
             }) => {
               clearPendingPaymentRecovery(authCheck.user.uid);
               if (pendingOrderId) {
                 await markPendingOrderFailed(pendingOrderId, paymentId);
               }
-              await updatePaymentAttemptOutcome(attemptId, {
-                paymentId,
-                method: normalizePaymentMethodLabel(method),
-                paymentMethodDetail,
-                methodProvider,
-                transactionRef,
-                status: "Failed",
-                rawGatewayStatus,
+              await recordClientPaymentAttemptFailed(attemptId, {
                 failureReason,
                 failureCode,
-                verificationSource:
-                  rawGatewayStatus === "cancelled" ? "checkout_client" : "razorpay_verified",
-                verified: false,
               });
             },
             onAttemptPending: async ({
               razorpayOrderId,
               paymentId,
-              rawGatewayStatus,
-              method,
-              paymentMethodDetail,
-              methodProvider,
-              transactionRef,
             }) => {
               updatePendingPaymentRecovery(authCheck.user.uid, {
                 razorpayOrderId,
                 razorpayPaymentId: paymentId,
-              });
-              await updatePaymentAttemptOutcome(attemptId, {
-                paymentId,
-                method: normalizePaymentMethodLabel(method),
-                paymentMethodDetail,
-                methodProvider,
-                transactionRef,
-                status: "Pending",
-                rawGatewayStatus,
-                verificationSource: "razorpay_verified",
-                verified: false,
               });
             },
             onAttemptVerified: async (verified) => {
@@ -859,18 +842,7 @@ export function CheckoutPage() {
                 razorpayOrderId: verified.orderId,
                 razorpayPaymentId: verified.paymentId,
               });
-              await updatePaymentAttemptOutcome(attemptId, {
-                paymentId: verified.paymentId,
-                method: normalizePaymentMethodLabel(verified.method),
-                paymentMethodDetail: verified.paymentMethodDetail,
-                methodProvider: verified.methodProvider,
-                transactionRef: verified.transactionRef,
-                status: "Success",
-                rawGatewayStatus: verified.status === "authorized" ? "authorized" : "captured",
-                verificationSource: "razorpay_verified",
-                verified: true,
-                mode: verified.mode,
-              });
+              // Server-side Admin SDK (verify-payment & webhook) authoritatively marks payments Success/verified.
             },
           },
         }).catch((payErr: RazorpayFlowError) => {
@@ -908,6 +880,9 @@ export function CheckoutPage() {
           orderId: paymentResult.orderId,
           paymentId: paymentResult.paymentId,
           mode: paymentResult.mode,
+          orderConfirmedServerSide: paymentResult.orderConfirmedServerSide,
+          serverOrderOutcome: paymentResult.serverOrderOutcome,
+          serverOrderId: paymentResult.serverOrderId,
         };
         setSubmitStage("saving");
       }
@@ -928,13 +903,50 @@ export function CheckoutPage() {
         }).catch(() => undefined);
       }
 
-      const deterministicOrderId = verifiedRazorpay
-        ? deriveRazorpayOrderDocId(verifiedRazorpay.paymentId)
-        : idempotencyOrderIdRef.current;
-
+      let serverCodAttemptId: string | undefined;
       let orderRecord;
       try {
-        if (verifiedRazorpay && pendingOrderId) {
+        if (verifiedRazorpay && verifiedRazorpay.orderConfirmedServerSide) {
+          // Order was already confirmed atomically by the trusted server (Firebase Admin SDK).
+          const targetId = verifiedRazorpay.serverOrderId || pendingOrderId;
+          const customerOrders = await fetchCustomerOrders(authCheck.user.uid);
+          const serverOrder =
+            customerOrders.find((o) => o.id === targetId) ||
+            customerOrders.find((o) => o.razorpayPaymentId === verifiedRazorpay.paymentId) ||
+            null;
+          if (!serverOrder) {
+            const recoveryParams = new URLSearchParams();
+            if (targetId) recoveryParams.set("order", targetId);
+            if (activePaymentAttemptId) recoveryParams.set("attempt", activePaymentAttemptId);
+            const recoveryQs = recoveryParams.toString();
+            navigate(`/payment-recovery${recoveryQs ? `?${recoveryQs}` : ""}`);
+            return;
+          }
+          orderRecord = serverOrder;
+          if (
+            verifiedRazorpay.serverOrderOutcome === "flagged_refund_stock_unavailable" ||
+            verifiedRazorpay.serverOrderOutcome === "flagged_refund_amount_mismatch" ||
+            serverOrder.orderStatus === "refund_required"
+          ) {
+            clearPendingPaymentRecovery(authCheck.user.uid);
+            setPendingRecovery(null);
+            if (activePaymentAttemptId) {
+              saveLastPaymentSession({
+                attemptId: activePaymentAttemptId,
+                orderId: orderRecord.id,
+                items: attemptedItemsSnapshot,
+                email: form.email.trim(),
+              });
+            }
+            showToast("Payment received — item sold out; refund queued.");
+            navigate(
+              `/payment-recovery?order=${encodeURIComponent(orderRecord.id)}${
+                activePaymentAttemptId ? `&attempt=${encodeURIComponent(activePaymentAttemptId)}` : ""
+              }`
+            );
+            return;
+          }
+        } else if (verifiedRazorpay && pendingOrderId) {
           // Confirm the pre-created pending order atomically (deducts stock exactly once;
           // flags refund_required if stock became unavailable during checkout).
           const confirmed = await confirmPendingOrderAtomically({
@@ -964,11 +976,15 @@ export function CheckoutPage() {
             );
             return;
           }
-        } else {
-          orderRecord = await submitOrderApi({
-            uid: authCheck.user.uid,
+        } else if (paymentMethod === "cod" && !verifiedRazorpay) {
+          const codIdToken = await authCheck.user.getIdToken();
+          const codAttemptNumber = paymentAttemptCountRef.current + 1;
+          paymentAttemptCountRef.current = codAttemptNumber;
+          const codRes = await placeCodOrderServerApi(codIdToken, {
+            orderId: idempotencyOrderIdRef.current,
             email: form.email.trim(),
             phone: form.phone.trim() || undefined,
+            customerName: customerDisplayName,
             address: {
               firstName: form.firstName.trim(),
               lastName: form.lastName.trim(),
@@ -980,15 +996,15 @@ export function CheckoutPage() {
             },
             items: itemPayload,
             discountCode: appliedPromo || undefined,
-            paymentMethod,
-            paymentOption,
             selectedCourierId: selectedCourierId || undefined,
-            products,
-            razorpayOrderId: verifiedRazorpay?.orderId,
-            razorpayPaymentId: verifiedRazorpay?.paymentId,
-            razorpayMode: verifiedRazorpay?.mode,
-            idempotencyOrderId: deterministicOrderId || idempotencyOrderIdRef.current,
+            attemptNumber: codAttemptNumber,
           });
+          orderRecord = codRes.order;
+          serverCodAttemptId = codRes.paymentAttemptId || undefined;
+        } else {
+          throw new Error(
+            "Online payments are temporarily unavailable right now. Please choose Cash on Delivery or try again in a moment."
+          );
         }
       } catch (orderErr) {
         if (verifiedRazorpay && activePaymentAttemptId) {
@@ -1009,14 +1025,14 @@ export function CheckoutPage() {
         throw orderErr;
       }
 
-      let finalAttemptId = activePaymentAttemptId || undefined;
+      let finalAttemptId = activePaymentAttemptId || serverCodAttemptId || undefined;
       if (activePaymentAttemptId) {
         await linkPaymentAttemptToOrder(
           activePaymentAttemptId,
           orderRecord.id,
           orderRecord.orderNumber
         ).catch(() => undefined);
-      } else {
+      } else if (!serverCodAttemptId) {
         const codAttemptNumber = paymentAttemptCountRef.current + 1;
         paymentAttemptCountRef.current = codAttemptNumber;
         const codAttemptId = generatePaymentAttemptId();

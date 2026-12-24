@@ -2,33 +2,47 @@ import { getApp, getApps, initializeApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import {
   doc,
-  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
 } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
-import firebaseConfig from "../../firebase-applet-config.json";
+import firebaseAppletConfig from "../../firebase-applet-config.json";
 
 export const ADMIN_BOOTSTRAP_EMAIL = "sivaprakashpalraj@gmail.com";
+
+const env = import.meta.env as Record<string, string | undefined>;
+const rawDatabaseId = (env.VITE_FIREBASE_DATABASE_ID || firebaseAppletConfig.firestoreDatabaseId || "").trim();
+const resolvedDatabaseId = rawDatabaseId && rawDatabaseId !== "(default)" ? rawDatabaseId : "(default)";
+
+const firebaseConfig = {
+  ...firebaseAppletConfig,
+  apiKey: (env.VITE_FIREBASE_API_KEY || firebaseAppletConfig.apiKey || "").trim(),
+  authDomain: (env.VITE_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain || "").trim(),
+  projectId: (env.VITE_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId || "").trim(),
+  storageBucket: (env.VITE_FIREBASE_STORAGE_BUCKET || firebaseAppletConfig.storageBucket || "").trim(),
+  messagingSenderId: (env.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseAppletConfig.messagingSenderId || "").trim(),
+  appId: (env.VITE_FIREBASE_APP_ID || firebaseAppletConfig.appId || "").trim(),
+  firestoreDatabaseId: resolvedDatabaseId,
+};
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
 export const db = (() => {
+  const firestoreSettings =
+    typeof window !== "undefined"
+      ? {
+          experimentalAutoDetectLongPolling: true,
+        }
+      : {};
+  const hasNamedDatabase = resolvedDatabaseId !== "(default)";
   try {
-    return initializeFirestore(
-      app,
-      typeof window !== "undefined"
-        ? {
-            experimentalForceLongPolling: true,
-            experimentalLongPollingOptions: { timeoutSeconds: 30 },
-          }
-        : {},
-      firebaseConfig.firestoreDatabaseId
-    );
+    return hasNamedDatabase
+      ? initializeFirestore(app, firestoreSettings, resolvedDatabaseId)
+      : initializeFirestore(app, firestoreSettings);
   } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    return hasNamedDatabase ? getFirestore(app, resolvedDatabaseId) : getFirestore(app);
   }
 })();
 export const storage = getStorage(app);
@@ -118,11 +132,10 @@ export async function testConnection(): Promise<boolean> {
       if (!isTransientOfflineError(firstError)) {
         return false;
       }
-      // Retry once after explicitly re-enabling network to recover from slow initial transport handshakes
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      // Retry once after a short backoff to absorb slow initial transport handshakes
+      await new Promise((resolve) => setTimeout(resolve, 2000));
       if (typeof navigator !== "undefined" && !navigator.onLine) return false;
       try {
-        await enableNetwork(db).catch(() => undefined);
         await getDocFromServer(ref);
         lastConnectionTestOk = true;
         return true;

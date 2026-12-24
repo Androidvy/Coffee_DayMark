@@ -164,7 +164,8 @@ export async function createPaymentAttempt(input: CreatePaymentAttemptInput): Pr
       : generatePaymentAttemptId();
   const path = `payments/${attemptId}`;
   try {
-    await setDoc(doc(db, "payments", attemptId), {
+    const txRef = sanitizeTransactionRef(input.transactionRef);
+    const payload: Record<string, unknown> = {
       id: attemptId,
       paymentId: sanitizePaymentId(input.paymentId),
       orderId: sanitizeSafeId(input.orderId),
@@ -187,13 +188,38 @@ export async function createPaymentAttempt(input: CreatePaymentAttemptInput): Pr
       lastWebhookEventId: "",
       paymentMethodDetail: clampStr(input.paymentMethodDetail, 60),
       methodProvider: clampStr(input.methodProvider, 60),
-      transactionRef: sanitizeTransactionRef(input.transactionRef),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (txRef) {
+      payload.transactionRef = txRef;
+    }
+    await setDoc(doc(db, "payments", attemptId), payload);
     return attemptId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Records a client-side checkout dismissal/failure without modifying restricted
+ * verification or gateway payment ID fields (hardened firestore.rules compliant).
+ */
+export async function recordClientPaymentAttemptFailed(
+  attemptId: string,
+  info: { failureReason?: string; failureCode?: string }
+): Promise<void> {
+  if (!attemptId || !SAFE_ID_RE.test(attemptId)) return;
+  try {
+    await updateDoc(doc(db, "payments", attemptId), {
+      status: "Failed",
+      rawGatewayStatus: "failed",
+      failureReason: sanitizePaymentFailureReason(info.failureReason),
+      failureCode: clampStr(info.failureCode, 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    /* non-fatal; server webhook or admin SDK remains authoritative */
   }
 }
 

@@ -1,0 +1,891 @@
+import { FieldValue, type Firestore } from "firebase-admin/firestore";
+import {
+  extractSafeRazorpayPaymentDetails,
+  fetchWithTimeoutAndRetry,
+  sanitizeFailureReason,
+} from "./_razorpayHelpers.js";
+import { sanitizeDocId } from "./_firebaseAdmin.js";
+
+const RZP_PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,40}$/;
+const RZP_ORDER_ID_RE = /^order_[A-Za-z0-9]{6,40}$/;
+const RZP_REFUND_ID_RE = /^rfnd_[A-Za-z0-9]{6,40}$/;
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{2,128}$/;
+
+export interface RazorpayWebhookPaymentEntity {
+  id?: string;
+  order_id?: string;
+  amount?: number;
+  currency?: string;
+  status?: string;
+  method?: string;
+  vpa?: string;
+  bank?: string;
+  wallet?: string;
+  card?: { type?: string; network?: string };
+  upi?: { vpa?: string };
+  acquirer_data?: {
+    upi_transaction_id?: string;
+    rrn?: string;
+    bank_transaction_id?: string;
+    auth_code?: string;
+  };
+  notes?: Record<string, unknown>;
+  error_description?: string;
+  error_reason?: string;
+  error_code?: string;
+  created_at?: number;
+}
+
+export interface RazorpayWebhookRefundEntity {
+  id?: string;
+  payment_id?: string;
+  amount?: number;
+  status?: string;
+  notes?: Record<string, unknown>;
+}
+
+export interface WebhookProcessResult {
+  duplicate: boolean;
+  outcome: string;
+  orderId?: string;
+  paymentId?: string;
+  emailSent?: boolean;
+}
+
+function escapeHtml(text: string): string {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function clampText(raw: unknown, maxLen: number): string {
+  return sanitizeFailureReason(raw).slice(0, maxLen);
+}
+
+/**
+ * Matches an existing DAYMARK order using deterministic lookup priority:
+ * 1. Razorpay notes.orderId (set during /api/razorpay/create-order)
+ * 2. razorpayOrderId
+ * 3. razorpayPaymentId
+ * 4. Legacy recovery ID `ord-rzp-{paymentId}`
+ */
+async function findOrderIdForPayment(
+  db: Firestore,
+  params: { notesOrderId?: string; razorpayOrderId?: string; paymentId?: string }
+): Promise<string | null> {
+  if (params.notesOrderId && SAFE_ID_RE.test(params.notesOrderId)) {
+    const snap = await db.collection("orders").doc(params.notesOrderId).get();
+    if (snap.exists) return snap.id;
+  }
+  if (params.razorpayOrderId && RZP_ORDER_ID_RE.test(params.razorpayOrderId)) {
+    const q = await db
+      .collection("orders")
+      .where("razorpayOrderId", "==", params.razorpayOrderId)
+      .limit(1)
+      .get();
+    if (!q.empty) return q.docs[0].id;
+  }
+  if (params.paymentId && RZP_PAYMENT_ID_RE.test(params.paymentId)) {
+    const q = await db
+      .collection("orders")
+      .where("razorpayPaymentId", "==", params.paymentId)
+      .limit(1)
+      .get();
+    if (!q.empty) return q.docs[0].id;
+
+    const legacySnap = await db.collection("orders").doc(`ord-rzp-${params.paymentId}`).get();
+    if (legacySnap.exists) return legacySnap.id;
+  }
+  return null;
+}
+
+async function resolvePaymentAttemptDocId(db: Firestore, paymentId: string): Promise<string> {
+  if (!paymentId || !RZP_PAYMENT_ID_RE.test(paymentId)) return "";
+  const existingByPay = await db
+    .collection("payments")
+    .where("paymentId", "==", paymentId)
+    .limit(1)
+    .get();
+  if (!existingByPay.empty) {
+    return existingByPay.docs[0].id;
+  }
+  return sanitizeDocId(`pay-attempt-${paymentId}`, 64);
+}
+
+/**
+ * Clears purchased items from the customer's persisted Firestore cart so returning
+ * after closing the browser shows an empty bag for the completed order.
+ */
+async function clearPurchasedCartItems(
+  db: Firestore,
+  userId: string,
+  items: Array<Record<string, unknown>>
+): Promise<void> {
+  if (!userId || !SAFE_ID_RE.test(userId) || items.length === 0) return;
+  try {
+    const batch = db.batch();
+    let ops = 0;
+    for (const item of items.slice(0, 30)) {
+      const productId = String(item.id || "").trim();
+      if (!productId || !SAFE_ID_RE.test(productId)) continue;
+      batch.delete(db.collection("users").doc(userId).collection("cart").doc(productId));
+      ops += 1;
+    }
+    if (ops > 0) {
+      await batch.commit();
+    }
+  } catch {
+    // Non-fatal: cart cleanup failure must never fail or roll back an order confirmation
+  }
+}
+
+/**
+ * Deduplicated server-side free-tier email writer & dispatcher (Brevo Free 300/day or Resend Free 100/day).
+ * Claims `emailOutbox/{dedupeKey}` atomically so duplicate webhooks never double-email customers.
+ */
+async function queueAndSendEmailServer(
+  db: Firestore,
+  input: {
+    dedupeKey: string;
+    type: "order_confirmation" | "payment_failed" | "refund_update";
+    to: string;
+    userId: string;
+    orderId: string;
+    orderNumber: string;
+    paymentId: string;
+    refundId?: string;
+    amount?: number;
+    reason?: string;
+  }
+): Promise<boolean> {
+  const to = String(input.to || "").trim().slice(0, 160);
+  if (!to || !to.includes("@")) return false;
+
+  const docId = sanitizeDocId(input.dedupeKey, 128);
+  const outboxRef = db.collection("emailOutbox").doc(docId);
+
+  const safeOrderNo = escapeHtml(input.orderNumber || input.orderId || "Order");
+  const safePayId = escapeHtml(input.paymentId || "");
+  const safeRefundId = escapeHtml(input.refundId || "");
+  const safeReason = escapeHtml(input.reason || "");
+  const amtText =
+    typeof input.amount === "number" && Number.isFinite(input.amount) && input.amount > 0
+      ? `₹${input.amount.toLocaleString("en-IN")}`
+      : "";
+
+  const subject =
+    input.type === "order_confirmation"
+      ? `DAYMARK Order Confirmed (${input.orderNumber || "Order"})`
+      : input.type === "refund_update"
+        ? `DAYMARK Refund Update (${input.orderNumber || input.refundId || "Payment"})`
+        : `Payment could not be completed (${input.orderNumber || "DAYMARK"})`;
+
+  const html =
+    input.type === "order_confirmation"
+      ? `<div style="font-family:Georgia,serif;color:#14281d;max-width:560px;margin:0 auto;padding:24px;">
+          <h2 style="margin:0 0 8px;">Order Confirmed — ${safeOrderNo}</h2>
+          <p style="font-family:sans-serif;font-size:14px;line-height:1.6;">Thank you for ordering with DAYMARK Specialty Coffee.${amtText ? ` We verified your payment of <strong>${amtText}</strong>.` : ""}${safePayId ? ` (Payment ID: <code>${safePayId}</code>)` : ""}</p>
+          <p style="font-family:sans-serif;font-size:13px;color:#555;">We roast Monday–Thursday and will send dispatch details once your coffee is on its way.</p>
+        </div>`
+      : input.type === "refund_update"
+        ? `<div style="font-family:sans-serif;color:#14281d;max-width:560px;margin:0 auto;padding:24px;">
+            <h2 style="margin:0 0 8px;">${safeRefundId ? "Refund Processed" : "Refund Queued"} — ${safeOrderNo}</h2>
+            <p style="font-size:14px;line-height:1.6;">${safeRefundId ? `A refund${amtText ? ` of <strong>${amtText}</strong>` : ""} (Refund ID: <code>${safeRefundId}</code>) has been updated on Razorpay.` : `We received your payment${amtText ? ` of <strong>${amtText}</strong>` : ""} and flagged it for refund review. Please do not pay again.`}</p>
+            ${safeReason ? `<p style="font-size:13px;color:#555;">Reason: ${safeReason}</p>` : ""}
+          </div>`
+        : `<div style="font-family:sans-serif;color:#14281d;max-width:560px;margin:0 auto;padding:24px;">
+            <h2 style="margin:0 0 8px;">Payment Failed — ${safeOrderNo}</h2>
+            <p style="font-size:14px;line-height:1.6;">Your payment attempt was not completed. No stock was deducted and your order was not confirmed.</p>
+            ${safeReason ? `<p style="font-size:13px;color:#555;">Details: ${safeReason}</p>` : ""}
+          </div>`;
+
+  const claimed = await db.runTransaction(async (tx) => {
+    const existing = await tx.get(outboxRef);
+    if (existing.exists) return false;
+    tx.set(outboxRef, {
+      dedupeKey: docId,
+      type: input.type,
+      to,
+      subject: clampText(subject, 200),
+      orderId: clampText(input.orderId, 64),
+      paymentId: clampText(input.paymentId, 64),
+      userId: SAFE_ID_RE.test(input.userId) ? input.userId : "system",
+      status: "queued_no_provider",
+      provider: "",
+      providerMessageId: "",
+      error: "",
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return true;
+  });
+
+  if (!claimed) return false;
+
+  const brevoKey = (process.env.BREVO_API_KEY || "").trim();
+  const resendKey = (process.env.RESEND_API_KEY || "").trim();
+  const emailFrom = (process.env.EMAIL_FROM || "").trim();
+  if (!emailFrom || (!brevoKey && !resendKey)) {
+    return false;
+  }
+
+  try {
+    let ok = false;
+    let provider = "";
+    let messageId = "";
+    let errorMsg = "";
+
+    if (brevoKey) {
+      provider = "brevo_free";
+      const fromMatch = emailFrom.match(/^(.*?)<([^>]+)>$/);
+      const sender = fromMatch
+        ? { name: fromMatch[1].trim().replace(/^["']|["']$/g, "") || "DAYMARK", email: fromMatch[2].trim() }
+        : { name: "DAYMARK", email: emailFrom };
+      const resp = await fetchWithTimeoutAndRetry(
+        "https://api.brevo.com/v3/smtp/email",
+        {
+          method: "POST",
+          headers: { "api-key": brevoKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ sender, to: [{ email: to }], subject, htmlContent: html }),
+        },
+        { timeoutMs: 8_000, retries: 1 }
+      );
+      const data = (await resp.json().catch(() => ({}))) as { messageId?: string; message?: string };
+      ok = resp.ok;
+      messageId = String(data.messageId || "").slice(0, 128);
+      errorMsg = ok ? "" : clampText(data.message || `HTTP ${resp.status}`, 300);
+    } else if (resendKey) {
+      provider = "resend_free";
+      const resp = await fetchWithTimeoutAndRetry(
+        "https://api.resend.com/emails",
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ from: emailFrom, to: [to], subject, html }),
+        },
+        { timeoutMs: 8_000, retries: 1 }
+      );
+      const data = (await resp.json().catch(() => ({}))) as { id?: string; message?: string };
+      ok = resp.ok;
+      messageId = String(data.id || "").slice(0, 128);
+      errorMsg = ok ? "" : clampText(data.message || `HTTP ${resp.status}`, 300);
+    }
+
+    await outboxRef.update({
+      status: ok ? "sent" : "failed",
+      provider,
+      providerMessageId: messageId,
+      error: errorMsg,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    if (ok && input.type === "order_confirmation" && input.orderId) {
+      await db.collection("orders").doc(input.orderId).update({
+        confirmationEmailSent: true,
+        confirmationEmailSentAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    return ok;
+  } catch (err) {
+    await outboxRef
+      .update({
+        status: "failed",
+        error: clampText(err instanceof Error ? err.message : "Email dispatch failed.", 300),
+        updatedAt: FieldValue.serverTimestamp(),
+      })
+      .catch(() => undefined);
+    return false;
+  }
+}
+
+/**
+ * Authoritative Firestore transaction processor for verified Razorpay webhook events.
+ * Guarantees:
+ * - Persistent event deduplication (`webhookEvents/{eventId}`)
+ * - Idempotent order confirmation (no duplicate orders)
+ * - Stock deducted strictly once (`stockDeducted: true`)
+ * - Amount mismatch & post-checkout out-of-stock safely flagged `refund_required`
+ * - Duplicate captured payments recorded separately (`isDuplicate: true`)
+ * - Cart cleared automatically even when the customer closed the browser
+ * - Transient error releases event marker so Razorpay retries cleanly
+ */
+export async function processVerifiedWebhookWithAdmin(
+  db: Firestore,
+  input: {
+    eventId: string;
+    eventName: string;
+    paymentEntity?: RazorpayWebhookPaymentEntity | null;
+    refundEntity?: RazorpayWebhookRefundEntity | null;
+    razorpayOrderIdFallback?: string;
+    mode: "test" | "live";
+    verificationSource?: "razorpay_webhook" | "razorpay_verified";
+    expectedUserId?: string;
+  }
+): Promise<WebhookProcessResult> {
+  const verificationSource = input.verificationSource || "razorpay_webhook";
+  const safeEventDocId = sanitizeDocId(input.eventId, 120);
+  const eventRef = db.collection("webhookEvents").doc(safeEventDocId);
+
+  const paymentId = String(input.paymentEntity?.id || input.refundEntity?.payment_id || "").trim();
+  const razorpayOrderId = String(
+    input.paymentEntity?.order_id || input.razorpayOrderIdFallback || ""
+  ).trim();
+
+  // 1. Atomic persistent deduplication claim
+  const claimed = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(eventRef);
+    if (snap.exists) {
+      const existingOutcome = String(snap.data()?.outcome || "");
+      if (existingOutcome && existingOutcome !== "retryable_error") {
+        return false;
+      }
+    }
+    tx.set(eventRef, {
+      eventId: input.eventId.slice(0, 128),
+      eventType: input.eventName.slice(0, 64),
+      paymentId: paymentId.slice(0, 64),
+      razorpayOrderId: razorpayOrderId.slice(0, 64),
+      outcome: "processing",
+      processedAt: FieldValue.serverTimestamp(),
+    });
+    return true;
+  });
+
+  if (!claimed) {
+    return { duplicate: true, outcome: "duplicate_event", paymentId };
+  }
+
+  try {
+    // 2. Refund webhook events
+    if (input.eventName === "refund.processed" || input.eventName === "refund.failed") {
+      const refund = input.refundEntity;
+      const refundId = String(refund?.id || "").trim();
+      const refundAmount = typeof refund?.amount === "number" ? Math.round(refund.amount) / 100 : 0;
+      const isProcessed = input.eventName === "refund.processed";
+
+      const orderId = await findOrderIdForPayment(db, { paymentId, razorpayOrderId });
+      const paymentAttemptId = await resolvePaymentAttemptDocId(db, paymentId);
+
+      const refundOutcome = await db.runTransaction(async (tx) => {
+        if (orderId) {
+          const orderRef = db.collection("orders").doc(orderId);
+          const orderSnap = await tx.get(orderRef);
+          if (orderSnap.exists) {
+            const order = orderSnap.data() || {};
+            const alreadyRefundedSame =
+              order.orderStatus === "refunded" && order.refundId === refundId;
+            if (!alreadyRefundedSame) {
+              const patch: Record<string, unknown> = {
+                refundStatus: isProcessed ? "processed" : "failed",
+                updatedAt: FieldValue.serverTimestamp(),
+              };
+              if (refundId && RZP_REFUND_ID_RE.test(refundId)) patch.refundId = refundId;
+              if (refundAmount > 0) patch.refundAmount = refundAmount;
+              if (isProcessed) {
+                patch.orderStatus = "refunded";
+                patch.paymentStatus = "Refunded";
+                patch.refundedAt = FieldValue.serverTimestamp();
+              }
+              tx.update(orderRef, patch);
+            }
+          }
+        }
+        if (paymentAttemptId) {
+          const payRef = db.collection("payments").doc(paymentAttemptId);
+          const paySnap = await tx.get(payRef);
+          if (paySnap.exists) {
+            const payPatch: Record<string, unknown> = {
+              refundStatus: isProcessed ? "processed" : "failed",
+              lastWebhookEventId: input.eventId.slice(0, 128),
+              updatedAt: FieldValue.serverTimestamp(),
+            };
+            if (refundId && RZP_REFUND_ID_RE.test(refundId)) payPatch.refundId = refundId;
+            if (refundAmount > 0) payPatch.refundAmount = refundAmount;
+            if (isProcessed) {
+              payPatch.rawGatewayStatus = "refunded";
+              payPatch.refundedAt = FieldValue.serverTimestamp();
+            }
+            tx.update(payRef, payPatch);
+          }
+        }
+        return isProcessed ? "refund_processed_synced" : "refund_failed_synced";
+      });
+
+      await eventRef.update({ outcome: refundOutcome, processedAt: FieldValue.serverTimestamp() });
+      return { duplicate: false, outcome: refundOutcome, orderId: orderId || undefined, paymentId };
+    }
+
+    // 3. Payment / order events
+    const p = input.paymentEntity;
+    if (!p) {
+      await eventRef.update({
+        outcome: "missing_payment_entity",
+        processedAt: FieldValue.serverTimestamp(),
+      });
+      return { duplicate: false, outcome: "missing_payment_entity" };
+    }
+
+    const rawStatus = String(
+      p.status || (input.eventName === "order.paid" ? "captured" : input.eventName === "payment.failed" ? "failed" : "pending")
+    )
+      .trim()
+      .toLowerCase();
+    const amountInRupees = typeof p.amount === "number" ? Math.round(p.amount) / 100 : 0;
+    const safeDetails = extractSafeRazorpayPaymentDetails(p);
+    const notesOrderId = typeof p.notes?.orderId === "string" ? p.notes.orderId.trim() : "";
+
+    const matchedOrderId = await findOrderIdForPayment(db, {
+      notesOrderId,
+      razorpayOrderId,
+      paymentId,
+    });
+    const paymentAttemptId = await resolvePaymentAttemptDocId(db, paymentId);
+
+    // Unlinked payment (order doc doesn't exist yet): record verified attempt for Admin Recovery
+    if (!matchedOrderId) {
+      if (paymentAttemptId) {
+        const payRef = db.collection("payments").doc(paymentAttemptId);
+        const mappedStatus =
+          rawStatus === "captured" || rawStatus === "authorized"
+            ? "Success"
+            : rawStatus === "failed"
+              ? "Failed"
+              : "Pending";
+        await db.runTransaction(async (tx) => {
+          const snap = await tx.get(payRef);
+          const customerId = String(p.notes?.userId || snap.data()?.customerId || "unlinked_customer")
+            .replace(/[^a-zA-Z0-9_-]/g, "_")
+            .slice(0, 128);
+          const customerEmail = clampText(p.notes?.email || snap.data()?.customerEmail || "", 160);
+          const failureReason =
+            mappedStatus === "Failed"
+              ? clampText(p.error_description || p.error_reason || "Payment failed at gateway.", 300)
+              : "";
+          const failureCode =
+            mappedStatus === "Failed" ? clampText(p.error_code || "payment_failed", 64) : "";
+
+          if (snap.exists) {
+            tx.update(payRef, {
+              paymentId,
+              razorpayOrderId: razorpayOrderId || snap.data()?.razorpayOrderId || "",
+              method: safeDetails.method,
+              paymentMethodDetail: safeDetails.paymentMethodDetail,
+              methodProvider: safeDetails.methodProvider,
+              transactionRef: safeDetails.transactionRef,
+              status: mappedStatus,
+              rawGatewayStatus:
+                mappedStatus === "Success" ? rawStatus : mappedStatus === "Failed" ? "failed" : "pending",
+              failureReason,
+              failureCode,
+              verificationSource: verificationSource,
+              verified: mappedStatus === "Success",
+              mode: input.mode,
+              lastWebhookEventId: input.eventId.slice(0, 128),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          } else {
+            tx.set(payRef, {
+              id: paymentAttemptId,
+              paymentId,
+              orderId: "",
+              orderNumber: "",
+              razorpayOrderId,
+              customerId,
+              customerEmail,
+              customerName: customerEmail.split("@")[0] || "Customer",
+              amount: amountInRupees,
+              currency: "INR",
+              method: safeDetails.method,
+              paymentMethodDetail: safeDetails.paymentMethodDetail,
+              methodProvider: safeDetails.methodProvider,
+              transactionRef: safeDetails.transactionRef,
+              status: mappedStatus,
+              rawGatewayStatus:
+                mappedStatus === "Success" ? rawStatus : mappedStatus === "Failed" ? "failed" : "pending",
+              failureReason,
+              failureCode,
+              verificationSource: verificationSource,
+              verified: mappedStatus === "Success",
+              mode: input.mode,
+              attemptNumber: 1,
+              lastWebhookEventId: input.eventId.slice(0, 128),
+              createdAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+        });
+      }
+      await eventRef.update({
+        outcome: "unlinked_payment_recorded",
+        processedAt: FieldValue.serverTimestamp(),
+      });
+      return { duplicate: false, outcome: "unlinked_payment_recorded", paymentId };
+    }
+
+    // Linked order: run atomic confirmation transaction
+    const orderRef = db.collection("orders").doc(matchedOrderId);
+    const txResult = await db.runTransaction(async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists) {
+        return { outcome: "order_missing", orderData: null as Record<string, unknown> | null };
+      }
+
+      const order = orderSnap.data() || {};
+      const orderNumber = String(order.orderNumber || matchedOrderId);
+      const userId = String(order.userId || "");
+      if (input.expectedUserId && userId && userId !== input.expectedUserId) {
+        return { outcome: "rejected_owner_mismatch", orderData: null as Record<string, unknown> | null };
+      }
+      const items = Array.isArray(order.items) ? (order.items as Array<Record<string, unknown>>) : [];
+      const existingOrderStatus = String(
+        order.orderStatus || (order.paymentStatus === "Paid" ? "confirmed" : "awaiting_payment")
+      );
+      const existingPaymentStatus = String(order.paymentStatus || "Pending Payment");
+      const existingPaymentId = String(order.razorpayPaymentId || "");
+      const existingRzpOrderId = String(order.razorpayOrderId || "");
+      const existingStockDeducted = Boolean(order.stockDeducted);
+      const finalTotal = Number(order.finalTotal) || 0;
+      const existingDuplicates = Array.isArray(order.duplicatePaymentIds)
+        ? (order.duplicatePaymentIds as string[])
+        : [];
+
+      const payRef = paymentAttemptId ? db.collection("payments").doc(paymentAttemptId) : null;
+      const paySnap = payRef ? await tx.get(payRef) : null;
+
+      const upsertPayment = (patch: Record<string, unknown>) => {
+        if (!payRef) return;
+        const address = order.address as Record<string, unknown> | undefined;
+        const fullName = `${String(address?.firstName || "")} ${String(address?.lastName || "")}`.trim();
+        if (paySnap?.exists) {
+          tx.update(payRef, {
+            ...patch,
+            orderId: matchedOrderId,
+            orderNumber,
+            razorpayOrderId: razorpayOrderId || existingRzpOrderId,
+            method: safeDetails.method,
+            paymentMethodDetail: safeDetails.paymentMethodDetail,
+            methodProvider: safeDetails.methodProvider,
+            transactionRef: safeDetails.transactionRef,
+            lastWebhookEventId: input.eventId.slice(0, 128),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        } else {
+          tx.set(payRef, {
+            id: paymentAttemptId,
+            paymentId,
+            orderId: matchedOrderId,
+            orderNumber,
+            razorpayOrderId: razorpayOrderId || existingRzpOrderId,
+            customerId: userId || "unknown_customer",
+            customerEmail: clampText(order.email || "", 160),
+            customerName: clampText(fullName || "Customer", 120),
+            amount: amountInRupees || finalTotal,
+            currency: "INR",
+            method: safeDetails.method,
+            paymentMethodDetail: safeDetails.paymentMethodDetail,
+            methodProvider: safeDetails.methodProvider,
+            transactionRef: safeDetails.transactionRef,
+            attemptNumber: 1,
+            lastWebhookEventId: input.eventId.slice(0, 128),
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+            ...patch,
+          });
+        }
+      };
+
+      // Case A: Failed payment
+      if (rawStatus === "failed" || input.eventName === "payment.failed") {
+        upsertPayment({
+          status: "Failed",
+          rawGatewayStatus: "failed",
+          verified: false,
+          verificationSource: verificationSource,
+          mode: input.mode,
+          failureReason: clampText(p.error_description || p.error_reason || "Payment failed at gateway.", 300),
+          failureCode: clampText(p.error_code || "payment_failed", 64),
+        });
+        if (existingOrderStatus !== "confirmed" && existingPaymentStatus !== "Paid") {
+          tx.update(orderRef, {
+            paymentStatus: "Payment Failed",
+            razorpayPaymentId: paymentId || existingPaymentId,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return { outcome: "marked_failed", orderData: order };
+        }
+        return { outcome: "failed_ignored_confirmed", orderData: order };
+      }
+
+      // Case B: Still pending/created
+      if (rawStatus !== "captured" && rawStatus !== "authorized") {
+        upsertPayment({
+          status: "Pending",
+          rawGatewayStatus: rawStatus === "pending" ? "pending" : "created",
+          verified: false,
+          verificationSource: verificationSource,
+          mode: input.mode,
+          failureReason: "",
+          failureCode: "",
+        });
+        return { outcome: "still_pending", orderData: order };
+      }
+
+      // Case C: Validate IDs & order match
+      if (!RZP_PAYMENT_ID_RE.test(paymentId)) {
+        return { outcome: "rejected_invalid_payment_id", orderData: order };
+      }
+      if (
+        existingRzpOrderId &&
+        razorpayOrderId &&
+        existingRzpOrderId !== razorpayOrderId &&
+        existingOrderStatus !== "confirmed"
+      ) {
+        return { outcome: "rejected_order_mismatch", orderData: order };
+      }
+
+      // Case D: Already confirmed / Paid (idempotent or duplicate payment)
+      if (existingOrderStatus === "confirmed" || existingPaymentStatus === "Paid") {
+        if (existingPaymentId && existingPaymentId !== paymentId) {
+          const nextDuplicates = existingDuplicates.includes(paymentId)
+            ? existingDuplicates
+            : [...existingDuplicates, paymentId].slice(0, 20);
+          tx.update(orderRef, {
+            duplicatePaymentIds: nextDuplicates,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          upsertPayment({
+            status: "Success",
+            rawGatewayStatus: rawStatus,
+            verified: true,
+            verificationSource: verificationSource,
+            mode: input.mode,
+            isDuplicate: true,
+            refundStatus: "pending",
+            refundReason: `Duplicate payment detected for order already paid via ${existingPaymentId}.`,
+            failureReason: "",
+            failureCode: "",
+          });
+          return { outcome: "duplicate_payment_flagged", orderData: order };
+        }
+        upsertPayment({
+          status: "Success",
+          rawGatewayStatus: rawStatus,
+          verified: true,
+          verificationSource: verificationSource,
+          mode: input.mode,
+          failureReason: "",
+          failureCode: "",
+        });
+        return { outcome: "already_confirmed_idempotent", orderData: order };
+      }
+
+      // Case E: Already flagged refund_required / refunded
+      if (existingOrderStatus === "refund_required" || existingOrderStatus === "refunded") {
+        if (existingPaymentId && existingPaymentId !== paymentId) {
+          const nextDuplicates = existingDuplicates.includes(paymentId)
+            ? existingDuplicates
+            : [...existingDuplicates, paymentId].slice(0, 20);
+          tx.update(orderRef, {
+            duplicatePaymentIds: nextDuplicates,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          upsertPayment({
+            status: "Success",
+            rawGatewayStatus: rawStatus,
+            verified: true,
+            verificationSource: verificationSource,
+            mode: input.mode,
+            isDuplicate: true,
+            refundStatus: "pending",
+            failureReason: "",
+            failureCode: "",
+          });
+          return { outcome: "duplicate_payment_flagged", orderData: order };
+        }
+        return { outcome: "already_refund_flagged", orderData: order };
+      }
+
+      // Case F: Amount mismatch check (1 INR tolerance for rounding)
+      if (finalTotal > 0 && amountInRupees > 0 && Math.abs(finalTotal - amountInRupees) > 1) {
+        const refundReason = `Amount mismatch: captured ₹${amountInRupees}, order total ₹${finalTotal}.`;
+        tx.update(orderRef, {
+          orderStatus: "refund_required",
+          paymentStatus: "Refund Required",
+          refundStatus: "pending",
+          refundReason,
+          razorpayOrderId: razorpayOrderId || existingRzpOrderId,
+          razorpayPaymentId: paymentId,
+          razorpayMode: input.mode,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        upsertPayment({
+          status: "Success",
+          rawGatewayStatus: rawStatus,
+          verified: true,
+          verificationSource: verificationSource,
+          mode: input.mode,
+          refundStatus: "pending",
+          refundReason,
+          failureReason: refundReason,
+          failureCode: "amount_mismatch",
+        });
+        return { outcome: "flagged_refund_amount_mismatch", orderData: { ...order, refundReason } };
+      }
+
+      // Case G: Verify live stock & deduct strictly once
+      if (!existingStockDeducted) {
+        const checks = await Promise.all(
+          items.slice(0, 30).map(async (item) => {
+            const pId = String(item.id || "").trim();
+            const qty = Math.max(0, Math.floor(Number(item.qty) || 0));
+            const ref = pId && SAFE_ID_RE.test(pId) ? db.collection("products").doc(pId) : null;
+            const snap = ref ? await tx.get(ref) : null;
+            return { item, pId, qty, ref, snap };
+          })
+        );
+
+        for (const check of checks) {
+          if (!check.ref || check.qty <= 0) continue;
+          const pData = check.snap?.data() || {};
+          const currentStock = Math.max(0, Math.floor(Number(pData.stock) || 0));
+          const isAvail = Boolean(pData.isAvailable);
+          if (!check.snap?.exists || !isAvail || currentStock < check.qty) {
+            const name = clampText(pData.name || check.item.name || check.pId, 80);
+            const refundReason = `${name} became unavailable (needed ${check.qty}, available ${currentStock}) before automatic webhook confirmation.`;
+            tx.update(orderRef, {
+              orderStatus: "refund_required",
+              paymentStatus: "Refund Required",
+              stockDeducted: false,
+              refundStatus: "pending",
+              refundReason,
+              razorpayOrderId: razorpayOrderId || existingRzpOrderId,
+              razorpayPaymentId: paymentId,
+              razorpayMode: input.mode,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            upsertPayment({
+              status: "Success",
+              rawGatewayStatus: rawStatus,
+              verified: true,
+              verificationSource: verificationSource,
+              mode: input.mode,
+              refundStatus: "pending",
+              refundReason,
+              failureReason: "",
+              failureCode: "",
+            });
+            return { outcome: "flagged_refund_stock_unavailable", orderData: { ...order, refundReason } };
+          }
+        }
+
+        for (const check of checks) {
+          if (!check.ref || check.qty <= 0 || !check.snap?.exists) continue;
+          const currentStock = Math.max(0, Math.floor(Number(check.snap.data()?.stock) || 0));
+          const nextStock = Math.max(0, currentStock - check.qty);
+          tx.update(check.ref, {
+            stock: nextStock,
+            isAvailable: nextStock > 0,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      // Case H: Confirm order atomically
+      tx.update(orderRef, {
+        orderStatus: "confirmed",
+        paymentStatus: "Paid",
+        stockDeducted: true,
+        recoveredFromPayment: true,
+        recoveredAt: FieldValue.serverTimestamp(),
+        recoveryReason: "Automatically confirmed by verified Razorpay webhook.",
+        razorpayOrderId: razorpayOrderId || existingRzpOrderId,
+        razorpayPaymentId: paymentId,
+        razorpayMode: input.mode,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      upsertPayment({
+        status: "Success",
+        rawGatewayStatus: rawStatus,
+        verified: true,
+        verificationSource: verificationSource,
+        mode: input.mode,
+        recoveredOrder: true,
+        failureReason: "",
+        failureCode: "",
+      });
+
+      return { outcome: "order_confirmed_by_webhook", orderData: order };
+    });
+
+    // 4. Post-transaction side effects (non-blocking for confirmation integrity)
+    let emailSent = false;
+    const orderData = txResult.orderData;
+    if (orderData && txResult.outcome === "order_confirmed_by_webhook") {
+      const userId = String(orderData.userId || "");
+      const items = Array.isArray(orderData.items) ? (orderData.items as Array<Record<string, unknown>>) : [];
+      await clearPurchasedCartItems(db, userId, items);
+
+      emailSent = await queueAndSendEmailServer(db, {
+        dedupeKey: `order_confirmation_${matchedOrderId}`,
+        type: "order_confirmation",
+        to: String(orderData.email || ""),
+        userId,
+        orderId: matchedOrderId,
+        orderNumber: String(orderData.orderNumber || matchedOrderId),
+        paymentId,
+        amount: amountInRupees || Number(orderData.finalTotal) || 0,
+      });
+    } else if (
+      orderData &&
+      (txResult.outcome === "flagged_refund_stock_unavailable" ||
+        txResult.outcome === "flagged_refund_amount_mismatch" ||
+        txResult.outcome === "duplicate_payment_flagged")
+    ) {
+      emailSent = await queueAndSendEmailServer(db, {
+        dedupeKey: `refund_update_${matchedOrderId}_${paymentId}`,
+        type: "refund_update",
+        to: String(orderData.email || ""),
+        userId: String(orderData.userId || ""),
+        orderId: matchedOrderId,
+        orderNumber: String(orderData.orderNumber || matchedOrderId),
+        paymentId,
+        amount: amountInRupees || Number(orderData.finalTotal) || 0,
+        reason: String(orderData.refundReason || "Refund review queued automatically."),
+      });
+    } else if (orderData && txResult.outcome === "marked_failed") {
+      emailSent = await queueAndSendEmailServer(db, {
+        dedupeKey: `payment_failed_${matchedOrderId}_${paymentId}`,
+        type: "payment_failed",
+        to: String(orderData.email || ""),
+        userId: String(orderData.userId || ""),
+        orderId: matchedOrderId,
+        orderNumber: String(orderData.orderNumber || matchedOrderId),
+        paymentId,
+        reason: clampText(p.error_description || p.error_reason || "", 200),
+      });
+    }
+
+    await eventRef.update({
+      outcome: txResult.outcome,
+      paymentId: paymentId.slice(0, 64),
+      razorpayOrderId: razorpayOrderId.slice(0, 64),
+      processedAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      duplicate: false,
+      outcome: txResult.outcome,
+      orderId: matchedOrderId,
+      paymentId,
+      emailSent,
+    };
+  } catch (err) {
+    // Release dedupe marker on transient failure so Razorpay retries cleanly
+    await eventRef.delete().catch(() => undefined);
+    throw err;
+  }
+}
