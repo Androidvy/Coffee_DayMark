@@ -1624,13 +1624,18 @@ export async function createPendingOrderBeforePayment(params: {
   const path = `orders/${orderId}`;
 
   const verifiedUser = await requireActiveVerifiedAuthUser(uid, { forceFresh: true });
-  await ensureUserProfile(verifiedUser);
+  const activeProfile = await ensureUserProfile(verifiedUser);
+  if (!activeProfile) {
+    throw new Error(
+      "Could not load or create your customer profile. Please refresh the page and try again."
+    );
+  }
 
   const payload: Record<string, unknown> = {
     id: orderId,
-    orderNumber: clampStr(order.orderNumber, 24),
+    orderNumber: clampStr(order.orderNumber || "#DM-ORDER", 24),
     userId: uid,
-    email: clampStr(order.email, 160),
+    email: clampStr(order.email || verifiedUser.email || "customer@daymark.in", 160),
     phone: clampStr(order.phone || "", 20),
     address: {
       firstName: clampStr(order.address.firstName, 60),
@@ -1647,11 +1652,11 @@ export async function createPendingOrderBeforePayment(params: {
     paymentStatus: "Pending Payment" as PaymentStatus,
     orderStatus: "awaiting_payment" as OrderLifecycleStatus,
     stockDeducted: false,
-    courierId: clampStr(order.courierId, 64),
-    courierName: clampStr(order.courierName, 120),
+    courierId: clampStr(order.courierId || "standard", 64),
+    courierName: clampStr(order.courierName || "Standard Courier", 120),
     rateSource: order.rateSource,
     zone: order.zone,
-    zoneLabel: clampStr(order.zoneLabel, 120),
+    zoneLabel: clampStr(order.zoneLabel || "Standard Zone", 120),
     weightBreakdown: order.weightBreakdown,
     productSubtotal: order.productSubtotal,
     discountCode: clampStr(order.discountCode || "", 40),
@@ -1659,7 +1664,7 @@ export async function createPendingOrderBeforePayment(params: {
     shippingCharge: order.shippingCharge,
     codFee: 0,
     finalTotal: order.finalTotal,
-    estimatedDeliveryLabel: clampStr(order.estimatedDeliveryLabel, 80),
+    estimatedDeliveryLabel: clampStr(order.estimatedDeliveryLabel || "3–6 business days", 80),
     deliveryStatus: "Order Placed" as DeliveryStatus,
     trackingNumber: "",
     createdAt: serverTimestamp(),

@@ -268,6 +268,42 @@ export async function placeCodOrderServerApi(
   };
 }
 
+export async function createPendingPrepaidOrderServerApi(
+  idToken: string,
+  payload: {
+    orderId: string;
+    email: string;
+    phone?: string;
+    address: PlaceOrderPayload["address"];
+    items: { id: string; qty: number }[];
+    paymentOption: "upi" | "card";
+    discountCode?: string;
+    selectedCourierId?: string;
+  }
+): Promise<AdminOrderRecord> {
+  const resp = await fetch("/api/orders/create-pending", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    duplicate?: boolean;
+    order?: AdminOrderRecord;
+    error?: string;
+  };
+
+  if (!resp.ok || !data.order) {
+    throw new Error(data.error || "Unable to prepare your order for payment.");
+  }
+
+  return data.order;
+}
+
 export async function createPendingOrderApi(
   payload: Omit<PlaceOrderPayload, "razorpayOrderId" | "razorpayPaymentId" | "razorpayMode"> & {
     orderId: string;

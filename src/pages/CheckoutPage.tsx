@@ -47,7 +47,7 @@ import { ArrowLeftIcon, ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
 import {
   calculateShippingApi,
-  createPendingOrderApi,
+  createPendingPrepaidOrderServerApi,
   placeCodOrderServerApi,
   submitOrderApi,
 } from "../services/shippingApi";
@@ -729,9 +729,8 @@ export function CheckoutPage() {
         // 1. Create pending order in Firestore BEFORE initiating Razorpay checkout.
         //    No stock is deducted and the shopping bag stays intact until verified confirmation.
         const candidatePendingOrderId = idempotencyOrderIdRef.current;
-        const pendingOrder = await createPendingOrderApi({
+        const pendingOrder = await createPendingPrepaidOrderServerApi(idToken, {
           orderId: candidatePendingOrderId,
-          uid: authCheck.user.uid,
           email: form.email.trim(),
           phone: form.phone.trim() || undefined,
           address: {
@@ -744,11 +743,9 @@ export function CheckoutPage() {
             postal: cleanPostal,
           },
           items: itemPayload,
+          paymentOption: paymentOption === "card" ? "card" : "upi",
           discountCode: appliedPromo || undefined,
-          paymentMethod: "prepaid",
-          paymentOption,
           selectedCourierId: selectedCourierId || undefined,
-          products,
         });
         pendingOrderId = pendingOrder.id;
         pendingOrderNumber = pendingOrder.orderNumber;

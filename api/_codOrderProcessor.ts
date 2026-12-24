@@ -589,3 +589,352 @@ export async function placeCodOrderWithAdmin(
     order: txResult.orderData,
   };
 }
+
+export interface CreatePendingPrepaidOrderInput {
+  orderId: string;
+  uid: string;
+  email: string;
+  phone?: string;
+  address: CodOrderAddressInput;
+  items: { id: string; qty: number }[];
+  paymentOption?: "upi" | "card";
+  discountCode?: string;
+  selectedCourierId?: string;
+}
+
+export interface PendingPrepaidOrderResult {
+  duplicate: boolean;
+  order: Record<string, unknown>;
+}
+
+/**
+ * Creates a pending prepaid order server-side via Firebase Admin SDK BEFORE opening Razorpay.
+ * - Verifies live product prices, stock availability, promo discounts, and shipping rules on the server.
+ * - Never trusts client-supplied totals, prices, payment status, or stockDeducted flags.
+ * - Leaves stock untouched (`stockDeducted: false`, `awaiting_payment`) until payment is verified.
+ */
+export async function createPendingPrepaidOrderWithAdmin(
+  db: Firestore,
+  input: CreatePendingPrepaidOrderInput
+): Promise<PendingPrepaidOrderResult> {
+  const orderId = clampStr(input.orderId, 128);
+  const uid = clampStr(input.uid, 128);
+  const email = clampStr(input.email, 160);
+  const phone = clampStr(input.phone || "", 20);
+  const postal = clampStr(input.address?.postal, 6);
+  const paymentOption: "upi" | "card" = input.paymentOption === "card" ? "card" : "upi";
+
+  if (!SAFE_ID_RE.test(orderId)) {
+    throw new CodOrderError(400, "INVALID_ORDER_ID", "Invalid order identifier.");
+  }
+  if (!SAFE_ID_RE.test(uid)) {
+    throw new CodOrderError(401, "INVALID_USER", "Invalid authenticated user.");
+  }
+  if (!email || !email.includes("@")) {
+    throw new CodOrderError(400, "INVALID_EMAIL", "A valid email address is required.");
+  }
+  if (!isValidIndianPincode(postal)) {
+    throw new CodOrderError(
+      400,
+      "INVALID_PINCODE",
+      "Enter a valid 6-digit Indian PIN code (100001–855999)."
+    );
+  }
+  if (postal.startsWith("9")) {
+    throw new CodOrderError(
+      400,
+      "UNSERVICEABLE_PINCODE",
+      `Delivery unavailable: PIN ${postal} is an Army Postal Service (9xxxxx) code.`
+    );
+  }
+
+  const firstName = clampStr(input.address?.firstName, 60);
+  const lastName = clampStr(input.address?.lastName, 60);
+  const streetAddress = clampStr(input.address?.address, 200);
+  const apartment = clampStr(input.address?.apartment || "", 120);
+  const city = clampStr(input.address?.city, 80);
+  const state = clampStr(input.address?.state, 80);
+  if (!firstName || !lastName || !streetAddress || !city || !state) {
+    throw new CodOrderError(400, "INCOMPLETE_ADDRESS", "Please complete your delivery address.");
+  }
+
+  const aggregated = new Map<string, number>();
+  const rawItems = Array.isArray(input.items) ? input.items.slice(0, 30) : [];
+  for (const line of rawItems) {
+    const id = clampStr(line?.id, 128);
+    const qty = Math.floor(Number(line?.qty) || 0);
+    if (!SAFE_ID_RE.test(id) || qty <= 0) continue;
+    aggregated.set(id, Math.min(99, (aggregated.get(id) || 0) + qty));
+  }
+  if (aggregated.size === 0) {
+    throw new CodOrderError(400, "EMPTY_CART", "Your bag has no valid items.");
+  }
+
+  const orderRef = db.collection("orders").doc(orderId);
+  const userRef = db.collection("users").doc(uid);
+  const shippingRef = db.collection("shippingConfig").doc("default");
+
+  const txResult = await db.runTransaction(async (tx) => {
+    const existingOrderSnap = await tx.get(orderRef);
+    if (existingOrderSnap.exists) {
+      const existingData = (existingOrderSnap.data() || {}) as Record<string, unknown>;
+      if (String(existingData.userId || "") !== uid) {
+        throw new CodOrderError(403, "OWNER_MISMATCH", "This order belongs to another account.");
+      }
+      const existingStatus = String(existingData.orderStatus || "awaiting_payment");
+      const existingPaymentStatus = String(existingData.paymentStatus || "Pending Payment");
+      if (
+        existingStatus === "awaiting_payment" &&
+        existingPaymentStatus === "Pending Payment" &&
+        existingData.paymentMethod === "prepaid"
+      ) {
+        return {
+          duplicate: true,
+          orderData: serializeOrderData(orderRef.id, existingData),
+        };
+      }
+      throw new CodOrderError(
+        409,
+        "ORDER_ALREADY_FINALIZED",
+        "This order has already been processed. Please check My Account for its status."
+      );
+    }
+
+    const userSnap = await tx.get(userRef);
+    if (!userSnap.exists) {
+      throw new CodOrderError(
+        403,
+        "PROFILE_MISSING",
+        "Your customer profile is not active yet. Please refresh the page and try again."
+      );
+    }
+
+    const shippingSnap = await tx.get(shippingRef);
+    const settings = mergeShippingSettings(
+      shippingSnap.exists ? (shippingSnap.data() as Record<string, unknown>) : undefined
+    );
+
+    for (const blocked of settings.blockedPincodes) {
+      if (blocked && postal.startsWith(blocked)) {
+        throw new CodOrderError(
+          400,
+          "UNSERVICEABLE_PINCODE",
+          `Delivery is currently unavailable for PIN code ${postal}.`
+        );
+      }
+    }
+
+    const zone = classifyZone(settings.pickupPincode, postal);
+    const zoneRule = settings.zoneRules[zone];
+    if (!zoneRule) {
+      throw new CodOrderError(400, "UNSERVICEABLE_PINCODE", "Delivery zone is unavailable.");
+    }
+
+    const productRefs = Array.from(aggregated.entries()).map(([id, qty]) => ({
+      id,
+      qty,
+      ref: db.collection("products").doc(id),
+    }));
+    const productSnaps = await Promise.all(
+      productRefs.map(async (entry) => ({ ...entry, snap: await tx.get(entry.ref) }))
+    );
+
+    let productSubtotal = 0;
+    let itemCount = 0;
+    let netProductWeightGrams = 0;
+    let grossProductWeightGrams = 0;
+    const orderItems: {
+      id: string;
+      name: string;
+      qty: number;
+      unitPrice: number;
+      weightGrams: number;
+    }[] = [];
+
+    for (const { id, qty, snap } of productSnaps) {
+      if (!snap.exists) {
+        throw new CodOrderError(400, "PRODUCT_MISSING", `Item "${id}" is no longer available.`);
+      }
+      const pData = (snap.data() || {}) as Record<string, unknown>;
+      const name = clampStr(pData.name || id, 80);
+      const currentStock = Math.max(0, Math.floor(Number(pData.stock) || 0));
+      const isAvail = Boolean(pData.isAvailable);
+      const unitPrice = Number(pData.price);
+      if (!Number.isFinite(unitPrice) || unitPrice < 1) {
+        throw new CodOrderError(400, "INVALID_PRICE", `${name} has an invalid price.`);
+      }
+      if (!isAvail || currentStock <= 0) {
+        throw new CodOrderError(409, "OUT_OF_STOCK", `${name} is out of stock.`);
+      }
+      if (currentStock < qty) {
+        throw new CodOrderError(
+          409,
+          "INSUFFICIENT_STOCK",
+          `${name} only has ${currentStock} bag${currentStock === 1 ? "" : "s"} left in stock.`
+        );
+      }
+
+      const spec = settings.productWeights[id];
+      const netG = spec?.netWeightGrams ?? Number(pData.weightGrams || 340);
+      const grossG = spec?.grossWeightGrams ?? Number(pData.grossWeightGrams || 365);
+
+      productSubtotal += unitPrice * qty;
+      itemCount += qty;
+      netProductWeightGrams += netG * qty;
+      grossProductWeightGrams += grossG * qty;
+
+      orderItems.push({
+        id,
+        name,
+        qty,
+        unitPrice,
+        weightGrams: grossG,
+      });
+    }
+
+    const cleanCode = clampStr(input.discountCode || "", 40).toUpperCase();
+    let discountCode = "";
+    let discountAmount = 0;
+    if (cleanCode) {
+      const promo = settings.promoCodes.find(
+        (p) => p.active && p.code.toUpperCase() === cleanCode
+      );
+      if (promo && productSubtotal >= promo.minOrderAmount) {
+        discountCode = promo.code;
+        discountAmount =
+          promo.type === "percent"
+            ? Math.round((productSubtotal * promo.value) / 100)
+            : Math.min(productSubtotal, Math.round(promo.value));
+      }
+    }
+
+    const discountedSubtotal = Math.max(0, productSubtotal - discountAmount);
+    const sortedPresets = [...settings.boxPresets].sort((a, b) => a.maxItems - b.maxItems);
+    const matchedPreset =
+      sortedPresets.find((p) => p.maxItems >= Math.max(1, itemCount)) ||
+      sortedPresets[sortedPresets.length - 1];
+    const cartonCount = matchedPreset
+      ? Math.max(1, Math.ceil(Math.max(1, itemCount) / matchedPreset.maxItems))
+      : 1;
+    const packagingWeightGrams =
+      cartonCount * (matchedPreset?.boxWeightGrams ?? settings.defaultPackagingWeightGrams);
+    const length = matchedPreset?.lengthCm ?? 23;
+    const width = matchedPreset?.widthCm ?? 15;
+    const height = matchedPreset?.heightCm ?? 10;
+    const actualWeightGrams = grossProductWeightGrams + packagingWeightGrams;
+    const volumetricWeightGrams = Math.round(
+      ((length * width * height * cartonCount) / settings.volumetricDivisor) * 1000
+    );
+    const chargeableWeightGrams = Math.max(actualWeightGrams, volumetricWeightGrams);
+    const chargeableKg = Number((chargeableWeightGrams / 1000).toFixed(2));
+    const slabCount500g = Math.max(1, Math.ceil(chargeableWeightGrams / 500));
+    const weightBasis =
+      actualWeightGrams > volumetricWeightGrams
+        ? "actual"
+        : volumetricWeightGrams > actualWeightGrams
+          ? "volumetric"
+          : "equal";
+
+    const weightBreakdown: WeightBreakdown = {
+      itemCount,
+      netProductWeightGrams,
+      grossProductWeightGrams,
+      packagingWeightGrams,
+      actualWeightGrams,
+      boxName: matchedPreset?.name || "Standard Roastery Carton",
+      cartonCount,
+      dimensionsCm: { length, width, height },
+      volumetricWeightGrams,
+      chargeableWeightGrams,
+      chargeableKg,
+      slabCount500g,
+      weightBasis,
+    };
+
+    const extraSlabs = Math.max(0, slabCount500g - 1);
+    const surfaceFreight = Math.round(
+      zoneRule.baseRate500g + extraSlabs * zoneRule.additional500gRate
+    );
+    const expressFreight = Math.round(surfaceFreight * (zoneRule.expressMultiplier || 1.35));
+    const shortZone = zoneRule.label.split("·")[1]?.trim() || zone;
+    const isAir = input.selectedCourierId === `rule-${zone}-air`;
+    const courierId = isAir ? `rule-${zone}-air` : `rule-${zone}-surface`;
+    const courierBaseName = isAir
+      ? `Priority Air (${shortZone})`
+      : `Standard Surface (${shortZone})`;
+    const chosenFreight = isAir ? expressFreight : surfaceFreight;
+    const airMin = Math.max(1, zoneRule.minDays - 1);
+    const airMax = Math.max(airMin, zoneRule.maxDays - 1);
+    const estimatedDeliveryLabel = isAir
+      ? `${airMin}–${airMax} business days`
+      : `${zoneRule.minDays}–${zoneRule.maxDays} business days`;
+
+    const thresholdBasis = settings.freeShippingEvaluatesAfterDiscount
+      ? discountedSubtotal
+      : productSubtotal;
+    const qualifiesForFreeShipping =
+      productSubtotal > 0 && thresholdBasis >= settings.freeShippingThreshold;
+    const shippingCharge = qualifiesForFreeShipping ? 0 : chosenFreight;
+    const finalTotal = Math.max(0, discountedSubtotal + shippingCharge);
+    const orderNumber = `#DM-${Math.floor(1000 + Math.random() * 9000)}`;
+    const nowIso = new Date().toISOString();
+
+    const orderDoc: Record<string, unknown> = {
+      id: orderId,
+      orderNumber,
+      userId: uid,
+      email,
+      phone,
+      address: {
+        firstName,
+        lastName,
+        address: streetAddress,
+        apartment,
+        city,
+        state,
+        postal,
+      },
+      items: orderItems,
+      paymentMethod: "prepaid",
+      paymentOption,
+      paymentStatus: "Pending Payment",
+      orderStatus: "awaiting_payment",
+      stockDeducted: false,
+      courierId,
+      courierName: qualifiesForFreeShipping
+        ? `Free Shipping (${courierBaseName})`
+        : courierBaseName,
+      rateSource: qualifiesForFreeShipping ? "free_shipping" : "rule_estimate",
+      zone,
+      zoneLabel: zoneRule.label,
+      weightBreakdown,
+      productSubtotal,
+      discountCode,
+      discountAmount,
+      shippingCharge,
+      codFee: 0,
+      finalTotal,
+      estimatedDeliveryLabel,
+      deliveryStatus: "Order Placed",
+      trackingNumber: "",
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    tx.set(orderRef, orderDoc);
+    return {
+      duplicate: false,
+      orderData: {
+        ...orderDoc,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    };
+  });
+
+  return {
+    duplicate: txResult.duplicate,
+    order: txResult.orderData,
+  };
+}
+
