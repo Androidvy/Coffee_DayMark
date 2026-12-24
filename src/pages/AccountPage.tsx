@@ -42,6 +42,19 @@ import {
   buildInvalidSessionLoginUrl,
   classifyInvalidAuthError,
 } from "../utils/authSession";
+import {
+  canRetryOrderPayment,
+  getOrderLifecycleInfo,
+} from "../utils/orderStatus";
+import {
+  checkRazorpayPaymentStatusApi,
+  saveLastPaymentSession,
+  savePendingVerificationSession,
+} from "../services/paymentStore";
+import {
+  openRazorpayRetryPaymentFlow,
+  type RazorpayFlowError,
+} from "../services/razorpayClient";
 
 type AccountTab = "orders" | "addresses" | "profile";
 type OrderFilter = "all" | "active" | "delivered";
@@ -104,67 +117,66 @@ function getStatusTone(status: DeliveryStatus): { className: string; icon: typeo
 }
 
 function getOrderDisplayState(order: AdminOrderRecord): {
+  kind: ReturnType<typeof getOrderLifecycleInfo>["kind"];
   isConfirmed: boolean;
   isUnpaidOrFailed: boolean;
+  canRetry: boolean;
   label: string;
   note?: string;
   className: string;
   icon: typeof CheckCircle2;
   colorClass: string;
 } {
-  if (order.paymentStatus === "Payment Failed") {
+  const info = getOrderLifecycleInfo(order);
+  const canRetry = canRetryOrderPayment(order);
+
+  if (info.kind === "failed" || info.kind === "cancelled") {
     return {
+      kind: info.kind,
       isConfirmed: false,
       isUnpaidOrFailed: true,
-      label: "Payment Failed — Not Placed",
-      note: "Payment was not completed. No stock was reserved and this order was not placed. If any amount was debited, Razorpay refunds it automatically within 5–7 working days.",
+      canRetry,
+      label: info.label,
+      note: info.customerNote,
       className: "is-placed",
       icon: AlertCircle,
       colorClass: "text-red-700",
     };
   }
-  if (order.orderStatus === "cancelled") {
+  if (info.kind === "expired" || info.kind === "awaiting_payment") {
     return {
+      kind: info.kind,
       isConfirmed: false,
       isUnpaidOrFailed: true,
-      label: "Cancelled — Not Placed",
-      note: "This order was cancelled and no stock was reserved.",
-      className: "is-placed",
-      icon: AlertCircle,
-      colorClass: "text-red-700",
-    };
-  }
-  if (
-    order.paymentMethod === "prepaid" &&
-    (order.orderStatus === "awaiting_payment" || order.paymentStatus === "Pending Payment")
-  ) {
-    return {
-      isConfirmed: false,
-      isUnpaidOrFailed: true,
-      label: "Awaiting Payment",
-      note: "Payment has not been confirmed yet. No stock has been deducted and this order is not placed until payment succeeds.",
+      canRetry,
+      label: info.label,
+      note: info.customerNote,
       className: "is-placed",
       icon: Clock,
       colorClass: "text-amber-700",
     };
   }
-  if (order.orderStatus === "refund_required" || order.paymentStatus === "Refund Required") {
+  if (info.kind === "refund_required") {
     return {
+      kind: info.kind,
       isConfirmed: false,
       isUnpaidOrFailed: false,
-      label: "Refund Required",
-      note: "Payment was received, but an item became unavailable. A refund has been queued.",
+      canRetry: false,
+      label: info.label,
+      note: info.customerNote,
       className: "is-placed",
       icon: AlertCircle,
       colorClass: "text-amber-700",
     };
   }
-  if (order.orderStatus === "refunded" || order.paymentStatus === "Refunded") {
+  if (info.kind === "refunded") {
     return {
+      kind: info.kind,
       isConfirmed: false,
       isUnpaidOrFailed: false,
-      label: "Refunded",
-      note: "This order has been refunded.",
+      canRetry: false,
+      label: info.label,
+      note: info.customerNote,
       className: "is-delivered",
       icon: CheckCircle2,
       colorClass: "",
@@ -172,9 +184,11 @@ function getOrderDisplayState(order: AdminOrderRecord): {
   }
   const tone = getStatusTone(order.deliveryStatus);
   return {
+    kind: info.kind,
     isConfirmed: true,
     isUnpaidOrFailed: false,
-    label: order.deliveryStatus,
+    canRetry: false,
+    label: info.label,
     className: tone.className,
     icon: tone.icon,
     colorClass: "",
@@ -289,9 +303,25 @@ export function AccountPage() {
 
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<AdminOrderRecord | null>(null);
+  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
+  const [checkingOrderId, setCheckingOrderId] = useState<string | null>(null);
+  const [orderActionError, setOrderActionError] = useState<{ orderId: string; message: string } | null>(null);
+  const retryingOrderRef = useRef<string | null>(null);
   const [showVerifiedBanner, setShowVerifiedBanner] = useState(false);
   const wasUnverifiedRef = useRef<boolean | null>(null);
   const autoVerifyBusyRef = useRef(false);
+
+  // Reset retry button lock if the customer returns from Razorpay via browser Back (bfcache)
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        retryingOrderRef.current = null;
+        setRetryingOrderId(null);
+      }
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
 
   const [profForm, setProfForm] = useState({
     displayName: "",
@@ -697,6 +727,208 @@ export function AccountPage() {
       setBusyAddrId(null);
     }
   };
+
+  const buildItemSnapshots = useCallback(
+    (order: AdminOrderRecord) =>
+      order.items.map((item) => {
+        const prod = productMap.get(item.id);
+        return {
+          id: item.id,
+          name: item.name,
+          qty: item.qty,
+          unitPrice: item.unitPrice,
+          image: prod?.image,
+          bg: prod?.bg,
+        };
+      }),
+    [productMap]
+  );
+
+  const handleRetryPayment = useCallback(
+    async (order: AdminOrderRecord) => {
+      if (!user) {
+        showToast("Please sign in to retry your payment.");
+        return;
+      }
+      if (retryingOrderRef.current) return;
+      retryingOrderRef.current = order.id;
+      setRetryingOrderId(order.id);
+      setOrderActionError(null);
+
+      const paymentOption: "upi" | "card" = order.paymentOption === "card" ? "card" : "upi";
+      const customerName =
+        `${order.address?.firstName || ""} ${order.address?.lastName || ""}`.trim() ||
+        profile?.displayName ||
+        user.displayName ||
+        "DAYMARK Customer";
+      const itemsSnapshot = buildItemSnapshots(order);
+
+      try {
+        const idToken = await user.getIdToken();
+        await openRazorpayRetryPaymentFlow({
+          idToken,
+          orderId: order.id,
+          paymentOption,
+          customerName,
+          customerEmail: order.email || user.email || "",
+          customerPhone: order.phone || profile?.phone || "",
+          description: `Retry payment for ${order.orderNumber}`,
+          timeoutSeconds: 300,
+          onPaymentSubmitted: async (info) => {
+            saveLastPaymentSession({
+              attemptId: info.attemptId,
+              orderId: order.id,
+              items: itemsSnapshot,
+              email: order.email || user.email || undefined,
+            });
+            savePendingVerificationSession({
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              attemptId: info.attemptId,
+              razorpayOrderId: info.razorpayOrderId,
+              razorpayPaymentId: info.razorpayPaymentId,
+              razorpaySignature: info.razorpaySignature,
+              expectedAmountInPaise: info.expectedAmountInPaise,
+              amountInRupees: Math.round(info.expectedAmountInPaise) / 100,
+              mode: info.mode,
+              paymentOption: info.paymentOption,
+              email: order.email || user.email || undefined,
+              items: itemsSnapshot,
+              createdAt: new Date().toISOString(),
+            });
+            setSelectedOrder(null);
+            navigate(
+              `/payment-verification?order=${encodeURIComponent(order.id)}&attempt=${encodeURIComponent(info.attemptId)}`
+            );
+          },
+          onPaymentFailedEvent: async (info) => {
+            if (info.paymentId) {
+              saveLastPaymentSession({
+                attemptId: info.attemptId,
+                orderId: order.id,
+                items: itemsSnapshot,
+                email: order.email || user.email || undefined,
+              });
+              savePendingVerificationSession({
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                attemptId: info.attemptId,
+                razorpayOrderId: info.razorpayOrderId,
+                razorpayPaymentId: info.paymentId,
+                expectedAmountInPaise: info.expectedAmountInPaise,
+                amountInRupees: Math.round(info.expectedAmountInPaise) / 100,
+                mode: info.mode,
+                paymentOption: info.paymentOption,
+                email: order.email || user.email || undefined,
+                items: itemsSnapshot,
+                failureHint: info.failureReason,
+                failureCodeHint: info.failureCode,
+                createdAt: new Date().toISOString(),
+              });
+              setSelectedOrder(null);
+              navigate(
+                `/payment-verification?order=${encodeURIComponent(order.id)}&attempt=${encodeURIComponent(info.attemptId)}`
+              );
+              return;
+            }
+            setOrderActionError({ orderId: order.id, message: info.failureReason });
+          },
+        });
+      } catch (err) {
+        const flowErr = err as RazorpayFlowError;
+        if (flowErr?.retryCode === "ALREADY_PAID") {
+          showToast("Payment already confirmed! Opening your order confirmation.");
+          setSelectedOrder(null);
+          navigate(`/order-confirmation?order=${encodeURIComponent(order.id)}`);
+          return;
+        }
+        if (flowErr?.retryCode === "PAYMENT_IN_PROGRESS") {
+          const msg =
+            flowErr.message ||
+            "A payment attempt is already processing with Razorpay. Please check status before retrying.";
+          setOrderActionError({ orderId: order.id, message: msg });
+          if (flowErr.razorpayOrderId && flowErr.attemptId) {
+            savePendingVerificationSession({
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              attemptId: flowErr.attemptId,
+              razorpayOrderId: flowErr.razorpayOrderId,
+              razorpayPaymentId: flowErr.paymentId,
+              expectedAmountInPaise: Math.round((Number(order.finalTotal) || 0) * 100),
+              amountInRupees: Number(order.finalTotal) || 0,
+              mode: order.razorpayMode === "live" ? "live" : "test",
+              paymentOption,
+              email: order.email || user.email || undefined,
+              items: itemsSnapshot,
+              createdAt: new Date().toISOString(),
+            });
+            setSelectedOrder(null);
+            navigate(
+              `/payment-verification?order=${encodeURIComponent(order.id)}&attempt=${encodeURIComponent(flowErr.attemptId)}`
+            );
+            return;
+          }
+          showToast(msg);
+          return;
+        }
+        if (flowErr?.paymentState === "cancelled") {
+          showToast("Payment window closed. You can retry anytime from My Orders.");
+          return;
+        }
+        const msg = getUserFriendlyError(
+          err,
+          "Could not start retry payment right now. Please try again."
+        );
+        setOrderActionError({ orderId: order.id, message: msg });
+        showToast(msg);
+      } finally {
+        retryingOrderRef.current = null;
+        setRetryingOrderId(null);
+      }
+    },
+    [buildItemSnapshots, navigate, profile, showToast, user]
+  );
+
+  const handleCheckOrderStatus = useCallback(
+    async (order: AdminOrderRecord) => {
+      if (!user) return;
+      if (!order.razorpayOrderId && !order.razorpayPaymentId) {
+        showToast("No Razorpay attempt found yet. You can safely retry payment.");
+        return;
+      }
+      setCheckingOrderId(order.id);
+      setOrderActionError(null);
+      try {
+        const idToken = await user.getIdToken();
+        const result = await checkRazorpayPaymentStatusApi(idToken, {
+          paymentId: order.razorpayPaymentId,
+          razorpayOrderId: order.razorpayOrderId,
+        });
+        if (result.verified && result.status === "Success") {
+          showToast("Payment verified! Opening your order confirmation.");
+          setSelectedOrder(null);
+          navigate(`/order-confirmation?order=${encodeURIComponent(order.id)}`);
+          return;
+        }
+        if (result.status === "Failed") {
+          showToast("Razorpay confirmed this payment failed. You can safely retry.");
+          return;
+        }
+        showToast(
+          result.expired
+            ? "Payment window expired with no completed payment. You can retry safely."
+            : "Payment is still processing with Razorpay. Check back shortly."
+        );
+      } catch (err) {
+        const msg = getUserFriendlyError(err, "Could not check payment status right now.");
+        setOrderActionError({ orderId: order.id, message: msg });
+        showToast(msg);
+      } finally {
+        setCheckingOrderId(null);
+      }
+    },
+    [navigate, showToast, user]
+  );
 
   const confirmedOrders = useMemo(
     () => orders.filter((o) => getOrderDisplayState(o).isConfirmed),
@@ -1217,10 +1449,28 @@ export function AccountPage() {
                             </div>
 
                             {displayState.isConfirmed ? (
-                              <OrderProgressTimeline status={order.deliveryStatus} />
+                              <>
+                                {order.paymentStatus === "Paid" && (
+                                  <p className="mt-2 mb-0 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                                    <ShieldCheck size={14} aria-hidden="true" />
+                                    <span>Payment Successful</span>
+                                  </p>
+                                )}
+                                <OrderProgressTimeline status={order.deliveryStatus} />
+                              </>
                             ) : (
-                              <div className="mt-3 rounded-lg border border-black/10 bg-black/[0.025] px-3.5 py-2.5 text-sm text-[#4a4036]">
-                                {displayState.note}
+                              <div className="mt-3 space-y-2">
+                                <div className="rounded-lg border border-black/10 bg-black/[0.025] px-3.5 py-2.5 text-sm text-[#4a4036]">
+                                  {displayState.note}
+                                </div>
+                                {orderActionError?.orderId === order.id && (
+                                  <div
+                                    role="alert"
+                                    className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-sm text-red-800"
+                                  >
+                                    {orderActionError.message}
+                                  </div>
+                                )}
                               </div>
                             )}
 
@@ -1242,11 +1492,44 @@ export function AccountPage() {
                                   <span>{displayState.label}</span>
                                 )}
                               </p>
-                              <div className="flex items-center gap-2">
-                                {displayState.isUnpaidOrFailed && (
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                {displayState.canRetry && (
                                   <button
                                     type="button"
                                     className="acct-btn acct-btn-primary whitespace-nowrap shrink-0"
+                                    disabled={retryingOrderId === order.id}
+                                    onClick={() => void handleRetryPayment(order)}
+                                  >
+                                    {retryingOrderId === order.id && (
+                                      <RefreshCw size={14} className="animate-spin" aria-hidden="true" />
+                                    )}
+                                    <span>
+                                      {retryingOrderId === order.id ? "Starting…" : "Retry Payment"}
+                                    </span>
+                                  </button>
+                                )}
+                                {(displayState.kind === "awaiting_payment" || displayState.kind === "expired") &&
+                                  (order.razorpayOrderId || order.razorpayPaymentId) && (
+                                    <button
+                                      type="button"
+                                      className="acct-btn acct-btn-outline whitespace-nowrap shrink-0"
+                                      disabled={checkingOrderId === order.id}
+                                      onClick={() => void handleCheckOrderStatus(order)}
+                                    >
+                                      <RefreshCw
+                                        size={14}
+                                        className={checkingOrderId === order.id ? "animate-spin" : ""}
+                                        aria-hidden="true"
+                                      />
+                                      <span>
+                                        {checkingOrderId === order.id ? "Checking…" : "Check Status"}
+                                      </span>
+                                    </button>
+                                  )}
+                                {displayState.isUnpaidOrFailed && (
+                                  <button
+                                    type="button"
+                                    className="acct-btn acct-btn-outline whitespace-nowrap shrink-0"
                                     onClick={() => navigate("/cart")}
                                   >
                                     <span>Return to bag</span>
@@ -1837,6 +2120,12 @@ export function AccountPage() {
                 {getOrderDisplayState(selectedOrder).isConfirmed ? (
                   <>
                     <h3 className="acct-modal-subhead">Delivery tracking</h3>
+                    {selectedOrder.paymentStatus === "Paid" && (
+                      <p className="mb-3 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        <span>Payment Successful</span>
+                      </p>
+                    )}
                     <OrderProgressTimeline status={selectedOrder.deliveryStatus} compact />
                     <p className="acct-order-shipping mt-3">
                       <span>{selectedOrder.courierName || "Standard Courier"}</span>
@@ -1859,6 +2148,14 @@ export function AccountPage() {
                       </strong>
                       {getOrderDisplayState(selectedOrder).note}
                     </div>
+                    {orderActionError?.orderId === selectedOrder.id && (
+                      <div
+                        role="alert"
+                        className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-sm text-red-800"
+                      >
+                        {orderActionError.message}
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -1973,10 +2270,44 @@ export function AccountPage() {
               </div>
             </div>
 
-            <div className="acct-modal-foot">
+            <div className="acct-modal-foot flex flex-wrap items-center justify-end gap-2">
+              {canRetryOrderPayment(selectedOrder) && (
+                <button
+                  type="button"
+                  className="acct-btn acct-btn-primary whitespace-nowrap shrink-0"
+                  disabled={retryingOrderId === selectedOrder.id}
+                  onClick={() => void handleRetryPayment(selectedOrder)}
+                >
+                  {retryingOrderId === selectedOrder.id && (
+                    <RefreshCw size={14} className="animate-spin" aria-hidden="true" />
+                  )}
+                  <span>
+                    {retryingOrderId === selectedOrder.id ? "Starting…" : "Retry Payment"}
+                  </span>
+                </button>
+              )}
+              {(getOrderDisplayState(selectedOrder).kind === "awaiting_payment" ||
+                getOrderDisplayState(selectedOrder).kind === "expired") &&
+                (selectedOrder.razorpayOrderId || selectedOrder.razorpayPaymentId) && (
+                  <button
+                    type="button"
+                    className="acct-btn acct-btn-outline whitespace-nowrap shrink-0"
+                    disabled={checkingOrderId === selectedOrder.id}
+                    onClick={() => void handleCheckOrderStatus(selectedOrder)}
+                  >
+                    <RefreshCw
+                      size={14}
+                      className={checkingOrderId === selectedOrder.id ? "animate-spin" : ""}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {checkingOrderId === selectedOrder.id ? "Checking…" : "Check Status"}
+                    </span>
+                  </button>
+                )}
               <button
                 type="button"
-                className="acct-btn acct-btn-primary whitespace-nowrap shrink-0"
+                className={`acct-btn ${canRetryOrderPayment(selectedOrder) ? "acct-btn-outline" : "acct-btn-primary"} whitespace-nowrap shrink-0`}
                 onClick={() => setSelectedOrder(null)}
               >
                 Done

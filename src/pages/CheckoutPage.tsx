@@ -206,6 +206,19 @@ export function CheckoutPage() {
     };
   }, []);
 
+  // Reset checkout locks cleanly if customer returns via browser Back button (bfcache)
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        submitLockRef.current = false;
+        setSubmitting(false);
+        setSubmitStage("idle");
+      }
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
+
   const attemptRecoverPendingPayment = async (
     record: PendingPaymentRecoveryRecord,
     manual = false
@@ -763,6 +776,7 @@ export function CheckoutPage() {
           description: `${itemCount} DAYMARK coffee item${itemCount === 1 ? "" : "s"} (${pendingOrderNumber})`,
           orderId: pendingOrderId,
           orderNumber: pendingOrderNumber,
+          timeoutSeconds: 300,
           callbacks: {
             onAttemptCreated: async ({ razorpayOrderId, amountInRupees, mode, method }) => {
               const recoveryDraft: PendingPaymentRecoveryRecord = {
@@ -821,6 +835,16 @@ export function CheckoutPage() {
               // If Razorpay issued a payment ID, let the dedicated /payment-verification
               // endpoint confirm the true gateway status before marking the order failed.
               if (paymentId && rawGatewayStatus !== "cancelled") {
+                return;
+              }
+              // On browser Back / modal dismiss without a payment ID, never falsely mark
+              // the order Paid or Failed — leave it Awaiting Payment so the customer can
+              // retry from Checkout or My Orders and late webhooks can still confirm it.
+              if (rawGatewayStatus === "cancelled") {
+                await recordClientPaymentAttemptFailed(attemptId, {
+                  failureReason,
+                  failureCode,
+                });
                 return;
               }
               clearPendingPaymentRecovery(authCheck.user.uid);

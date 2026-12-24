@@ -5,16 +5,22 @@ import type {
   PaymentStatus,
 } from "../../shared/shippingTypes";
 
+export const PAYMENT_EXPIRY_WINDOW_MS = 15 * 60 * 1000;
+
 export interface OrderStateInput {
   paymentMethod?: PaymentMethod;
   paymentStatus?: PaymentStatus;
   orderStatus?: OrderLifecycleStatus;
   deliveryStatus: DeliveryStatus;
+  stockDeducted?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export type OrderStateKind =
   | "failed"
   | "cancelled"
+  | "expired"
   | "awaiting_payment"
   | "refund_required"
   | "refunded"
@@ -32,24 +38,73 @@ export interface OrderDisplayInfo {
   adminNote?: string;
 }
 
+function parseTimestampMs(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Returns true strictly as a display & retry-eligibility signal when a prepaid
+ * draft has remained unpaid past the payment window (15 minutes).
+ * Never mutates Firestore or treats a browser timeout as Paid or Failed.
+ */
+export function isPrepaidPaymentExpired(order: OrderStateInput, nowMs = Date.now()): boolean {
+  if (order.paymentMethod !== "prepaid") return false;
+  if (order.orderStatus !== "awaiting_payment" && order.paymentStatus !== "Pending Payment") {
+    return false;
+  }
+  if (order.orderStatus === "confirmed" || order.paymentStatus === "Paid") return false;
+  if (order.paymentStatus === "Payment Failed" || order.orderStatus === "cancelled") return false;
+  if (order.orderStatus === "refund_required" || order.orderStatus === "refunded") return false;
+
+  const lastActivityMs = Math.max(parseTimestampMs(order.updatedAt), parseTimestampMs(order.createdAt));
+  if (!lastActivityMs) return false;
+  return nowMs - lastActivityMs >= PAYMENT_EXPIRY_WINDOW_MS;
+}
+
+/**
+ * Returns true when a customer can safely click "Retry Payment" on an existing
+ * prepaid order (without creating a duplicate order or deducting stock early).
+ */
+export function canRetryOrderPayment(order: OrderStateInput): boolean {
+  if (order.paymentMethod !== "prepaid") return false;
+  if (order.stockDeducted === true) return false;
+  if (order.orderStatus === "confirmed" || order.paymentStatus === "Paid") return false;
+  if (
+    order.orderStatus === "refund_required" ||
+    order.paymentStatus === "Refund Required" ||
+    order.orderStatus === "refunded" ||
+    order.paymentStatus === "Refunded"
+  ) {
+    return false;
+  }
+  return (
+    order.orderStatus === "awaiting_payment" ||
+    order.paymentStatus === "Pending Payment" ||
+    order.paymentStatus === "Payment Failed" ||
+    order.orderStatus === "cancelled"
+  );
+}
+
 /**
  * Single source of truth for interpreting order confirmation, payment, and
  * fulfillment status across Customer Account, Admin Dashboard, KPIs, and Orders Modal.
- * Never treats a draft, unpaid, failed, cancelled, or refunded order as "Order Placed"
- * or counts it toward revenue.
+ * Never treats a draft, unpaid, expired, failed, cancelled, or refunded order as
+ * "Order Placed" or counts it toward revenue.
  */
-export function getOrderLifecycleInfo(order: OrderStateInput): OrderDisplayInfo {
+export function getOrderLifecycleInfo(order: OrderStateInput, nowMs = Date.now()): OrderDisplayInfo {
   if (order.paymentStatus === "Payment Failed") {
     return {
       kind: "failed",
       isConfirmed: false,
       isFailedOrCancelled: true,
       isUnpaidOrFailed: true,
-      label: "Payment Failed — Not Placed",
+      label: "Payment Failed",
       adminLabel: "Payment Failed",
       adminBadgeClass: "is-alert",
       customerNote:
-        "Payment was not completed. No stock was reserved and this order was not placed. If any amount was debited, Razorpay refunds it automatically within 5–7 working days.",
+        "Payment was not completed. No stock was reserved and this order was not placed. If any amount was debited, Razorpay refunds it automatically within 5–7 working days. You can safely retry payment below.",
       adminNote:
         "Payment failed at Razorpay. No order was confirmed, no stock was deducted, no confirmation email was sent, and this amount is excluded from revenue.",
     };
@@ -61,10 +116,11 @@ export function getOrderLifecycleInfo(order: OrderStateInput): OrderDisplayInfo 
       isConfirmed: false,
       isFailedOrCancelled: true,
       isUnpaidOrFailed: true,
-      label: "Cancelled — Not Placed",
+      label: "Cancelled",
       adminLabel: "Cancelled",
       adminBadgeClass: "is-alert",
-      customerNote: "This order was cancelled and no stock was reserved.",
+      customerNote:
+        "This order was cancelled and no stock was reserved. You can retry payment if items are still in stock.",
       adminNote:
         "This order is cancelled. No stock was deducted and it is excluded from revenue.",
     };
@@ -74,6 +130,22 @@ export function getOrderLifecycleInfo(order: OrderStateInput): OrderDisplayInfo 
     order.paymentMethod === "prepaid" &&
     (order.orderStatus === "awaiting_payment" || order.paymentStatus === "Pending Payment")
   ) {
+    if (isPrepaidPaymentExpired(order, nowMs)) {
+      return {
+        kind: "expired",
+        isConfirmed: false,
+        isFailedOrCancelled: false,
+        isUnpaidOrFailed: true,
+        label: "Payment Expired",
+        adminLabel: "Payment Expired",
+        adminBadgeClass: "is-amber",
+        customerNote:
+          "The payment window expired before confirmation. No stock has been deducted. Check status if you already paid, or retry payment safely without creating a duplicate order.",
+        adminNote:
+          "Prepaid draft stayed unpaid past the 15-minute payment window. Stock has not been deducted and this amount is excluded from revenue. Late webhooks or customer retry can still confirm it safely.",
+      };
+    }
+
     return {
       kind: "awaiting_payment",
       isConfirmed: false,
@@ -83,7 +155,7 @@ export function getOrderLifecycleInfo(order: OrderStateInput): OrderDisplayInfo 
       adminLabel: "Awaiting Payment",
       adminBadgeClass: "is-amber",
       customerNote:
-        "Payment has not been confirmed yet. No stock has been deducted and this order is not placed until payment succeeds.",
+        "Payment has not been confirmed yet. If you left the Razorpay window or already paid via UPI, check status below or retry payment safely. No stock has been deducted.",
       adminNote:
         "Prepaid draft awaiting verified payment from Razorpay. Stock has not been deducted and this amount is excluded from revenue.",
     };

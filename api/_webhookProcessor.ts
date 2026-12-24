@@ -494,6 +494,19 @@ export async function processVerifiedWebhookWithAdmin(
     });
     const paymentAttemptId = await resolvePaymentAttemptDocId(db, paymentId, razorpayOrderId);
 
+    // Verify if this razorpayOrderId belongs to an earlier retry attempt linked to matchedOrderId
+    let razorpayOrderBelongsToMatchedOrder = false;
+    if (matchedOrderId && razorpayOrderId && RZP_ORDER_ID_RE.test(razorpayOrderId)) {
+      const priorAttemptSnap = await db
+        .collection("payments")
+        .where("razorpayOrderId", "==", razorpayOrderId)
+        .limit(5)
+        .get();
+      razorpayOrderBelongsToMatchedOrder = priorAttemptSnap.docs.some(
+        (d) => String(d.data()?.orderId || "").trim() === matchedOrderId
+      );
+    }
+
     // Unlinked payment (order doc doesn't exist yet): record verified attempt for Admin Recovery
     if (!matchedOrderId) {
       if (paymentAttemptId) {
@@ -659,6 +672,14 @@ export async function processVerifiedWebhookWithAdmin(
           failureReason: clampText(p.error_description || p.error_reason || "Payment failed at gateway.", 300),
           failureCode: clampText(p.error_code || "payment_failed", 64),
         });
+        const isStaleAttemptFailure =
+          existingOrderStatus === "awaiting_payment" &&
+          Boolean(existingRzpOrderId) &&
+          Boolean(razorpayOrderId) &&
+          existingRzpOrderId !== razorpayOrderId;
+        if (isStaleAttemptFailure) {
+          return { outcome: "failed_stale_attempt_ignored", orderData: order };
+        }
         if (existingOrderStatus !== "confirmed" && existingPaymentStatus !== "Paid") {
           tx.update(orderRef, {
             paymentStatus: "Payment Failed",
@@ -686,7 +707,7 @@ export async function processVerifiedWebhookWithAdmin(
         return { outcome: "still_pending", orderData: order };
       }
 
-      // Case C: Validate IDs & order match
+      // Case C: Validate IDs & order match (allow late capture from an earlier attempt linked to this exact order)
       if (!RZP_PAYMENT_ID_RE.test(paymentId)) {
         return { outcome: "rejected_invalid_payment_id", orderData: order };
       }
@@ -694,7 +715,8 @@ export async function processVerifiedWebhookWithAdmin(
         existingRzpOrderId &&
         razorpayOrderId &&
         existingRzpOrderId !== razorpayOrderId &&
-        existingOrderStatus !== "confirmed"
+        existingOrderStatus !== "confirmed" &&
+        !razorpayOrderBelongsToMatchedOrder
       ) {
         return { outcome: "rejected_order_mismatch", orderData: order };
       }

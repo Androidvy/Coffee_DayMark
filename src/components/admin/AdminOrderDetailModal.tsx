@@ -159,6 +159,7 @@ export function AdminOrderDetailModal({
           {/* Payment / Recovery / Duplicate / Refund Notices */}
           {(lifecycle.kind === "failed" ||
             lifecycle.kind === "cancelled" ||
+            lifecycle.kind === "expired" ||
             lifecycle.kind === "awaiting_payment" ||
             order.recoveredFromPayment ||
             (order.duplicatePaymentIds && order.duplicatePaymentIds.length > 0) ||
@@ -176,11 +177,16 @@ export function AdminOrderDetailModal({
                 </div>
               )}
 
-              {lifecycle.kind === "awaiting_payment" && (
+              {(lifecycle.kind === "awaiting_payment" || lifecycle.kind === "expired") && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 flex items-start gap-2">
                   <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
                   <div>
-                    <strong>Awaiting Payment Confirmation.</strong> Stock has{" "}
+                    <strong>
+                      {lifecycle.kind === "expired"
+                        ? "Payment Window Expired."
+                        : "Awaiting Payment Confirmation."}
+                    </strong>{" "}
+                    Stock has{" "}
                     {order.stockDeducted ? "already been deducted" : "not been deducted yet"}.
                     Excluded from revenue until verified by Razorpay.
                   </div>

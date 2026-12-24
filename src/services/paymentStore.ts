@@ -360,6 +360,7 @@ export interface GatewayStatusCheckResult {
   paymentCreatedAt?: string;
   failureReason: string;
   failureCode: string;
+  expired?: boolean;
   mode: "test" | "live";
   checkedAt: string;
 }
@@ -418,6 +419,7 @@ export async function checkRazorpayPaymentStatusApi(
     paymentCreatedAt: typeof data.paymentCreatedAt === "string" ? data.paymentCreatedAt : "",
     failureReason: sanitizePaymentFailureReason(data.failureReason),
     failureCode: clampStr(data.failureCode, 64),
+    expired: data.expired === true,
     mode: data.mode === "live" ? "live" : "test",
     checkedAt: typeof data.checkedAt === "string" ? data.checkedAt : new Date().toISOString(),
   };

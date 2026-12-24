@@ -155,21 +155,31 @@ export async function fetchRazorpayStatus(): Promise<RazorpayStatusResponse> {
 
 export interface RazorpayFlowError extends Error {
   paymentState?: "pending" | "failed" | "cancelled" | "submitted";
+  retryCode?: "ALREADY_PAID" | "PAYMENT_IN_PROGRESS" | "OUT_OF_STOCK" | "INSUFFICIENT_STOCK" | "ORDER_REFUND_STATE";
   paymentId?: string;
   razorpayOrderId?: string;
   razorpaySignature?: string;
+  attemptId?: string;
 }
 
 function createRazorpayFlowError(
   message: string,
   state: "pending" | "failed" | "cancelled" | "submitted",
-  meta?: { paymentId?: string; razorpayOrderId?: string; razorpaySignature?: string }
+  meta?: {
+    paymentId?: string;
+    razorpayOrderId?: string;
+    razorpaySignature?: string;
+    retryCode?: RazorpayFlowError["retryCode"];
+    attemptId?: string;
+  }
 ): RazorpayFlowError {
   const err = new Error(message) as RazorpayFlowError;
   err.paymentState = state;
   if (meta?.paymentId) err.paymentId = meta.paymentId;
   if (meta?.razorpayOrderId) err.razorpayOrderId = meta.razorpayOrderId;
   if (meta?.razorpaySignature) err.razorpaySignature = meta.razorpaySignature;
+  if (meta?.retryCode) err.retryCode = meta.retryCode;
+  if (meta?.attemptId) err.attemptId = meta.attemptId;
   return err;
 }
 
@@ -201,6 +211,7 @@ export async function openRazorpayPaymentFlow(params: {
   description: string;
   orderId?: string;
   orderNumber?: string;
+  timeoutSeconds?: number;
   callbacks?: RazorpayLifecycleCallbacks;
 }): Promise<VerifiedRazorpayPayment> {
   const amountInPaise = Math.round(params.amountInRupees * 100);
@@ -272,6 +283,7 @@ export async function openRazorpayPaymentFlow(params: {
       name: "DAYMARK Specialty Coffee",
       description: params.description,
       order_id: orderId,
+      timeout: params.timeoutSeconds ?? 300,
       prefill: {
         name: params.customerName,
         email: params.customerEmail,
@@ -288,17 +300,21 @@ export async function openRazorpayPaymentFlow(params: {
         ondismiss: () => {
           if (settled) return;
           settled = true;
-          const msg = "Payment was cancelled. Your details and bag are saved so you can try again.";
+          const msg = "Payment window was closed. Your order is saved as Awaiting Payment so you can retry anytime.";
           void Promise.resolve(
             params.callbacks?.onAttemptFailed?.({
               razorpayOrderId: orderId,
-              failureReason: "Payment cancelled by customer before completion.",
+              failureReason: "Payment cancelled or timed out before completion.",
               failureCode: "modal_dismissed",
               rawGatewayStatus: "cancelled",
               method: params.paymentOption === "card" ? "Card" : "UPI",
             })
           ).catch(() => undefined);
-          reject(new Error(msg));
+          reject(
+            createRazorpayFlowError(msg, "cancelled", {
+              razorpayOrderId: orderId,
+            })
+          );
         },
       },
       handler: async (response: RazorpayHandlerResponse) => {
@@ -595,6 +611,207 @@ export async function openRazorpayPaymentFlow(params: {
         razorpayOrderId: event?.error?.metadata?.order_id || orderId,
       });
       reject(failErr);
+    });
+
+    rzp.open();
+  });
+}
+
+export interface RetryRazorpayOrderResponse {
+  orderId: string;
+  daymarkOrderId: string;
+  daymarkOrderNumber: string;
+  attemptId: string;
+  attemptNumber: number;
+  amount: number;
+  currency: string;
+  keyId: string;
+  mode: "test" | "live";
+  paymentOption: "upi" | "card";
+}
+
+/**
+ * Initiates a safe Retry Payment attempt linked strictly to an existing DAYMARK
+ * order. Re-verifies ownership, prior Razorpay captures/pending attempts, and
+ * live product stock on the server before opening Checkout.
+ */
+export async function openRazorpayRetryPaymentFlow(params: {
+  idToken: string;
+  orderId: string;
+  paymentOption: "upi" | "card";
+  customerName: string;
+  customerEmail: string;
+  customerPhone?: string;
+  description: string;
+  timeoutSeconds?: number;
+  onAttemptCreated?: (created: RetryRazorpayOrderResponse) => Promise<void> | void;
+  onPaymentSubmitted: (info: {
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature: string;
+    expectedAmountInPaise: number;
+    mode: "test" | "live";
+    paymentOption: "upi" | "card";
+    attemptId: string;
+  }) => Promise<void> | void;
+  onPaymentFailedEvent?: (info: {
+    razorpayOrderId: string;
+    paymentId?: string;
+    failureReason: string;
+    failureCode: string;
+    attemptId: string;
+    expectedAmountInPaise: number;
+    mode: "test" | "live";
+    paymentOption: "upi" | "card";
+  }) => Promise<void> | void;
+  onDismissed?: (info: { razorpayOrderId: string; attemptId: string }) => Promise<void> | void;
+}): Promise<void> {
+  const [, createResp] = await Promise.all([
+    loadRazorpayScript(),
+    fetch("/api/razorpay/create-order", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.idToken}`,
+      },
+      body: JSON.stringify({
+        retry: true,
+        orderId: params.orderId,
+        paymentOption: params.paymentOption,
+      }),
+    }),
+  ]);
+
+  const data = (await createResp.json().catch(() => ({}))) as Partial<RetryRazorpayOrderResponse> & {
+    error?: string;
+    code?: RazorpayFlowError["retryCode"];
+    razorpayOrderId?: string;
+    paymentId?: string;
+    attemptId?: string;
+  };
+
+  if (!createResp.ok || !data.orderId || !data.keyId || !data.attemptId) {
+    throw createRazorpayFlowError(
+      data.error || "Unable to start retry payment right now. Please try again.",
+      data.code === "PAYMENT_IN_PROGRESS" ? "pending" : "failed",
+      {
+        retryCode: data.code,
+        razorpayOrderId: data.razorpayOrderId,
+        paymentId: data.paymentId,
+        attemptId: data.attemptId,
+      }
+    );
+  }
+
+  if (!window.Razorpay) {
+    throw new Error("Razorpay Checkout failed to initialize. Please refresh and try again.");
+  }
+
+  const created: RetryRazorpayOrderResponse = {
+    orderId: data.orderId,
+    daymarkOrderId: data.daymarkOrderId || params.orderId,
+    daymarkOrderNumber: data.daymarkOrderNumber || params.orderId,
+    attemptId: data.attemptId,
+    attemptNumber: Number(data.attemptNumber) || 1,
+    amount: Number(data.amount) || 0,
+    currency: data.currency || "INR",
+    keyId: data.keyId,
+    mode: data.mode === "live" ? "live" : "test",
+    paymentOption: data.paymentOption === "card" ? "card" : "upi",
+  };
+
+  await Promise.resolve(params.onAttemptCreated?.(created)).catch(() => undefined);
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const rzp = new window.Razorpay!({
+      key: created.keyId,
+      amount: created.amount,
+      currency: created.currency,
+      name: "DAYMARK Specialty Coffee",
+      description: params.description,
+      order_id: created.orderId,
+      timeout: params.timeoutSeconds ?? 300,
+      prefill: {
+        name: params.customerName,
+        email: params.customerEmail,
+        contact: params.customerPhone
+          ? `+91${params.customerPhone.replace(/\D/g, "").slice(-10)}`
+          : undefined,
+      },
+      notes: {
+        orderId: created.daymarkOrderId,
+        orderNumber: created.daymarkOrderNumber,
+        retryAttempt: String(created.attemptNumber),
+      },
+      theme: {
+        color: "#243A30",
+      },
+      modal: {
+        ondismiss: () => {
+          if (settled) return;
+          settled = true;
+          void Promise.resolve(
+            params.onDismissed?.({ razorpayOrderId: created.orderId, attemptId: created.attemptId })
+          ).catch(() => undefined);
+          reject(
+            createRazorpayFlowError(
+              "Payment window closed. Your order stays saved as Awaiting Payment so you can retry anytime.",
+              "cancelled",
+              { razorpayOrderId: created.orderId, attemptId: created.attemptId }
+            )
+          );
+        },
+      },
+      handler: async (response: RazorpayHandlerResponse) => {
+        if (settled) return;
+        settled = true;
+        try {
+          await Promise.resolve(
+            params.onPaymentSubmitted({
+              razorpayOrderId: response.razorpay_order_id || created.orderId,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature || "",
+              expectedAmountInPaise: created.amount,
+              mode: created.mode,
+              paymentOption: created.paymentOption,
+              attemptId: created.attemptId,
+            })
+          );
+        } catch {
+          /* redirect handles verification */
+        }
+        resolve();
+      },
+    });
+
+    rzp.on("payment.failed", (event: RazorpayFailureEvent) => {
+      if (settled) return;
+      settled = true;
+      const failMsg =
+        event?.error?.description ||
+        "Payment failed. You can try another payment method safely.";
+      const rzpPayId = event?.error?.metadata?.payment_id;
+      const rzpOrdId = event?.error?.metadata?.order_id || created.orderId;
+      void Promise.resolve(
+        params.onPaymentFailedEvent?.({
+          razorpayOrderId: rzpOrdId,
+          paymentId: rzpPayId,
+          failureReason: failMsg,
+          failureCode: event?.error?.code || event?.error?.reason || "payment_failed",
+          attemptId: created.attemptId,
+          expectedAmountInPaise: created.amount,
+          mode: created.mode,
+          paymentOption: created.paymentOption,
+        })
+      ).catch(() => undefined);
+      reject(
+        createRazorpayFlowError(failMsg, "failed", {
+          paymentId: rzpPayId,
+          razorpayOrderId: rzpOrdId,
+          attemptId: created.attemptId,
+        })
+      );
     });
 
     rzp.open();

@@ -208,6 +208,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     | "all"
     | "confirmed"
     | "awaiting_payment"
+    | "expired"
     | "failed"
     | "cancelled"
     | "refund_required"
@@ -502,6 +503,9 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     const awaitingOrdersCount = orders.filter(
       (o) => getOrderLifecycleInfo(o).kind === "awaiting_payment"
     ).length;
+    const expiredOrdersCount = orders.filter(
+      (o) => getOrderLifecycleInfo(o).kind === "expired"
+    ).length;
     const revenue = confirmedOrders.reduce((sum, o) => sum + (o.finalTotal || 0), 0);
     const avgOrder =
       confirmedOrders.length > 0 ? Math.round(revenue / confirmedOrders.length) : 0;
@@ -515,6 +519,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       orderCount: confirmedOrders.length,
       failedOrdersCount,
       awaitingOrdersCount,
+      expiredOrdersCount,
       pendingOrders,
       revenue,
       avgOrder,
@@ -542,6 +547,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
         if (orderFilter === "failed" && info.kind !== "failed") return false;
         if (orderFilter === "cancelled" && info.kind !== "cancelled") return false;
         if (orderFilter === "awaiting_payment" && info.kind !== "awaiting_payment") return false;
+        if (orderFilter === "expired" && info.kind !== "expired") return false;
         if (orderFilter === "refund_required" && info.kind !== "refund_required") return false;
         if (orderFilter === "refunded" && info.kind !== "refunded") return false;
         if (
@@ -2605,6 +2611,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                           | "all"
                           | "confirmed"
                           | "awaiting_payment"
+                          | "expired"
                           | "failed"
                           | "cancelled"
                           | "refund_required"
@@ -2616,6 +2623,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                     <option value="all">All records ({orders.length})</option>
                     <option value="confirmed">Confirmed ({stats.orderCount})</option>
                     <option value="awaiting_payment">Awaiting Payment ({stats.awaitingOrdersCount})</option>
+                    <option value="expired">Payment Expired ({stats.expiredOrdersCount})</option>
                     <option value="failed">Payment Failed ({stats.failedOrdersCount})</option>
                     <option value="cancelled">Cancelled</option>
                     <option value="refund_required">Refund Required</option>

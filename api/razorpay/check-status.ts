@@ -138,16 +138,23 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           notes?: Record<string, unknown>;
           amount?: number;
           status?: string;
+          created_at?: number;
         };
         const noteUid = typeof orderData.notes?.userId === "string" ? orderData.notes.userId : "";
         if (noteUid && noteUid !== caller.uid && !isBootstrapAdmin) {
           sendJson(res, 403, { error: "You do not have permission to inspect this payment." });
           return;
         }
+        const orderAgeMs =
+          typeof orderData.created_at === "number" && Number.isFinite(orderData.created_at)
+            ? Date.now() - orderData.created_at * 1000
+            : 0;
+        const isExpired = orderData.status !== "paid" && orderAgeMs >= 15 * 60 * 1000;
         sendJson(res, 200, {
           verified: false,
           status: orderData.status === "paid" ? "Success" : "Pending",
           rawGatewayStatus: orderData.status === "paid" ? "captured" : "created",
+          expired: isExpired,
           razorpayOrderId,
           paymentId: "",
           method: "Online",

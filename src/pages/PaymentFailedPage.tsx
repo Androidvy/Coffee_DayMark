@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, Copy, Mail, ShieldCheck, XCircle } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Check, Copy, Mail, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import type { PaymentRecord } from "../../shared/paymentTypes";
 import { formatPrice } from "../data/products";
+import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import {
   subscribeCustomerOrderById,
@@ -9,14 +10,22 @@ import {
 } from "../services/firebaseStore";
 import {
   loadLastPaymentSession,
+  saveLastPaymentSession,
+  savePendingVerificationSession,
   subscribePaymentAttemptById,
 } from "../services/paymentStore";
+import {
+  openRazorpayRetryPaymentFlow,
+  type RazorpayFlowError,
+} from "../services/razorpayClient";
+import { canRetryOrderPayment } from "../utils/orderStatus";
 import { ArrowRightIcon } from "../components/Icons";
 
 const SUPPORT_EMAIL = "support@daymarkcoffee.in";
 
 export function PaymentFailedPage() {
   const { navigate, search, showToast } = useCart();
+  const { user, profile } = useAuth();
 
   const urlParams = useMemo(() => new URLSearchParams(search || ""), [search]);
   const lastSession = useMemo(() => loadLastPaymentSession(), []);
@@ -27,6 +36,20 @@ export function PaymentFailedPage() {
   const [liveOrder, setLiveOrder] = useState<AdminOrderRecord | null>(null);
   const [livePayment, setLivePayment] = useState<PaymentRecord | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retryLockRef = useRef(false);
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        retryLockRef.current = false;
+        setRetrying(false);
+      }
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
 
   useEffect(() => {
     if (!activeOrderId) return;
@@ -94,6 +117,145 @@ export function PaymentFailedPage() {
       showToast("Select and copy the reference ID shown below.");
     }
   };
+
+  const canDirectRetry = Boolean(liveOrder?.id && user && canRetryOrderPayment(liveOrder));
+
+  const handleRetryPayment = useCallback(async () => {
+    if (!liveOrder || !user) {
+      navigate("/checkout");
+      return;
+    }
+    if (retryLockRef.current) return;
+    retryLockRef.current = true;
+    setRetrying(true);
+    setRetryError(null);
+
+    const paymentOption: "upi" | "card" = liveOrder.paymentOption === "card" ? "card" : "upi";
+    const customerName =
+      `${liveOrder.address?.firstName || ""} ${liveOrder.address?.lastName || ""}`.trim() ||
+      profile?.displayName ||
+      user.displayName ||
+      "DAYMARK Customer";
+
+    try {
+      const idToken = await user.getIdToken();
+      await openRazorpayRetryPaymentFlow({
+        idToken,
+        orderId: liveOrder.id,
+        paymentOption,
+        customerName,
+        customerEmail: liveOrder.email || user.email || "",
+        customerPhone: liveOrder.phone || profile?.phone || "",
+        description: `Retry payment for ${liveOrder.orderNumber}`,
+        timeoutSeconds: 300,
+        onPaymentSubmitted: async (info) => {
+          saveLastPaymentSession({
+            attemptId: info.attemptId,
+            orderId: liveOrder.id,
+            items: lastSession?.items,
+            email: liveOrder.email || user.email || undefined,
+          });
+          savePendingVerificationSession({
+            orderId: liveOrder.id,
+            orderNumber: liveOrder.orderNumber,
+            attemptId: info.attemptId,
+            razorpayOrderId: info.razorpayOrderId,
+            razorpayPaymentId: info.razorpayPaymentId,
+            razorpaySignature: info.razorpaySignature,
+            expectedAmountInPaise: info.expectedAmountInPaise,
+            amountInRupees: Math.round(info.expectedAmountInPaise) / 100,
+            mode: info.mode,
+            paymentOption: info.paymentOption,
+            email: liveOrder.email || user.email || undefined,
+            items: lastSession?.items,
+            createdAt: new Date().toISOString(),
+          });
+          navigate(
+            `/payment-verification?order=${encodeURIComponent(liveOrder.id)}&attempt=${encodeURIComponent(info.attemptId)}`
+          );
+        },
+        onPaymentFailedEvent: async (info) => {
+          if (info.paymentId) {
+            saveLastPaymentSession({
+              attemptId: info.attemptId,
+              orderId: liveOrder.id,
+              items: lastSession?.items,
+              email: liveOrder.email || user.email || undefined,
+            });
+            savePendingVerificationSession({
+              orderId: liveOrder.id,
+              orderNumber: liveOrder.orderNumber,
+              attemptId: info.attemptId,
+              razorpayOrderId: info.razorpayOrderId,
+              razorpayPaymentId: info.paymentId,
+              expectedAmountInPaise: info.expectedAmountInPaise,
+              amountInRupees: Math.round(info.expectedAmountInPaise) / 100,
+              mode: info.mode,
+              paymentOption: info.paymentOption,
+              email: liveOrder.email || user.email || undefined,
+              items: lastSession?.items,
+              failureHint: info.failureReason,
+              failureCodeHint: info.failureCode,
+              createdAt: new Date().toISOString(),
+            });
+            navigate(
+              `/payment-verification?order=${encodeURIComponent(liveOrder.id)}&attempt=${encodeURIComponent(info.attemptId)}`
+            );
+            return;
+          }
+          setRetryError(info.failureReason);
+        },
+      });
+    } catch (err) {
+      const flowErr = err as RazorpayFlowError;
+      if (flowErr?.retryCode === "ALREADY_PAID") {
+        showToast("Payment already confirmed! Opening your order confirmation.");
+        navigate(`/order-confirmation?order=${encodeURIComponent(liveOrder.id)}`);
+        return;
+      }
+      if (flowErr?.retryCode === "PAYMENT_IN_PROGRESS") {
+        const msg =
+          flowErr.message ||
+          "A payment attempt is already processing with Razorpay. Please check My Orders shortly.";
+        setRetryError(msg);
+        if (flowErr.razorpayOrderId && flowErr.attemptId) {
+          savePendingVerificationSession({
+            orderId: liveOrder.id,
+            orderNumber: liveOrder.orderNumber,
+            attemptId: flowErr.attemptId,
+            razorpayOrderId: flowErr.razorpayOrderId,
+            razorpayPaymentId: flowErr.paymentId,
+            expectedAmountInPaise: Math.round((Number(liveOrder.finalTotal) || 0) * 100),
+            amountInRupees: Number(liveOrder.finalTotal) || 0,
+            mode: liveOrder.razorpayMode === "live" ? "live" : "test",
+            paymentOption,
+            email: liveOrder.email || user.email || undefined,
+            items: lastSession?.items,
+            createdAt: new Date().toISOString(),
+          });
+          navigate(
+            `/payment-verification?order=${encodeURIComponent(liveOrder.id)}&attempt=${encodeURIComponent(flowErr.attemptId)}`
+          );
+          return;
+        }
+        showToast(msg);
+        return;
+      }
+      if (flowErr?.paymentState === "cancelled") {
+        showToast("Payment window closed. You can retry anytime.");
+        return;
+      }
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "Unable to start retry payment right now. Please try again.";
+      setRetryError(msg);
+      showToast(msg);
+    } finally {
+      retryLockRef.current = false;
+      setRetrying(false);
+    }
+  }, [lastSession?.items, liveOrder, navigate, profile, showToast, user]);
 
   return (
     <main id="paymentFailedPage" className="ck-page-v2">
@@ -207,14 +369,44 @@ export function PaymentFailedPage() {
                 </p>
 
                 <div className="flex flex-col gap-3">
-                  <button
-                    type="button"
-                    className="btn-pill btn-pill-dark w-full"
-                    onClick={() => navigate("/checkout")}
-                  >
-                    <span>Try Payment Again</span>
-                    <ArrowRightIcon />
-                  </button>
+                  {retryError && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                    >
+                      {retryError}
+                    </div>
+                  )}
+                  {canDirectRetry ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-pill btn-pill-dark w-full"
+                        disabled={retrying}
+                        onClick={() => void handleRetryPayment()}
+                      >
+                        {retrying && <RefreshCw size={14} className="animate-spin" aria-hidden="true" />}
+                        <span>{retrying ? "Starting Retry…" : "Retry Payment"}</span>
+                        {!retrying && <ArrowRightIcon />}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-pill btn-pill-outline w-full"
+                        onClick={() => navigate("/checkout")}
+                      >
+                        <span>Edit in Checkout</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-pill btn-pill-dark w-full"
+                      onClick={() => navigate("/checkout")}
+                    >
+                      <span>Try Payment Again</span>
+                      <ArrowRightIcon />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn-pill btn-pill-outline w-full"

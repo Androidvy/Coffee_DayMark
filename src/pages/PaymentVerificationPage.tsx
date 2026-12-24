@@ -790,15 +790,26 @@ export function PaymentVerificationPage() {
                   <Mail size={15} aria-hidden="true" />
                   <span>{SUPPORT_EMAIL}</span>
                 </a>
-                <button
-                  type="button"
-                  className="btn-pill btn-pill-outline"
-                  disabled={checking}
-                  onClick={() => void runVerification(true)}
-                >
-                  <RefreshCw size={14} className={checking ? "animate-spin" : ""} aria-hidden="true" />
-                  <span>Check Now</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {attemptCount >= 5 && (
+                    <button
+                      type="button"
+                      className="btn-pill btn-pill-outline"
+                      onClick={() => navigate("/account")}
+                    >
+                      <span>Go to My Orders</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-pill btn-pill-outline"
+                    disabled={checking}
+                    onClick={() => void runVerification(true)}
+                  >
+                    <RefreshCw size={14} className={checking ? "animate-spin" : ""} aria-hidden="true" />
+                    <span>Check Now</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
