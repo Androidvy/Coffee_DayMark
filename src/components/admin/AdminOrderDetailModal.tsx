@@ -16,6 +16,9 @@ import type { DeliveryStatus, PaymentStatus } from "../../../shared/shippingType
 import { formatPrice } from "../../data/products";
 import type { AdminOrderRecord, CatalogProduct } from "../../services/firebaseStore";
 import { ResilientImage } from "../ResilientImage";
+import {
+  getOrderLifecycleInfo,
+} from "../../utils/orderStatus";
 
 const DELIVERY_STATUSES: DeliveryStatus[] = [
   "Order Placed",
@@ -97,6 +100,13 @@ export function AdminOrderDetailModal({
   };
 
   const activeStepIdx = Math.max(0, DELIVERY_STATUSES.indexOf(status));
+  const lifecycle = getOrderLifecycleInfo(order);
+  const canIssueRefund =
+    Boolean(onOpenRefund) &&
+    order.paymentMethod === "prepaid" &&
+    Boolean(order.razorpayPaymentId) &&
+    order.orderStatus !== "refunded" &&
+    (order.paymentStatus === "Paid" || order.paymentStatus === "Refund Required");
 
   return (
     <div
@@ -116,7 +126,8 @@ export function AdminOrderDetailModal({
               {order.orderNumber}
             </h2>
             <p className="admin-panel-sub mb-0">
-              Placed {formatDateTime(order.createdAt)} &middot;{" "}
+              {lifecycle.isConfirmed ? "Placed " : "Attempted "}
+              {formatDateTime(order.createdAt)} &middot;{" "}
               {order.paymentOption === "upi"
                 ? "UPI"
                 : order.paymentOption === "card"
@@ -145,20 +156,33 @@ export function AdminOrderDetailModal({
         </div>
 
         <div className="admin-modal-body">
-          {/* Recovery / Duplicate / Refund Notices */}
-          {(order.orderStatus === "awaiting_payment" ||
+          {/* Payment / Recovery / Duplicate / Refund Notices */}
+          {(lifecycle.kind === "failed" ||
+            lifecycle.kind === "cancelled" ||
+            lifecycle.kind === "awaiting_payment" ||
             order.recoveredFromPayment ||
             (order.duplicatePaymentIds && order.duplicatePaymentIds.length > 0) ||
             order.orderStatus === "refund_required" ||
             order.orderStatus === "refunded" ||
             order.refundId) && (
             <div className="space-y-2">
-              {order.orderStatus === "awaiting_payment" && (
+              {(lifecycle.kind === "failed" || lifecycle.kind === "cancelled") && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-900 flex items-start gap-2">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <div>
+                    <strong>{lifecycle.adminLabel} — Not Placed.</strong>{" "}
+                    {lifecycle.adminNote}
+                  </div>
+                </div>
+              )}
+
+              {lifecycle.kind === "awaiting_payment" && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 flex items-start gap-2">
                   <AlertTriangle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
                   <div>
                     <strong>Awaiting Payment Confirmation.</strong> Stock has{" "}
                     {order.stockDeducted ? "already been deducted" : "not been deducted yet"}.
+                    Excluded from revenue until verified by Razorpay.
                   </div>
                 </div>
               )}
@@ -206,61 +230,83 @@ export function AdminOrderDetailModal({
                       <p className="mb-0 mt-0.5 text-xs text-[#6B6558]">{order.refundReason}</p>
                     )}
                   </div>
-                  {onOpenRefund &&
-                    order.razorpayPaymentId &&
-                    order.orderStatus !== "refunded" && (
-                      <button
-                        type="button"
-                        className="acct-btn acct-btn-dark admin-pay-inline-btn"
-                        onClick={() => onOpenRefund(order)}
-                      >
-                        <RotateCcw size={13} aria-hidden="true" />
-                        <span>Issue Refund</span>
-                      </button>
-                    )}
+                  {canIssueRefund && onOpenRefund && (
+                    <button
+                      type="button"
+                      className="acct-btn acct-btn-dark admin-pay-inline-btn"
+                      onClick={() => onOpenRefund(order)}
+                    >
+                      <RotateCcw size={13} aria-hidden="true" />
+                      <span>Issue Refund</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           )}
 
-          {/* Fulfillment Progress */}
+          {/* Fulfillment Progress — hidden for failed, cancelled, unpaid, or refunded orders */}
           <div className="admin-modal-section">
-            <h3 className="admin-modal-section-title">Fulfillment Progress</h3>
-            <div className="admin-order-steps" aria-label="Order fulfillment stages">
-              {DELIVERY_STATUSES.map((step, idx) => {
-                const done = idx < activeStepIdx;
-                const current = idx === activeStepIdx;
-                return (
-                  <div
-                    key={step}
-                    className={`admin-order-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}
-                  >
-                    <span className="admin-order-step-dot" aria-hidden="true">
-                      {done ? <Check size={12} strokeWidth={2.8} /> : idx + 1}
-                    </span>
-                    <span className="admin-order-step-label">{step}</span>
-                  </div>
-                );
-              })}
-            </div>
+            <h3 className="admin-modal-section-title">
+              {lifecycle.isConfirmed ? "Fulfillment Progress" : "Order & Payment Status"}
+            </h3>
+            {lifecycle.isConfirmed ? (
+              <div className="admin-order-steps" aria-label="Order fulfillment stages">
+                {DELIVERY_STATUSES.map((step, idx) => {
+                  const done = idx < activeStepIdx;
+                  const current = idx === activeStepIdx;
+                  return (
+                    <div
+                      key={step}
+                      className={`admin-order-step${done ? " is-done" : ""}${current ? " is-current" : ""}`}
+                    >
+                      <span className="admin-order-step-dot" aria-hidden="true">
+                        {done ? <Check size={12} strokeWidth={2.8} /> : idx + 1}
+                      </span>
+                      <span className="admin-order-step-label">{step}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mb-3 rounded-lg border border-black/10 bg-[#FAF8F2] px-3.5 py-2.5 text-sm">
+                <span className={`admin-status-text ${lifecycle.adminBadgeClass}`}>
+                  {lifecycle.adminLabel}
+                </span>
+                <p className="mb-0 mt-1 text-xs text-[#6B6558]">
+                  Fulfillment steps are disabled until payment is verified and confirmed.
+                </p>
+              </div>
+            )}
 
             <div className="admin-modal-update-grid">
               <div>
                 <label className="ck-label" htmlFor="modalOrderStatus">
-                  Update status
+                  {lifecycle.isConfirmed ? "Update status" : "Order status"}
                 </label>
-                <select
-                  id="modalOrderStatus"
-                  className="ck-input"
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as DeliveryStatus)}
-                >
-                  {DELIVERY_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                {lifecycle.isConfirmed ? (
+                  <select
+                    id="modalOrderStatus"
+                    className="ck-input"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value as DeliveryStatus)}
+                  >
+                    {DELIVERY_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id="modalOrderStatus"
+                    type="text"
+                    className="ck-input opacity-75"
+                    value={lifecycle.adminLabel}
+                    readOnly
+                    disabled
+                  />
+                )}
               </div>
               <div>
                 <label className="ck-label" htmlFor="modalOrderTracking">
@@ -302,10 +348,8 @@ export function AdminOrderDetailModal({
                 <span>{saving ? "Saving…" : "Save changes"}</span>
               </button>
             </div>
-            {onOpenRefund &&
-              order.paymentMethod === "prepaid" &&
-              order.razorpayPaymentId &&
-              order.orderStatus !== "refunded" &&
+            {canIssueRefund &&
+              onOpenRefund &&
               order.orderStatus !== "refund_required" && (
                 <div className="mt-3 flex justify-end">
                   <button

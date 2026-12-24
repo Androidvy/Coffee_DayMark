@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -461,20 +462,34 @@ export async function reconcilePaymentAttemptAdmin(
       updatedAt: serverTimestamp(),
     });
 
-    // Keep linked order payment status synchronized when gateway status is conclusive
+    // Keep linked order paymentStatus & orderStatus synchronized without overriding confirmed orders
     if (payment.orderId && SAFE_ID_RE.test(payment.orderId)) {
-      if (checked.status === "Success") {
+      const orderRef = doc(db, "orders", payment.orderId);
+      const orderSnap = await getDoc(orderRef).catch(() => null);
+      const existingOrderData = orderSnap?.exists()
+        ? (orderSnap.data() as Record<string, unknown>)
+        : null;
+      const alreadyConfirmed =
+        existingOrderData?.orderStatus === "confirmed" ||
+        existingOrderData?.paymentStatus === "Paid";
+
+      if (checked.status === "Success" && !alreadyConfirmed) {
         const orderPatch: Record<string, unknown> = {
           paymentStatus: "Paid",
+          orderStatus: "confirmed",
           updatedAt: serverTimestamp(),
         };
         if (/^pay_[A-Za-z0-9]+$/.test(safePaymentId)) {
           orderPatch.razorpayPaymentId = safePaymentId;
         }
-        await updateDoc(doc(db, "orders", payment.orderId), orderPatch).catch(() => undefined);
-      } else if (checked.status === "Failed") {
-        await updateDoc(doc(db, "orders", payment.orderId), {
+        await updateDoc(orderRef, orderPatch).catch(() => undefined);
+      } else if (checked.status === "Failed" && !alreadyConfirmed) {
+        await updateDoc(orderRef, {
           paymentStatus: "Payment Failed",
+          orderStatus: "cancelled",
+          ...( /^pay_[A-Za-z0-9]+$/.test(safePaymentId)
+            ? { razorpayPaymentId: safePaymentId }
+            : {} ),
           updatedAt: serverTimestamp(),
         }).catch(() => undefined);
       }
@@ -544,13 +559,9 @@ export async function reconcilePendingPaymentForCustomer(
   }).catch(() => undefined);
 
   if (payment.orderId && SAFE_ID_RE.test(payment.orderId)) {
-    if (checked.status === "Success" && /^pay_[A-Za-z0-9]+$/.test(safePaymentId)) {
-      await updateDoc(doc(db, "orders", payment.orderId), {
-        paymentStatus: "Paid",
-        razorpayPaymentId: safePaymentId,
-        updatedAt: serverTimestamp(),
-      }).catch(() => undefined);
-    } else if (checked.status === "Failed") {
+    // Only mark Payment Failed on non-confirmed drafts; authoritative order confirmation
+    // happens server-side via /api/razorpay/check-status or webhook (which deducts stock atomically).
+    if (checked.status === "Failed") {
       await updateDoc(doc(db, "orders", payment.orderId), {
         paymentStatus: "Payment Failed",
         updatedAt: serverTimestamp(),

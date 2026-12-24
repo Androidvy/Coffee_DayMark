@@ -2768,6 +2768,16 @@ export async function updateOrderStatusAdmin(
     }
     if (paymentStatus) {
       patch.paymentStatus = paymentStatus;
+      patch.orderStatus =
+        paymentStatus === "Payment Failed"
+          ? "cancelled"
+          : paymentStatus === "Pending Payment"
+            ? "awaiting_payment"
+            : paymentStatus === "Refund Required"
+              ? "refund_required"
+              : paymentStatus === "Refunded"
+                ? "refunded"
+                : "confirmed";
     }
     await updateDoc(doc(db, "orders", orderId), patch);
   } catch (error) {

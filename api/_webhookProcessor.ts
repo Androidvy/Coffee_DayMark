@@ -98,20 +98,69 @@ async function findOrderIdForPayment(
 
     const legacySnap = await db.collection("orders").doc(`ord-rzp-${params.paymentId}`).get();
     if (legacySnap.exists) return legacySnap.id;
+
+    // Recover linked orderId from payments collection if orders doc wasn't indexed yet
+    const payQ = await db
+      .collection("payments")
+      .where("paymentId", "==", params.paymentId)
+      .limit(1)
+      .get();
+    if (!payQ.empty) {
+      const linked = String(payQ.docs[0].data()?.orderId || "").trim();
+      if (linked && SAFE_ID_RE.test(linked)) {
+        const orderSnap = await db.collection("orders").doc(linked).get();
+        if (orderSnap.exists) return orderSnap.id;
+      }
+    }
+  }
+  if (params.razorpayOrderId && RZP_ORDER_ID_RE.test(params.razorpayOrderId)) {
+    const payByRzpOrder = await db
+      .collection("payments")
+      .where("razorpayOrderId", "==", params.razorpayOrderId)
+      .limit(3)
+      .get();
+    for (const d of payByRzpOrder.docs) {
+      const linked = String(d.data()?.orderId || "").trim();
+      if (linked && SAFE_ID_RE.test(linked)) {
+        const orderSnap = await db.collection("orders").doc(linked).get();
+        if (orderSnap.exists) return orderSnap.id;
+      }
+    }
   }
   return null;
 }
 
-async function resolvePaymentAttemptDocId(db: Firestore, paymentId: string): Promise<string> {
-  if (!paymentId || !RZP_PAYMENT_ID_RE.test(paymentId)) return "";
-  const existingByPay = await db
-    .collection("payments")
-    .where("paymentId", "==", paymentId)
-    .limit(1)
-    .get();
-  if (!existingByPay.empty) {
-    return existingByPay.docs[0].id;
+async function resolvePaymentAttemptDocId(
+  db: Firestore,
+  paymentId: string,
+  razorpayOrderId?: string
+): Promise<string> {
+  if (paymentId && RZP_PAYMENT_ID_RE.test(paymentId)) {
+    const existingByPay = await db
+      .collection("payments")
+      .where("paymentId", "==", paymentId)
+      .limit(1)
+      .get();
+    if (!existingByPay.empty) {
+      return existingByPay.docs[0].id;
+    }
   }
+
+  // Match the original checkout attempt created with razorpayOrderId before paymentId was assigned
+  if (razorpayOrderId && RZP_ORDER_ID_RE.test(razorpayOrderId)) {
+    const existingByRzpOrder = await db
+      .collection("payments")
+      .where("razorpayOrderId", "==", razorpayOrderId)
+      .limit(5)
+      .get();
+    if (!existingByRzpOrder.empty) {
+      const emptyPayMatch = existingByRzpOrder.docs.find((d) => !String(d.data()?.paymentId || "").trim());
+      if (emptyPayMatch) return emptyPayMatch.id;
+      if (!paymentId) return existingByRzpOrder.docs[0].id;
+    }
+  }
+
+  if (!paymentId || !RZP_PAYMENT_ID_RE.test(paymentId)) return "";
   return sanitizeDocId(`pay-attempt-${paymentId}`, 64);
 }
 
@@ -443,7 +492,7 @@ export async function processVerifiedWebhookWithAdmin(
       razorpayOrderId,
       paymentId,
     });
-    const paymentAttemptId = await resolvePaymentAttemptDocId(db, paymentId);
+    const paymentAttemptId = await resolvePaymentAttemptDocId(db, paymentId, razorpayOrderId);
 
     // Unlinked payment (order doc doesn't exist yet): record verified attempt for Admin Recovery
     if (!matchedOrderId) {
@@ -563,6 +612,7 @@ export async function processVerifiedWebhookWithAdmin(
         if (paySnap?.exists) {
           tx.update(payRef, {
             ...patch,
+            ...(paymentId ? { paymentId } : {}),
             orderId: matchedOrderId,
             orderNumber,
             razorpayOrderId: razorpayOrderId || existingRzpOrderId,
@@ -613,6 +663,7 @@ export async function processVerifiedWebhookWithAdmin(
           tx.update(orderRef, {
             paymentStatus: "Payment Failed",
             orderStatus: "cancelled",
+            razorpayOrderId: razorpayOrderId || existingRzpOrderId,
             razorpayPaymentId: paymentId || existingPaymentId,
             updatedAt: FieldValue.serverTimestamp(),
           });

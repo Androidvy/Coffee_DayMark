@@ -54,6 +54,11 @@ import { RouteSkeleton } from "../components/RouteSkeleton";
 import { ADMIN_BOOTSTRAP_EMAIL, toSlugId } from "../lib/firebase";
 import { formatBytesCompact } from "../utils/imageOptimize";
 import {
+  deriveOrderLifecycleFromPaymentStatus,
+  getOrderLifecycleInfo,
+  isConfirmedRevenueOrder,
+} from "../utils/orderStatus";
+import {
   addAdminMember,
   deleteCategoryAdmin,
   deleteImageFromStorage,
@@ -199,7 +204,16 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
 
   // Orders & Customers & Reviews & Admins
   const [orders, setOrders] = useState<AdminOrderRecord[]>([]);
-  const [orderFilter, setOrderFilter] = useState<"all" | DeliveryStatus>("all");
+  const [orderFilter, setOrderFilter] = useState<
+    | "all"
+    | "confirmed"
+    | "awaiting_payment"
+    | "failed"
+    | "cancelled"
+    | "refund_required"
+    | "refunded"
+    | DeliveryStatus
+  >("all");
   const [orderSearch, setOrderSearch] = useState("");
   const [trackingDrafts, setTrackingDrafts] = useState<Record<string, string>>({});
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
@@ -481,18 +495,26 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     []
   );
 
-  // KPI Metrics
+  // KPI Metrics — strictly count confirmed orders toward revenue, order counts, and active fulfillment
   const stats = useMemo(() => {
-    const revenue = orders.reduce((sum, o) => sum + (o.finalTotal || 0), 0);
-    const avgOrder = orders.length > 0 ? Math.round(revenue / orders.length) : 0;
+    const confirmedOrders = orders.filter((o) => isConfirmedRevenueOrder(o));
+    const failedOrdersCount = orders.filter((o) => getOrderLifecycleInfo(o).kind === "failed").length;
+    const awaitingOrdersCount = orders.filter(
+      (o) => getOrderLifecycleInfo(o).kind === "awaiting_payment"
+    ).length;
+    const revenue = confirmedOrders.reduce((sum, o) => sum + (o.finalTotal || 0), 0);
+    const avgOrder =
+      confirmedOrders.length > 0 ? Math.round(revenue / confirmedOrders.length) : 0;
     const lowStockProducts = products.filter((p) => !p.isAvailable || p.stock <= 8);
-    const pendingOrders = orders.filter((o) => o.deliveryStatus !== "Delivered").length;
+    const pendingOrders = confirmedOrders.filter((o) => o.deliveryStatus !== "Delivered").length;
     const hiddenReviews = adminReviews.filter((r) => !r.approved).length;
     return {
       productCount: products.length,
       lowStock: lowStockProducts.length,
       lowStockProducts,
-      orderCount: orders.length,
+      orderCount: confirmedOrders.length,
+      failedOrdersCount,
+      awaitingOrdersCount,
       pendingOrders,
       revenue,
       avgOrder,
@@ -514,9 +536,23 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return orders.filter((o) => {
-      if (orderFilter !== "all" && o.deliveryStatus !== orderFilter) return false;
+      const info = getOrderLifecycleInfo(o);
+      if (orderFilter !== "all") {
+        if (orderFilter === "confirmed" && !info.isConfirmed) return false;
+        if (orderFilter === "failed" && info.kind !== "failed") return false;
+        if (orderFilter === "cancelled" && info.kind !== "cancelled") return false;
+        if (orderFilter === "awaiting_payment" && info.kind !== "awaiting_payment") return false;
+        if (orderFilter === "refund_required" && info.kind !== "refund_required") return false;
+        if (orderFilter === "refunded" && info.kind !== "refunded") return false;
+        if (
+          DELIVERY_STATUSES.includes(orderFilter as DeliveryStatus) &&
+          (!info.isConfirmed || o.deliveryStatus !== orderFilter)
+        ) {
+          return false;
+        }
+      }
       if (!q) return true;
-      const hay = `${o.orderNumber} ${o.address.firstName} ${o.address.lastName} ${o.email} ${o.trackingNumber || ""} ${o.address.postal}`.toLowerCase();
+      const hay = `${o.orderNumber} ${o.address.firstName} ${o.address.lastName} ${o.email} ${o.trackingNumber || ""} ${o.address.postal} ${info.adminLabel} ${o.razorpayPaymentId || ""}`.toLowerCase();
       return hay.includes(q);
     });
   }, [orders, orderFilter, orderSearch]);
@@ -525,6 +561,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     const byUid = new Map<string, { count: number; total: number }>();
     const byEmail = new Map<string, { count: number; total: number }>();
     orders.forEach((o) => {
+      if (!isConfirmedRevenueOrder(o)) return;
       if (o.userId) {
         const cur = byUid.get(o.userId) || { count: 0, total: 0 };
         cur.count += 1;
@@ -921,6 +958,9 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
         ? trackingOverride
         : (trackingDrafts[order.id] ?? order.trackingNumber ?? "");
     try {
+      const nextOrderStatus = nextPaymentStatus
+        ? deriveOrderLifecycleFromPaymentStatus(nextPaymentStatus)
+        : undefined;
       await updateOrderStatusAdmin(order.id, nextStatus, tracking, nextPaymentStatus);
       setTrackingDrafts((prev) => ({ ...prev, [order.id]: tracking }));
       setOrders((prev) =>
@@ -931,13 +971,14 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                 deliveryStatus: nextStatus,
                 trackingNumber: tracking,
                 ...(nextPaymentStatus ? { paymentStatus: nextPaymentStatus } : {}),
+                ...(nextOrderStatus ? { orderStatus: nextOrderStatus } : {}),
               }
             : o
         )
       );
       showToast(
-        `Order ${order.orderNumber} updated to ${nextStatus}${
-          nextPaymentStatus ? ` · ${nextPaymentStatus}` : ""
+        `Order ${order.orderNumber} updated${
+          nextPaymentStatus ? ` · ${nextPaymentStatus}` : ` to ${nextStatus}`
         }.`
       );
     } catch (err) {
@@ -967,6 +1008,8 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
         const idToken = await user.getIdToken();
         const updated = await reconcilePaymentAttemptAdmin(idToken, payment);
         setPayments((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        const freshOrders = await fetchAllOrdersAdmin().catch(() => null);
+        if (freshOrders) setOrders(freshOrders);
         showToast(
           `Razorpay status: ${updated.status} (${updated.rawGatewayStatus.replace(/_/g, " ")}).`
         );
@@ -1009,6 +1052,8 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       }
       if (updates.size > 0) {
         setPayments((prev) => prev.map((p) => updates.get(p.id) || p));
+        const freshOrders = await fetchAllOrdersAdmin().catch(() => null);
+        if (freshOrders) setOrders(freshOrders);
       }
       showToast(
         `Checked ${candidates.length} pending payment${candidates.length === 1 ? "" : "s"} (${updatedCount} finalized).`
@@ -1455,7 +1500,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                       <IndianRupee size={16} className="admin-kpi-icon" aria-hidden="true" />
                     </div>
                     <span className="admin-kpi-value tabular-nums">{formatPrice(stats.revenue)}</span>
-                    <span className="admin-kpi-note is-sage">Synced from Firestore</span>
+                    <span className="admin-kpi-note is-sage">Confirmed orders only</span>
                   </div>
 
                   <div className="admin-panel admin-kpi-card">
@@ -1466,6 +1511,8 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                     <span className="admin-kpi-value tabular-nums">{stats.orderCount}</span>
                     <span className="admin-kpi-note">
                       {stats.pendingOrders} active fulfillment
+                      {stats.failedOrdersCount > 0 ? ` · ${stats.failedOrdersCount} failed` : ""}
+                      {stats.awaitingOrdersCount > 0 ? ` · ${stats.awaitingOrdersCount} awaiting` : ""}
                     </span>
                   </div>
 
@@ -1572,33 +1619,36 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                         </p>
                       </div>
                     ) : (
-                      orders.slice(0, 5).map((o) => (
-                        <button
-                          type="button"
-                          className="admin-recent-row is-clickable"
-                          key={o.id}
-                          onClick={() => setSelectedOrderId(o.id)}
-                        >
-                          <div className="min-w-0 text-left">
-                            <strong className="admin-recent-num">{o.orderNumber}</strong>
-                            <span className="admin-recent-customer truncate">
-                              {o.address.firstName} {o.address.lastName} &middot;{" "}
-                              {new Date(o.createdAt).toLocaleDateString("en-IN", {
-                                day: "numeric",
-                                month: "short",
-                              })}
-                            </span>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <strong className="text-sm text-[#26231B] tabular-nums block">
-                              {formatPrice(o.finalTotal)}
-                            </strong>
-                            <span className={`admin-status-text ${getOrderBadgeClass(o.deliveryStatus)}`}>
-                              {o.deliveryStatus}
-                            </span>
-                          </div>
-                        </button>
-                      ))
+                      orders.slice(0, 5).map((o) => {
+                        const info = getOrderLifecycleInfo(o);
+                        return (
+                          <button
+                            type="button"
+                            className="admin-recent-row is-clickable"
+                            key={o.id}
+                            onClick={() => setSelectedOrderId(o.id)}
+                          >
+                            <div className="min-w-0 text-left">
+                              <strong className="admin-recent-num">{o.orderNumber}</strong>
+                              <span className="admin-recent-customer truncate">
+                                {o.address.firstName} {o.address.lastName} &middot;{" "}
+                                {new Date(o.createdAt).toLocaleDateString("en-IN", {
+                                  day: "numeric",
+                                  month: "short",
+                                })}
+                              </span>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <strong className="text-sm text-[#26231B] tabular-nums block">
+                                {formatPrice(o.finalTotal)}
+                              </strong>
+                              <span className={`admin-status-text ${info.adminBadgeClass}`}>
+                                {info.adminLabel}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })
                     )}
                   </div>
 
@@ -2549,9 +2599,27 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                     aria-label="Filter orders by status"
                     className="sort-select"
                     value={orderFilter}
-                    onChange={(e) => setOrderFilter(e.target.value as "all" | DeliveryStatus)}
+                    onChange={(e) =>
+                      setOrderFilter(
+                        e.target.value as
+                          | "all"
+                          | "confirmed"
+                          | "awaiting_payment"
+                          | "failed"
+                          | "cancelled"
+                          | "refund_required"
+                          | "refunded"
+                          | DeliveryStatus
+                      )
+                    }
                   >
-                    <option value="all">All statuses ({orders.length})</option>
+                    <option value="all">All records ({orders.length})</option>
+                    <option value="confirmed">Confirmed ({stats.orderCount})</option>
+                    <option value="awaiting_payment">Awaiting Payment ({stats.awaitingOrdersCount})</option>
+                    <option value="failed">Payment Failed ({stats.failedOrdersCount})</option>
+                    <option value="cancelled">Cancelled</option>
+                    <option value="refund_required">Refund Required</option>
+                    <option value="refunded">Refunded</option>
                     {DELIVERY_STATUSES.map((st) => (
                       <option key={st} value={st}>{st}</option>
                     ))}
@@ -2575,82 +2643,95 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                   </div>
                 ) : (
                   <div className="admin-orders-list">
-                    {filteredOrders.map((order) => (
-                      <div className="admin-order-row" key={order.id}>
-                        <div className="min-w-0 flex-1">
-                          <div className="admin-order-top">
+                    {filteredOrders.map((order) => {
+                      const info = getOrderLifecycleInfo(order);
+                      return (
+                        <div className="admin-order-row" key={order.id}>
+                          <div className="min-w-0 flex-1">
+                            <div className="admin-order-top">
+                              <button
+                                type="button"
+                                className="admin-order-link-btn"
+                                onClick={() => setSelectedOrderId(order.id)}
+                              >
+                                {order.orderNumber}
+                              </button>
+                              <span className={`admin-status-text ${info.adminBadgeClass}`}>
+                                {info.adminLabel}
+                              </span>
+                              <span className="admin-order-meta">
+                                {new Date(order.createdAt).toLocaleDateString("en-IN", {
+                                  day: "numeric",
+                                  month: "short",
+                                  year: "numeric",
+                                })}
+                              </span>
+                            </div>
+                            <p className="admin-order-meta">
+                              <strong className="text-[#26231B]">
+                                {order.address.firstName} {order.address.lastName}
+                              </strong>{" "}
+                              ({order.email}) &middot; {order.address.city}, {order.address.state} · PIN {order.address.postal}
+                            </p>
+                            <p className="admin-order-meta">
+                              {order.items.map((i) => `${i.qty}× ${i.name}`).join(", ")}
+                            </p>
+                            <p className="admin-order-meta tabular-nums">
+                              Total <strong className="text-[#26231B]">{formatPrice(order.finalTotal)}</strong>
+                              {" · "}
+                              {order.paymentMethod === "cod" ? "COD" : "Prepaid"}
+                              {" · "}
+                              Payment: <strong>{order.paymentStatus || (order.paymentMethod === "cod" ? "COD Due" : "Pending Payment")}</strong>
+                              {order.trackingNumber ? ` · AWB ${order.trackingNumber}` : ""}
+                            </p>
+                          </div>
+
+                          <div className="admin-order-actions">
+                            <div className="admin-order-action-inputs">
+                              {info.isConfirmed ? (
+                                <>
+                                  <input
+                                    id={`trk-${order.id}`}
+                                    type="text"
+                                    className="ck-input"
+                                    aria-label={`Tracking ID for ${order.orderNumber}`}
+                                    placeholder="AWB / Tracking ID"
+                                    value={trackingDrafts[order.id] ?? ""}
+                                    onChange={(e) =>
+                                      setTrackingDrafts((prev) => ({ ...prev, [order.id]: e.target.value }))
+                                    }
+                                  />
+                                  <select
+                                    id={`status-${order.id}`}
+                                    className="ck-input"
+                                    aria-label={`Delivery status for ${order.orderNumber}`}
+                                    value={order.deliveryStatus}
+                                    onChange={(e) =>
+                                      void handleOrderUpdate(order, e.target.value as DeliveryStatus)
+                                    }
+                                  >
+                                    {DELIVERY_STATUSES.map((st) => (
+                                      <option key={st} value={st}>{st}</option>
+                                    ))}
+                                  </select>
+                                </>
+                              ) : (
+                                <span className={`admin-status-text ${info.adminBadgeClass} text-sm px-2`}>
+                                  {info.adminLabel} — Not Placed
+                                </span>
+                              )}
+                            </div>
                             <button
                               type="button"
-                              className="admin-order-link-btn"
+                              className="acct-btn acct-btn-outline shrink-0"
                               onClick={() => setSelectedOrderId(order.id)}
                             >
-                              {order.orderNumber}
+                              View details
                             </button>
-                            <span className={`admin-status-text ${getOrderBadgeClass(order.deliveryStatus)}`}>
-                              {order.deliveryStatus}
-                            </span>
-                            <span className="admin-order-meta">
-                              {new Date(order.createdAt).toLocaleDateString("en-IN", {
-                                day: "numeric",
-                                month: "short",
-                                year: "numeric",
-                              })}
-                            </span>
                           </div>
-                          <p className="admin-order-meta">
-                            <strong className="text-[#26231B]">
-                              {order.address.firstName} {order.address.lastName}
-                            </strong>{" "}
-                            ({order.email}) &middot; {order.address.city}, {order.address.state} · PIN {order.address.postal}
-                          </p>
-                          <p className="admin-order-meta">
-                            {order.items.map((i) => `${i.qty}× ${i.name}`).join(", ")}
-                          </p>
-                          <p className="admin-order-meta tabular-nums">
-                            Total <strong className="text-[#26231B]">{formatPrice(order.finalTotal)}</strong>
-                            {" · "}
-                            {order.paymentMethod === "cod" ? "COD" : "Prepaid"}
-                            {order.trackingNumber ? ` · AWB ${order.trackingNumber}` : ""}
-                          </p>
                         </div>
-
-                        <div className="admin-order-actions">
-                          <div className="admin-order-action-inputs">
-                            <input
-                              id={`trk-${order.id}`}
-                              type="text"
-                              className="ck-input"
-                              aria-label={`Tracking ID for ${order.orderNumber}`}
-                              placeholder="AWB / Tracking ID"
-                              value={trackingDrafts[order.id] ?? ""}
-                              onChange={(e) =>
-                                setTrackingDrafts((prev) => ({ ...prev, [order.id]: e.target.value }))
-                              }
-                            />
-                            <select
-                              id={`status-${order.id}`}
-                              className="ck-input"
-                              aria-label={`Delivery status for ${order.orderNumber}`}
-                              value={order.deliveryStatus}
-                              onChange={(e) =>
-                                void handleOrderUpdate(order, e.target.value as DeliveryStatus)
-                              }
-                            >
-                              {DELIVERY_STATUSES.map((st) => (
-                                <option key={st} value={st}>{st}</option>
-                              ))}
-                            </select>
-                          </div>
-                          <button
-                            type="button"
-                            className="acct-btn acct-btn-outline shrink-0"
-                            onClick={() => setSelectedOrderId(order.id)}
-                          >
-                            View details
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
