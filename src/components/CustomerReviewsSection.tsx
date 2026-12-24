@@ -5,16 +5,11 @@ import { useCart } from "../context/CartContext";
 import { submitCustomerReview } from "../services/firebaseStore";
 import { buildAuthRouteUrl } from "../utils/authRedirect";
 import { ArrowRightIcon } from "./Icons";
+import { formatIstDateShort, NOT_AVAILABLE } from "../utils/dateTime";
 
 function formatReviewDate(iso?: string): string {
-  if (!iso) return "";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return "";
-  return dt.toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  const formatted = formatIstDateShort(iso);
+  return formatted === NOT_AVAILABLE ? "" : formatted;
 }
 
 export function CustomerReviewsSection() {

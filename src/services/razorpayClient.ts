@@ -2,6 +2,9 @@ export interface RazorpayStatusResponse {
   configured: boolean;
   mode: "test" | "live" | null;
   keyId: string | null;
+  webhookConfigured?: boolean;
+  firebaseAdminConfigured?: boolean;
+  firebaseProjectId?: string | null;
 }
 
 export interface VerifiedRazorpayPayment {
@@ -44,6 +47,8 @@ export interface RazorpayLifecycleCallbacks {
     amountInRupees: number;
     mode: "test" | "live";
     method: "UPI" | "Card";
+    attemptId?: string;
+    serverSynced?: boolean;
   }) => Promise<string | void> | string | void;
   onAttemptFailed?: (info: {
     razorpayOrderId: string;
@@ -136,20 +141,44 @@ export async function fetchRazorpayStatus(): Promise<RazorpayStatusResponse> {
       headers: { Accept: "application/json" },
     });
     if (!resp.ok) {
-      return { configured: false, mode: null, keyId: null };
+      return {
+        configured: false,
+        mode: null,
+        keyId: null,
+        webhookConfigured: false,
+        firebaseAdminConfigured: false,
+        firebaseProjectId: null,
+      };
     }
     const contentType = resp.headers.get("content-type") || "";
     if (!contentType.includes("application/json")) {
-      return { configured: false, mode: null, keyId: null };
+      return {
+        configured: false,
+        mode: null,
+        keyId: null,
+        webhookConfigured: false,
+        firebaseAdminConfigured: false,
+        firebaseProjectId: null,
+      };
     }
     const data = (await resp.json()) as Partial<RazorpayStatusResponse>;
     return {
       configured: Boolean(data.configured && data.keyId),
       mode: data.mode === "live" ? "live" : data.mode === "test" ? "test" : null,
       keyId: typeof data.keyId === "string" ? data.keyId : null,
+      webhookConfigured: Boolean(data.webhookConfigured),
+      firebaseAdminConfigured: Boolean(data.firebaseAdminConfigured),
+      firebaseProjectId: typeof data.firebaseProjectId === "string" ? data.firebaseProjectId : null,
     };
   } catch {
-    return { configured: false, mode: null, keyId: null };
+    return {
+      configured: false,
+      mode: null,
+      keyId: null,
+      webhookConfigured: false,
+      firebaseAdminConfigured: false,
+      firebaseProjectId: null,
+    };
   }
 }
 
@@ -244,10 +273,26 @@ export async function openRazorpayPaymentFlow(params: {
     currency?: string;
     keyId?: string;
     mode?: "test" | "live";
+    attemptId?: string;
+    serverSynced?: boolean;
+    code?: RazorpayFlowError["retryCode"];
+    paymentId?: string;
     error?: string;
   };
 
   if (!createResp.ok || !created.orderId || !created.keyId) {
+    if (created.code === "ALREADY_PAID") {
+      throw createRazorpayFlowError(
+        created.error || "This order has already been paid and confirmed.",
+        "pending",
+        {
+          retryCode: "ALREADY_PAID",
+          paymentId: created.paymentId,
+          razorpayOrderId: created.orderId,
+          attemptId: created.attemptId,
+        }
+      );
+    }
     throw new Error(
       created.error || "Unable to initiate Razorpay payment. Please try again."
     );
@@ -268,6 +313,8 @@ export async function openRazorpayPaymentFlow(params: {
         amountInRupees: Math.round(expectedAmountInPaise) / 100,
         mode,
         method: params.paymentOption === "card" ? "Card" : "UPI",
+        attemptId: typeof created.attemptId === "string" && created.attemptId ? created.attemptId : undefined,
+        serverSynced: Boolean(created.serverSynced),
       })
     ).catch(() => undefined);
   }
@@ -292,6 +339,8 @@ export async function openRazorpayPaymentFlow(params: {
       notes: {
         receipt: params.receipt,
         preferredMethod: params.paymentOption,
+        ...(params.orderId ? { orderId: params.orderId } : {}),
+        ...(params.orderNumber ? { orderNumber: params.orderNumber } : {}),
       },
       theme: {
         color: "#243A30",

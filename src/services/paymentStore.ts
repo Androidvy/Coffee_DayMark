@@ -1068,6 +1068,8 @@ export interface BatchReconcileResultItem {
   transactionRef?: string;
   failureReason?: string;
   failureCode?: string;
+  serverOrderOutcome?: string;
+  serverOrderId?: string;
   mode?: "test" | "live";
 }
 

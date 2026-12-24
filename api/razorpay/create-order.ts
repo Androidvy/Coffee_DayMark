@@ -520,21 +520,81 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     }
   }
 
-  // ---------- Standard Checkout Path (preserved 100%) ----------
-  const amountInPaise = Math.round(Number(body.amountInPaise));
+  // ---------- Standard Checkout Path (with atomic server-side order & payment sync) ----------
+  let amountInPaise = Math.round(Number(body.amountInPaise));
+  const rawReceipt = typeof body.receipt === "string" ? body.receipt : `dm-${Date.now().toString(36)}`;
+  const receipt = rawReceipt.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || `dm-${Date.now().toString(36)}`;
+  let daymarkOrderNumber =
+    typeof body.orderNumber === "string"
+      ? body.orderNumber.replace(/[^#a-zA-Z0-9_-]/g, "").slice(0, 24)
+      : "";
+
+  const adminDb = daymarkOrderId && SAFE_ID_RE.test(daymarkOrderId) ? getFirebaseAdminDb() : null;
+  let nextStdAttemptNumber = 1;
+  let resolvedEmail = caller.email;
+  let customerName = "DAYMARK Customer";
+  let resolvedOption: "upi" | "card" = paymentOption === "card" ? "card" : "upi";
+
+  if (adminDb && daymarkOrderId) {
+    try {
+      const orderSnap = await adminDb.collection("orders").doc(daymarkOrderId).get();
+      if (!orderSnap.exists) {
+        sendJson(res, 404, { error: "Order draft not found.", code: "ORDER_NOT_FOUND" });
+        return;
+      }
+      const orderData = (orderSnap.data() || {}) as Record<string, unknown>;
+      if (String(orderData.userId || "") !== caller.uid) {
+        sendJson(res, 403, { error: "Order ownership mismatch.", code: "OWNER_MISMATCH" });
+        return;
+      }
+      const existingOrderStatus = String(orderData.orderStatus || "awaiting_payment");
+      const existingPaymentStatus = String(orderData.paymentStatus || "Pending Payment");
+      if (existingOrderStatus === "confirmed" || existingPaymentStatus === "Paid") {
+        sendJson(res, 409, {
+          error: "This order has already been paid and confirmed.",
+          code: "ALREADY_PAID",
+          alreadyPaid: true,
+          orderId: daymarkOrderId,
+          paymentId: String(orderData.razorpayPaymentId || ""),
+        });
+        return;
+      }
+      daymarkOrderNumber = String(orderData.orderNumber || daymarkOrderNumber || daymarkOrderId).slice(0, 24);
+      resolvedEmail = String(orderData.email || caller.email || "").slice(0, 160);
+      resolvedOption =
+        paymentOption === "card" || (paymentOption === "prepaid" && orderData.paymentOption === "card")
+          ? "card"
+          : "upi";
+      const addr = (orderData.address || {}) as Record<string, unknown>;
+      customerName =
+        `${String(addr.firstName || "")} ${String(addr.lastName || "")}`.trim() ||
+        "DAYMARK Customer";
+      const authRupees = Number(orderData.finalTotal) || 0;
+      if (authRupees >= 1) {
+        amountInPaise = Math.round(authRupees * 100);
+      }
+
+      const existingAttempts = await adminDb
+        .collection("payments")
+        .where("orderId", "==", daymarkOrderId)
+        .limit(50)
+        .get();
+      const maxAtt = existingAttempts.docs.reduce((max, d) => {
+        const n = Math.floor(Number(d.data()?.attemptNumber) || 1);
+        return Math.max(max, n);
+      }, 0);
+      nextStdAttemptNumber = Math.min(50, Math.max(1, maxAtt + 1));
+    } catch {
+      /* proceed safely; client validation checks below */
+    }
+  }
+
   if (!Number.isFinite(amountInPaise) || amountInPaise < 100 || amountInPaise > 55_000_000) {
     sendJson(res, 400, {
       error: "Order amount must be between ₹1 and ₹5,50,000.",
     });
     return;
   }
-
-  const rawReceipt = typeof body.receipt === "string" ? body.receipt : `dm-${Date.now().toString(36)}`;
-  const receipt = rawReceipt.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || `dm-${Date.now().toString(36)}`;
-  const daymarkOrderNumber =
-    typeof body.orderNumber === "string"
-      ? body.orderNumber.replace(/[^#a-zA-Z0-9_-]/g, "").slice(0, 24)
-      : "";
 
   try {
     const created = await createRazorpayOrderUpstream({
@@ -544,8 +604,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       receipt,
       notes: {
         userId: caller.uid.slice(0, 64),
-        email: caller.email.slice(0, 120),
-        paymentOption,
+        email: resolvedEmail.slice(0, 120),
+        paymentOption: resolvedOption,
         ...(daymarkOrderId ? { orderId: daymarkOrderId } : {}),
         ...(daymarkOrderNumber ? { orderNumber: daymarkOrderNumber } : {}),
         store: "DAYMARK Specialty Coffee",
@@ -561,8 +621,94 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return;
     }
 
+    const rzpOrderId = created.data.id;
+    let attemptId = "";
+    let serverSynced = false;
+
+    if (adminDb && daymarkOrderId && SAFE_ID_RE.test(daymarkOrderId)) {
+      attemptId = sanitizeDocId(
+        `payatt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        64
+      );
+      const orderRef = adminDb.collection("orders").doc(daymarkOrderId);
+      const payRef = adminDb.collection("payments").doc(attemptId);
+      try {
+        await adminDb.runTransaction(async (tx) => {
+          const freshOrder = await tx.get(orderRef);
+          if (!freshOrder.exists) return;
+          const freshData = (freshOrder.data() || {}) as Record<string, unknown>;
+          if (freshData.orderStatus === "confirmed" || freshData.paymentStatus === "Paid") {
+            return;
+          }
+          tx.set(payRef, {
+            id: attemptId,
+            paymentId: "",
+            orderId: daymarkOrderId,
+            orderNumber: daymarkOrderNumber || String(freshData.orderNumber || daymarkOrderId),
+            razorpayOrderId: rzpOrderId,
+            customerId: caller.uid,
+            customerEmail: resolvedEmail.slice(0, 160),
+            customerName: customerName.slice(0, 120),
+            amount: Math.round(Number(created.data.amount ?? amountInPaise)) / 100,
+            currency: "INR",
+            method: resolvedOption === "card" ? "Card" : "UPI",
+            status: "Pending",
+            rawGatewayStatus: "created",
+            failureReason: "",
+            failureCode: "",
+            verificationSource: "checkout_client",
+            verified: false,
+            mode: config.mode,
+            attemptNumber: nextStdAttemptNumber,
+            lastWebhookEventId: "",
+            paymentMethodDetail: "",
+            methodProvider: "",
+            initiatedAt: FieldValue.serverTimestamp(),
+            gatewayCreatedAt: FieldValue.serverTimestamp(),
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          const orderPatch: Record<string, unknown> = {
+            razorpayOrderId: rzpOrderId,
+            razorpayMode: config.mode,
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+          setImmutableMilestone(
+            orderPatch,
+            freshData,
+            "paymentInitiatedAt",
+            FieldValue.serverTimestamp()
+          );
+          tx.update(orderRef, orderPatch);
+          writeOrderActivityInTx(tx, adminDb, {
+            orderId: daymarkOrderId,
+            eventId: buildDeterministicActivityId("payment_initiated", rzpOrderId),
+            eventType: "payment_initiated",
+            label: `Razorpay checkout initiated (${rzpOrderId})`,
+            actor: "customer",
+            actorEmail: resolvedEmail,
+            source: "server_api",
+            razorpayOrderId: rzpOrderId,
+            nextStatus: "Pending Payment",
+          });
+        });
+        serverSynced = true;
+      } catch (syncErr) {
+        console.warn("[razorpay-create-order] failed to sync initial payment doc server-side", {
+          daymarkOrderId,
+          rzpOrderId,
+          message: syncErr instanceof Error ? syncErr.message : "unknown",
+        });
+      }
+    }
+
     sendJson(res, 200, {
-      orderId: created.data.id,
+      orderId: rzpOrderId,
+      daymarkOrderId: daymarkOrderId || undefined,
+      daymarkOrderNumber: daymarkOrderNumber || undefined,
+      attemptId: attemptId || undefined,
+      attemptNumber: nextStdAttemptNumber,
+      serverSynced,
       amount: created.data.amount ?? amountInPaise,
       currency: created.data.currency || "INR",
       keyId: config.keyId,

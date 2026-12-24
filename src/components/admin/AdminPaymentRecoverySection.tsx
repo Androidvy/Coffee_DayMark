@@ -30,6 +30,7 @@ import {
   queueAndSendTransactionalEmail,
   type EmailOutboxRecord,
 } from "../../services/emailOutbox";
+import { formatIstCompact, NOT_AVAILABLE } from "../../utils/dateTime";
 
 export type RecoveryCategoryKey =
   | "unlinked_success"
@@ -58,16 +59,8 @@ interface RecoveryRowItem {
 }
 
 function formatCompactDate(iso?: string): string {
-  if (!iso) return "—";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const formatted = formatIstCompact(iso);
+  return formatted === NOT_AVAILABLE ? "—" : formatted;
 }
 
 const CATEGORY_META: Array<{
@@ -561,20 +554,23 @@ export function AdminPaymentRecoverySection({
             : undefined);
 
         if (result.verified && result.status === "Success" && result.paymentId) {
+          const handledServerSide = Boolean(result.serverOrderOutcome);
           if (matchedPayment) {
-            await updatePaymentAttemptOutcome(matchedPayment.id, {
-              paymentId: result.paymentId,
-              method: result.method || matchedPayment.method,
-              paymentMethodDetail:
-                result.paymentMethodDetail || matchedPayment.paymentMethodDetail || "",
-              methodProvider: result.methodProvider || matchedPayment.methodProvider || "",
-              transactionRef: result.transactionRef || matchedPayment.transactionRef || "",
-              status: "Success",
-              rawGatewayStatus: result.rawGatewayStatus,
-              verificationSource: "razorpay_status_check",
-              verified: true,
-              mode: result.mode || matchedPayment.mode,
-            }).catch(() => undefined);
+            if (!handledServerSide) {
+              await updatePaymentAttemptOutcome(matchedPayment.id, {
+                paymentId: result.paymentId,
+                method: result.method || matchedPayment.method,
+                paymentMethodDetail:
+                  result.paymentMethodDetail || matchedPayment.paymentMethodDetail || "",
+                methodProvider: result.methodProvider || matchedPayment.methodProvider || "",
+                transactionRef: result.transactionRef || matchedPayment.transactionRef || "",
+                status: "Success",
+                rawGatewayStatus: result.rawGatewayStatus,
+                verificationSource: "razorpay_status_check",
+                verified: true,
+                mode: result.mode || matchedPayment.mode,
+              }).catch(() => undefined);
+            }
             onPaymentMutated?.({
               ...matchedPayment,
               paymentId: result.paymentId,
@@ -586,7 +582,38 @@ export function AdminPaymentRecoverySection({
             });
           }
 
+          if (result.serverOrderOutcome === "duplicate_payment_recorded") {
+            duplicateCount += 1;
+            continue;
+          }
+
           if (matchedOrder) {
+            if (result.serverOrderOutcome === "order_confirmed_by_webhook") {
+              confirmedCount += 1;
+              onOrderMutated?.({
+                ...matchedOrder,
+                orderStatus: "confirmed",
+                paymentStatus: "Paid",
+                razorpayPaymentId: result.paymentId,
+                razorpayOrderId: result.razorpayOrderId || matchedOrder.razorpayOrderId,
+                updatedAt: new Date().toISOString(),
+              });
+              continue;
+            }
+            if (
+              result.serverOrderOutcome === "flagged_refund_stock_unavailable" ||
+              result.serverOrderOutcome === "flagged_refund_amount_mismatch"
+            ) {
+              refundFlagCount += 1;
+              onOrderMutated?.({
+                ...matchedOrder,
+                orderStatus: "refund_required",
+                paymentStatus: "Refund Required",
+                razorpayPaymentId: result.paymentId,
+                updatedAt: new Date().toISOString(),
+              });
+              continue;
+            }
             if (
               (matchedOrder.orderStatus === "confirmed" || matchedOrder.paymentStatus === "Paid") &&
               matchedOrder.razorpayPaymentId &&
@@ -611,15 +638,17 @@ export function AdminPaymentRecoverySection({
         } else if (result.status === "Failed") {
           failedCount += 1;
           if (matchedPayment && matchedPayment.status === "Pending") {
-            await updatePaymentAttemptOutcome(matchedPayment.id, {
-              paymentId: result.paymentId || matchedPayment.paymentId,
-              status: "Failed",
-              rawGatewayStatus: "failed",
-              failureReason: result.failureReason || "Gateway reported payment failure.",
-              failureCode: result.failureCode || "",
-              verificationSource: "razorpay_status_check",
-              verified: false,
-            }).catch(() => undefined);
+            if (!result.serverOrderOutcome) {
+              await updatePaymentAttemptOutcome(matchedPayment.id, {
+                paymentId: result.paymentId || matchedPayment.paymentId,
+                status: "Failed",
+                rawGatewayStatus: "failed",
+                failureReason: result.failureReason || "Gateway reported payment failure.",
+                failureCode: result.failureCode || "",
+                verificationSource: "razorpay_status_check",
+                verified: false,
+              }).catch(() => undefined);
+            }
             onPaymentMutated?.({
               ...matchedPayment,
               paymentId: result.paymentId || matchedPayment.paymentId,

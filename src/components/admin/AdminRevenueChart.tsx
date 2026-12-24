@@ -3,6 +3,8 @@ import { BarChart3 } from "lucide-react";
 import { formatPrice } from "../../data/products";
 import type { AdminOrderRecord } from "../../services/firebaseStore";
 
+import { getIstDateKey } from "../../utils/dateTime";
+
 export type ChartGranularity = "daily" | "weekly" | "monthly";
 export type ChartMetric = "revenue" | "orders";
 
@@ -14,32 +16,69 @@ interface ChartBucket {
   orders: number;
 }
 
-function startOfLocalDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+function keyToUtcNoon(dateKey: string): Date {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0));
 }
 
-function startOfIsoWeek(d: Date): Date {
-  const day = startOfLocalDay(d);
-  const offset = (day.getDay() + 6) % 7; // Mon = 0 .. Sun = 6
-  day.setDate(day.getDate() - offset);
+function utcNoonToKey(dt: Date): string {
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+
+function startOfIstIsoWeek(dateKey: string): Date {
+  const day = keyToUtcNoon(dateKey);
+  const offset = (day.getUTCDay() + 6) % 7; // Mon = 0 .. Sun = 6
+  day.setUTCDate(day.getUTCDate() - offset);
   return day;
 }
 
+const fmtUtcShortDay = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "UTC",
+  day: "numeric",
+  month: "short",
+});
+
+const fmtUtcFullDay = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "UTC",
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+const fmtUtcRangeEnd = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "UTC",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+const fmtUtcMonthShort = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "UTC",
+  month: "short",
+});
+
+const fmtUtcMonthFull = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "UTC",
+  month: "long",
+  year: "numeric",
+});
+
 function buildBuckets(orders: AdminOrderRecord[], granularity: ChartGranularity): ChartBucket[] {
-  const now = new Date();
+  const todayIstKey = getIstDateKey(Date.now());
   const buckets: ChartBucket[] = [];
   const map = new Map<string, ChartBucket>();
 
   if (granularity === "daily") {
-    const today = startOfLocalDay(now);
+    const todayNoon = keyToUtcNoon(todayIstKey);
     for (let i = 13; i >= 0; i--) {
-      const dt = new Date(today);
-      dt.setDate(today.getDate() - i);
-      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      const dt = new Date(todayNoon);
+      dt.setUTCDate(todayNoon.getUTCDate() - i);
+      const key = utcNoonToKey(dt);
       const bucket: ChartBucket = {
         key,
-        label: dt.toLocaleDateString("en-IN", { day: "numeric", month: "short" }).replace(" ", "\u00A0"),
-        fullLabel: dt.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" }),
+        label: fmtUtcShortDay.format(dt).replace(" ", "\u00A0"),
+        fullLabel: `${fmtUtcFullDay.format(dt)} (IST)`,
         revenue: 0,
         orders: 0,
       };
@@ -47,9 +86,8 @@ function buildBuckets(orders: AdminOrderRecord[], granularity: ChartGranularity)
       map.set(key, bucket);
     }
     orders.forEach((order) => {
-      const dt = new Date(order.createdAt);
-      if (Number.isNaN(dt.getTime())) return;
-      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+      const key = getIstDateKey(order.createdAt);
+      if (!key) return;
       const b = map.get(key);
       if (b) {
         b.revenue += order.finalTotal || 0;
@@ -57,17 +95,17 @@ function buildBuckets(orders: AdminOrderRecord[], granularity: ChartGranularity)
       }
     });
   } else if (granularity === "weekly") {
-    const thisWeek = startOfIsoWeek(now);
+    const thisWeek = startOfIstIsoWeek(todayIstKey);
     for (let i = 7; i >= 0; i--) {
       const ws = new Date(thisWeek);
-      ws.setDate(thisWeek.getDate() - i * 7);
+      ws.setUTCDate(thisWeek.getUTCDate() - i * 7);
       const we = new Date(ws);
-      we.setDate(ws.getDate() + 6);
-      const key = `${ws.getFullYear()}-${String(ws.getMonth() + 1).padStart(2, "0")}-${String(ws.getDate()).padStart(2, "0")}`;
+      we.setUTCDate(ws.getUTCDate() + 6);
+      const key = utcNoonToKey(ws);
       const bucket: ChartBucket = {
         key,
-        label: ws.toLocaleDateString("en-IN", { day: "numeric", month: "short" }).replace(" ", "\u00A0"),
-        fullLabel: `${ws.toLocaleDateString("en-IN", { day: "numeric", month: "short" })} – ${we.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`,
+        label: fmtUtcShortDay.format(ws).replace(" ", "\u00A0"),
+        fullLabel: `${fmtUtcShortDay.format(ws)} – ${fmtUtcRangeEnd.format(we)} (IST)`,
         revenue: 0,
         orders: 0,
       };
@@ -75,10 +113,10 @@ function buildBuckets(orders: AdminOrderRecord[], granularity: ChartGranularity)
       map.set(key, bucket);
     }
     orders.forEach((order) => {
-      const dt = new Date(order.createdAt);
-      if (Number.isNaN(dt.getTime())) return;
-      const ws = startOfIsoWeek(dt);
-      const key = `${ws.getFullYear()}-${String(ws.getMonth() + 1).padStart(2, "0")}-${String(ws.getDate()).padStart(2, "0")}`;
+      const orderKey = getIstDateKey(order.createdAt);
+      if (!orderKey) return;
+      const ws = startOfIstIsoWeek(orderKey);
+      const key = utcNoonToKey(ws);
       const b = map.get(key);
       if (b) {
         b.revenue += order.finalTotal || 0;
@@ -86,13 +124,14 @@ function buildBuckets(orders: AdminOrderRecord[], granularity: ChartGranularity)
       }
     });
   } else {
+    const [curYear, curMonth] = todayIstKey.split("-").map(Number);
     for (let i = 5; i >= 0; i--) {
-      const dt = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+      const dt = new Date(Date.UTC(curYear, (curMonth || 1) - 1 - i, 1, 12, 0, 0));
+      const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
       const bucket: ChartBucket = {
         key,
-        label: dt.toLocaleDateString("en-IN", { month: "short" }),
-        fullLabel: dt.toLocaleDateString("en-IN", { month: "long", year: "numeric" }),
+        label: fmtUtcMonthShort.format(dt),
+        fullLabel: `${fmtUtcMonthFull.format(dt)} (IST)`,
         revenue: 0,
         orders: 0,
       };
@@ -100,9 +139,9 @@ function buildBuckets(orders: AdminOrderRecord[], granularity: ChartGranularity)
       map.set(key, bucket);
     }
     orders.forEach((order) => {
-      const dt = new Date(order.createdAt);
-      if (Number.isNaN(dt.getTime())) return;
-      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+      const orderKey = getIstDateKey(order.createdAt);
+      if (!orderKey) return;
+      const key = orderKey.slice(0, 7);
       const b = map.get(key);
       if (b) {
         b.revenue += order.finalTotal || 0;

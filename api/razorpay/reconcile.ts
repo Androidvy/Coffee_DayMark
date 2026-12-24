@@ -14,6 +14,8 @@ import {
   type ApiResponse,
   type RazorpayPaymentDetailInput,
 } from "../_razorpayHelpers.js";
+import { getFirebaseAdminDb } from "../_firebaseAdmin.js";
+import { processVerifiedWebhookWithAdmin } from "../_webhookProcessor.js";
 
 const ADMIN_BOOTSTRAP_EMAIL = "sivaprakashpalraj@gmail.com";
 const RZP_ORDER_ID_RE = /^order_[A-Za-z0-9]{6,40}$/;
@@ -39,7 +41,10 @@ interface RazorpayPaymentResp extends RazorpayPaymentDetailInput {
   id?: string;
   order_id?: string;
   amount?: number;
+  currency?: string;
   status?: string;
+  created_at?: number;
+  notes?: Record<string, unknown>;
   error_description?: string;
   error_reason?: string;
   error_code?: string;
@@ -47,7 +52,8 @@ interface RazorpayPaymentResp extends RazorpayPaymentDetailInput {
 
 /**
  * Batch reconciliation route for Vercel Cron or Admin Dashboard "Run Reconciliation Now".
- * Queries Razorpay API for up to 20 pending orders/payments and returns normalized verified statuses.
+ * Queries Razorpay API for up to 20 pending orders/payments, persists verified outcomes
+ * atomically on the server via Admin SDK, and returns normalized verified statuses.
  */
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (applyCors(req, res)) return;
@@ -93,6 +99,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const rawItems = Array.isArray(body.items) ? (body.items as ReconcileItemInput[]) : [];
   const items = rawItems.slice(0, 20);
   const authHeader = buildRazorpayAuthHeader(config.keyId, config.keySecret);
+  const adminDb = getFirebaseAdminDb();
 
   const results = await Promise.all(
     items.map(async (item) => {
@@ -150,8 +157,43 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
               : "Pending";
         const details = extractSafeRazorpayPaymentDetails(entity);
 
+        let serverOrderOutcome: string | undefined;
+        let serverOrderId: string | undefined;
+        if (
+          adminDb &&
+          entity.id &&
+          (status === "Success" || status === "Failed") &&
+          String(entity.currency || "INR").toUpperCase() === "INR"
+        ) {
+          try {
+            const persisted = await processVerifiedWebhookWithAdmin(adminDb, {
+              eventId: `reconcile_${entity.id}_${rawStatus}`,
+              eventName:
+                rawStatus === "captured"
+                  ? "payment.captured"
+                  : rawStatus === "authorized"
+                    ? "payment.authorized"
+                    : "payment.failed",
+              paymentEntity: {
+                ...(entity as unknown as Record<string, unknown>),
+                notes: {
+                  ...((entity.notes as Record<string, unknown>) || {}),
+                  ...(orderId ? { orderId } : {}),
+                },
+              },
+              razorpayOrderIdFallback: String(entity.order_id || razorpayOrderId),
+              mode: config.mode,
+              verificationSource: "razorpay_verified",
+            });
+            serverOrderOutcome = persisted.outcome;
+            serverOrderId = persisted.orderId;
+          } catch {
+            /* non-fatal; client still receives status result */
+          }
+        }
+
         return {
-          orderId,
+          orderId: serverOrderId || orderId,
           razorpayOrderId: String(entity.order_id || razorpayOrderId),
           paymentId: String(entity.id || paymentId),
           status,
@@ -170,6 +212,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
               : "",
           failureCode:
             status === "Failed" ? String(entity.error_code || "payment_failed").slice(0, 64) : "",
+          serverOrderOutcome,
+          serverOrderId,
           mode: config.mode,
         };
       } catch {

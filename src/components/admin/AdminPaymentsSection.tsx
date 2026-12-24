@@ -1,8 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Banknote,
   CheckCircle2,
   Clock3,
+  Copy,
   CreditCard,
   Loader2,
   ReceiptText,
@@ -20,6 +22,10 @@ import {
 } from "../../../shared/paymentTypes";
 import { formatPrice } from "../../data/products";
 import type { AdminOrderRecord } from "../../services/firebaseStore";
+import {
+  fetchRazorpayStatus,
+  type RazorpayStatusResponse,
+} from "../../services/razorpayClient";
 import { AdminPaymentRecoverySection } from "./AdminPaymentRecoverySection";
 import {
   formatIstCompact,
@@ -126,6 +132,17 @@ export function AdminPaymentsSection({
   const [datePreset, setDatePreset] = useState<DateRangePreset>("all");
   const [customStartDate, setCustomStartDate] = useState("");
   const [customEndDate, setCustomEndDate] = useState("");
+  const [gatewayStatus, setGatewayStatus] = useState<RazorpayStatusResponse | null>(null);
+
+  const loadGatewayStatus = () => {
+    void fetchRazorpayStatus().then((status) => {
+      setGatewayStatus(status);
+    });
+  };
+
+  useEffect(() => {
+    loadGatewayStatus();
+  }, []);
 
   const recoveryAttentionCount = useMemo(() => {
     const orderById = new Map<string, AdminOrderRecord>();
@@ -300,13 +317,89 @@ export function AdminPaymentsSection({
             type="button"
             className="acct-btn acct-btn-outline"
             disabled={loading}
-            onClick={onRefresh}
+            onClick={() => {
+              loadGatewayStatus();
+              onRefresh();
+            }}
           >
             <RefreshCw size={14} className={loading ? "animate-spin" : ""} aria-hidden="true" />
             <span>Sync payments</span>
           </button>
         </div>
       </div>
+
+      {gatewayStatus &&
+        (!gatewayStatus.configured ||
+          !gatewayStatus.webhookConfigured ||
+          !gatewayStatus.firebaseAdminConfigured) && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#DFBEBA] bg-[#FFF8F6] px-4 py-3.5 text-sm text-[#4C1D1A]"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle size={18} className="mt-0.5 shrink-0 text-[#B43C32]" aria-hidden="true" />
+                <div>
+                  <strong className="block font-semibold text-[#7A2018]">
+                    Background Webhook Auto-Confirmation Needs Server Configuration
+                  </strong>
+                  <p className="mt-1 mb-2 text-xs leading-relaxed text-[#5F2A25]">
+                    If a customer closes their browser right after paying, Razorpay relies on webhooks + Firebase Admin SDK to auto-confirm the order.
+                  </p>
+                  <ul className="mb-2 list-disc pl-4 text-xs space-y-1 text-[#5F2A25]">
+                    <li>
+                      Razorpay API Keys:{" "}
+                      <strong>{gatewayStatus.configured ? "Configured" : "Missing (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET)"}</strong>
+                    </li>
+                    <li>
+                      Webhook Signing Secret:{" "}
+                      <strong>
+                        {gatewayStatus.webhookConfigured
+                          ? "Configured"
+                          : "Missing (add RAZORPAY_WEBHOOK_SECRET in Vercel & redeploy — otherwise webhooks return HTTP 503)"}
+                      </strong>
+                    </li>
+                    <li>
+                      Firebase Admin SDK:{" "}
+                      <strong>
+                        {gatewayStatus.firebaseAdminConfigured
+                          ? `Configured (${gatewayStatus.firebaseProjectId || "active"})`
+                          : "Missing (add FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY in Vercel)"}
+                      </strong>
+                    </li>
+                    <li>
+                      Razorpay Webhook URL:{" "}
+                      <code className="rounded bg-[#F6E8E6] px-1.5 py-0.5 text-[11px]">
+                        {typeof window !== "undefined"
+                          ? `${window.location.origin}/api/razorpay/webhook`
+                          : "https://coffee-day-mark.vercel.app/api/razorpay/webhook"}
+                      </code>{" "}
+                      (Subscribe to: <code>payment.captured</code>, <code>order.paid</code>,{" "}
+                      <code>payment.failed</code>, <code>payment.authorized</code>,{" "}
+                      <code>refund.processed</code>, <code>refund.failed</code>)
+                    </li>
+                  </ul>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="acct-btn acct-btn-outline admin-pay-inline-btn shrink-0"
+                onClick={() => {
+                  const url =
+                    typeof window !== "undefined"
+                      ? `${window.location.origin}/api/razorpay/webhook`
+                      : "https://coffee-day-mark.vercel.app/api/razorpay/webhook";
+                  void navigator.clipboard?.writeText(url).then(() => {
+                    showToast?.("Webhook URL copied to clipboard.");
+                  });
+                }}
+              >
+                <Copy size={13} aria-hidden="true" />
+                <span>Copy Webhook URL</span>
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* View Switcher */}
       {getIdToken && onOpenRefund && (

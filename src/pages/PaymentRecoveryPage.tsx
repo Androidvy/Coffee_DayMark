@@ -37,22 +37,14 @@ import { submitOrderApi } from "../services/shippingApi";
 import { queueAndSendTransactionalEmail } from "../services/emailOutbox";
 import { ArrowRightIcon } from "../components/Icons";
 import { ResilientImage } from "../components/ResilientImage";
+import { formatIstDateTime, NOT_AVAILABLE } from "../utils/dateTime";
 
 const POLL_DELAYS_MS = [2500, 6000, 12000, 22000, 35000];
 const SUPPORT_EMAIL = "support@daymarkcoffee.in";
 
 function formatDateTime(iso?: string): string {
-  if (!iso) return "—";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  const formatted = formatIstDateTime(iso);
+  return formatted === NOT_AVAILABLE ? "—" : formatted;
 }
 
 export function PaymentRecoveryPage() {

@@ -208,6 +208,13 @@ export function formatIstCompact(value: TimestampInput): string {
   return `${formatIstDateShort(ms)} · ${formatIstTime(ms)} IST`;
 }
 
+/** e.g. "Thursday · 24 Dec 2026 · 03:48:25 PM IST" */
+export function formatIstActivityStamp(value: TimestampInput): string {
+  const ms = parseTimestampMs(value);
+  if (ms === null) return NOT_AVAILABLE;
+  return `${formatIstDay(ms)} · ${formatIstDateShort(ms)} · ${formatIstTime(ms)} IST`;
+}
+
 /** Returns structured IST breakdown with full precision and timezone label. */
 export function formatIstFull(value: TimestampInput): FormattedIstFull {
   const ms = parseTimestampMs(value);

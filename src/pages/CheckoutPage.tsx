@@ -737,7 +737,7 @@ export function CheckoutPage() {
         const idToken = await authCheck.user.getIdToken();
         const nextAttemptNumber = paymentAttemptCountRef.current + 1;
         paymentAttemptCountRef.current = nextAttemptNumber;
-        const attemptId = generatePaymentAttemptId();
+        let attemptId = generatePaymentAttemptId();
         activePaymentAttemptId = attemptId;
 
         // 1. Create pending order in Firestore BEFORE initiating Razorpay checkout.
@@ -778,9 +778,19 @@ export function CheckoutPage() {
           orderNumber: pendingOrderNumber,
           timeoutSeconds: 300,
           callbacks: {
-            onAttemptCreated: async ({ razorpayOrderId, amountInRupees, mode, method }) => {
+            onAttemptCreated: async ({
+              razorpayOrderId,
+              amountInRupees,
+              mode,
+              method,
+              attemptId: serverAttemptId,
+              serverSynced,
+            }) => {
+              const resolvedAttemptId = serverAttemptId || attemptId;
+              attemptId = resolvedAttemptId;
+              activePaymentAttemptId = resolvedAttemptId;
               const recoveryDraft: PendingPaymentRecoveryRecord = {
-                attemptId,
+                attemptId: resolvedAttemptId,
                 orderId: pendingOrderId,
                 orderNumber: pendingOrderNumber,
                 uid: authCheck.user.uid,
@@ -806,25 +816,27 @@ export function CheckoutPage() {
                 createdAt: new Date().toISOString(),
               };
               savePendingPaymentRecovery(recoveryDraft);
-              if (pendingOrderId) {
-                await attachRazorpayOrderToPendingOrder(pendingOrderId, razorpayOrderId, mode);
+              if (!serverSynced) {
+                if (pendingOrderId) {
+                  await attachRazorpayOrderToPendingOrder(pendingOrderId, razorpayOrderId, mode);
+                }
+                await createPaymentAttempt({
+                  attemptId: resolvedAttemptId,
+                  orderId: pendingOrderId,
+                  orderNumber: pendingOrderNumber,
+                  razorpayOrderId,
+                  customerId: authCheck.user.uid,
+                  customerEmail: form.email.trim(),
+                  customerName: customerDisplayName,
+                  amount: amountInRupees,
+                  method,
+                  status: "Pending",
+                  rawGatewayStatus: "created",
+                  verificationSource: "checkout_client",
+                  mode,
+                  attemptNumber: nextAttemptNumber,
+                });
               }
-              await createPaymentAttempt({
-                attemptId,
-                orderId: pendingOrderId,
-                orderNumber: pendingOrderNumber,
-                razorpayOrderId,
-                customerId: authCheck.user.uid,
-                customerEmail: form.email.trim(),
-                customerName: customerDisplayName,
-                amount: amountInRupees,
-                method,
-                status: "Pending",
-                rawGatewayStatus: "created",
-                verificationSource: "checkout_client",
-                mode,
-                attemptNumber: nextAttemptNumber,
-              });
             },
             onAttemptFailed: async ({
               paymentId,
@@ -832,6 +844,7 @@ export function CheckoutPage() {
               failureCode,
               rawGatewayStatus,
             }) => {
+              const targetAttemptId = activePaymentAttemptId || attemptId;
               // If Razorpay issued a payment ID, let the dedicated /payment-verification
               // endpoint confirm the true gateway status before marking the order failed.
               if (paymentId && rawGatewayStatus !== "cancelled") {
@@ -841,7 +854,7 @@ export function CheckoutPage() {
               // the order Paid or Failed — leave it Awaiting Payment so the customer can
               // retry from Checkout or My Orders and late webhooks can still confirm it.
               if (rawGatewayStatus === "cancelled") {
-                await recordClientPaymentAttemptFailed(attemptId, {
+                await recordClientPaymentAttemptFailed(targetAttemptId, {
                   failureReason,
                   failureCode,
                   cancelled: true,
@@ -852,7 +865,7 @@ export function CheckoutPage() {
               if (pendingOrderId) {
                 await markPendingOrderFailed(pendingOrderId, paymentId);
               }
-              await recordClientPaymentAttemptFailed(attemptId, {
+              await recordClientPaymentAttemptFailed(targetAttemptId, {
                 failureReason,
                 failureCode,
               });
@@ -914,7 +927,31 @@ export function CheckoutPage() {
               // Server-side Admin SDK (verify-payment & webhook) authoritatively marks payments Success/verified.
             },
           },
-        }).catch((payErr: RazorpayFlowError) => {
+        }).catch(async (payErr: RazorpayFlowError) => {
+          if (payErr?.retryCode === "ALREADY_PAID") {
+            clearPendingPaymentRecovery(authCheck.user.uid);
+            setPendingRecovery(null);
+            const existingPaidOrder =
+              (pendingOrderId
+                ? (await fetchCustomerOrders(authCheck.user.uid).catch(() => [])).find(
+                    (o) => o.id === pendingOrderId
+                  )
+                : null) ||
+              (payErr.paymentId
+                ? await findExistingOrderByRazorpayPaymentId(authCheck.user.uid, payErr.paymentId).catch(
+                    () => null
+                  )
+                : null);
+            if (existingPaidOrder) {
+              orderCompletedRef.current = true;
+              showToast("This order has already been paid and confirmed!");
+              completeOrder(existingPaidOrder, activePaymentAttemptId || payErr.attemptId);
+              throw payErr;
+            }
+            showToast(payErr.message || "This order has already been paid and confirmed.");
+            navigate("/account", { replace: true });
+            throw payErr;
+          }
           const payState = payErr?.paymentState;
           if (payState === "submitted") {
             // Immediately redirected to /payment-verification for authoritative backend check

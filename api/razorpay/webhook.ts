@@ -110,14 +110,19 @@ async function fetchCapturedPaymentForOrder(
   );
 }
 
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
+
 /**
  * Verified Razorpay Webhook endpoint (Vercel Hobby ₹0 + Standard Firebase Spark ₹0).
- * - Verifies exact raw HTTP body against RAZORPAY_WEBHOOK_SECRET via timing-safe HMAC-SHA256.
- * - When Firebase Admin env vars are configured (for `daymark-store`), persistently
- *   deduplicates events, confirms orders atomically, deducts stock strictly once,
- *   prevents duplicate orders, clears the customer's cart, and sends confirmation email
- *   even if the customer immediately closes their browser.
- * - Gracefully returns 200 (unpersisted) if Admin env vars are not yet set in Vercel.
+ * - Disables Vercel pre-parsing (`bodyParser: false`) so HMAC-SHA256 verifies exact raw wire bytes.
+ * - Re-verifies payment entity against Razorpay REST API when API keys are set.
+ * - Persistently deduplicates events, confirms orders atomically, deducts stock strictly once,
+ *   prevents duplicate orders, records payments & IST timestamps, clears cart, and queues email
+ *   even if the customer closes their browser immediately after payment.
  */
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if ((req.method || "").toUpperCase() !== "POST") {
@@ -125,8 +130,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
 
-  const config = getRazorpayConfig();
-  if (!config.webhookSecret) {
+  const rzpConfig = getRazorpayConfig();
+  if (!rzpConfig.webhookSecret) {
+    console.error("[razorpay-webhook] rejected: RAZORPAY_WEBHOOK_SECRET missing");
     sendJson(res, 503, {
       error: "RAZORPAY_WEBHOOK_SECRET is not configured on the server.",
     });
@@ -140,13 +146,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   try {
     rawBody = await readRawBody(req, 256 * 1024);
   } catch (err) {
+    console.warn("[razorpay-webhook] unreadable body", { eventId });
     sendJson(res, 400, {
       error: err instanceof Error ? err.message : "Could not read webhook body.",
     });
     return;
   }
 
-  if (!verifyRazorpayWebhookSignature(rawBody, signature, config.webhookSecret)) {
+  if (!verifyRazorpayWebhookSignature(rawBody, signature, rzpConfig.webhookSecret)) {
+    console.warn("[razorpay-webhook] signature verification failed", {
+      eventId,
+      bodyLength: rawBody.length,
+      hasSignature: Boolean(signature),
+    });
     sendJson(res, 401, { error: "Invalid webhook signature." });
     return;
   }
@@ -155,6 +167,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   try {
     parsed = JSON.parse(rawBody) as RazorpayWebhookPayload;
   } catch {
+    console.warn("[razorpay-webhook] invalid JSON payload", { eventId });
     sendJson(res, 400, { error: "Invalid JSON webhook payload." });
     return;
   }
@@ -168,6 +181,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     `${eventName}:${paymentEntity?.id || refundEntity?.id || orderEntity?.id || "unknown"}:${paymentEntity?.status || refundEntity?.status || orderEntity?.status || ""}`;
 
   if (!SUPPORTED_EVENTS.has(eventName)) {
+    console.info("[razorpay-webhook] ignored event", { eventName, eventId: dedupeKey });
     sendJson(res, 200, {
       received: true,
       ignored: true,
@@ -179,8 +193,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
   // Server-side Razorpay REST re-verification for payment/order events when API keys are set
   const isRefundEvent = eventName === "refund.processed" || eventName === "refund.failed";
-  if (!isRefundEvent && config.configured) {
-    const authHeader = buildRazorpayAuthHeader(config.keyId, config.keySecret);
+  if (!isRefundEvent && rzpConfig.configured) {
+    const authHeader = buildRazorpayAuthHeader(rzpConfig.keyId, rzpConfig.keySecret);
     try {
       if (paymentEntity?.id) {
         const livePayment = await verifyPaymentWithRazorpayApi(paymentEntity.id, authHeader);
@@ -200,10 +214,22 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           };
         }
       }
-    } catch {
-      // Proceed with HMAC-verified webhook payload; transaction validates status & amount
+    } catch (verifyErr) {
+      console.warn("[razorpay-webhook] REST re-verification fallback to HMAC-verified payload", {
+        eventName,
+        eventId: dedupeKey,
+        reason: verifyErr instanceof Error ? verifyErr.message : "unknown",
+      });
     }
   } else if (!isRefundEvent && paymentEntity && orderEntity?.notes) {
+    paymentEntity = {
+      ...paymentEntity,
+      notes: { ...orderEntity.notes, ...(paymentEntity.notes || {}) },
+    };
+  }
+
+  // Ensure orderEntity notes are always propagated onto paymentEntity even if REST returned subset
+  if (!isRefundEvent && paymentEntity && orderEntity?.notes) {
     paymentEntity = {
       ...paymentEntity,
       notes: { ...orderEntity.notes, ...(paymentEntity.notes || {}) },
@@ -267,7 +293,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         : "",
     failureCode:
       status === "Failed" ? String(paymentEntity?.error_code || "payment_failed").slice(0, 64) : "",
-    mode: config.mode,
+    mode: rzpConfig.mode,
     verifiedAt: new Date().toISOString(),
   };
 
@@ -281,10 +307,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         paymentEntity,
         refundEntity,
         razorpayOrderIdFallback: orderEntity?.id || "",
-        mode: config.mode,
+        mode: rzpConfig.mode,
       });
 
       const adminStatus = getFirebaseAdminStatus();
+      console.info("[razorpay-webhook] processed", {
+        eventName,
+        eventId: dedupeKey,
+        orderId: result.orderId || "",
+        paymentId: result.paymentId || sanitizedSummary.paymentId,
+        outcome: result.outcome,
+        duplicate: result.duplicate,
+        emailSent: Boolean(result.emailSent),
+      });
       sendJson(res, 200, {
         received: true,
         duplicate: result.duplicate,
@@ -299,6 +334,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       });
       return;
     } catch (err) {
+      console.error("[razorpay-webhook] firestore persistence error (will retry)", {
+        eventName,
+        eventId: dedupeKey,
+        message: err instanceof Error ? err.message : "Database write failed.",
+      });
       // Return 500 so Razorpay automatically retries transient Firestore errors
       sendJson(res, 500, {
         error: "Temporary error persisting webhook event. Razorpay should retry.",
@@ -308,6 +348,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return;
     }
   }
+
+  console.warn("[razorpay-webhook] Firebase Admin SDK not configured; event not persisted to Firestore", {
+    eventName,
+    eventId: dedupeKey,
+  });
 
   // Fallback when Firebase Admin env vars are not yet configured in Vercel
   if (markEventSeenInMemory(dedupeKey)) {

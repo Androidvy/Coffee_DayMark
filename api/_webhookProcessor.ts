@@ -81,7 +81,12 @@ function clampText(raw: unknown, maxLen: number): string {
  */
 async function findOrderIdForPayment(
   db: Firestore,
-  params: { notesOrderId?: string; razorpayOrderId?: string; paymentId?: string }
+  params: {
+    notesOrderId?: string;
+    notesOrderNumber?: string;
+    razorpayOrderId?: string;
+    paymentId?: string;
+  }
 ): Promise<string | null> {
   if (params.notesOrderId && SAFE_ID_RE.test(params.notesOrderId)) {
     const snap = await db.collection("orders").doc(params.notesOrderId).get();
@@ -132,6 +137,17 @@ async function findOrderIdForPayment(
         const orderSnap = await db.collection("orders").doc(linked).get();
         if (orderSnap.exists) return orderSnap.id;
       }
+    }
+  }
+  if (params.notesOrderNumber) {
+    const normalizedNo = params.notesOrderNumber.trim().slice(0, 24);
+    if (normalizedNo.length >= 4) {
+      const qByNumber = await db
+        .collection("orders")
+        .where("orderNumber", "==", normalizedNo)
+        .limit(1)
+        .get();
+      if (!qByNumber.empty) return qByNumber.docs[0].id;
     }
   }
   return null;
@@ -544,9 +560,12 @@ export async function processVerifiedWebhookWithAdmin(
     const amountInRupees = typeof p.amount === "number" ? Math.round(p.amount) / 100 : 0;
     const safeDetails = extractSafeRazorpayPaymentDetails(p);
     const notesOrderId = typeof p.notes?.orderId === "string" ? p.notes.orderId.trim() : "";
+    const notesOrderNumber =
+      typeof p.notes?.orderNumber === "string" ? p.notes.orderNumber.trim() : "";
 
     const matchedOrderId = await findOrderIdForPayment(db, {
       notesOrderId,
+      notesOrderNumber,
       razorpayOrderId,
       paymentId,
     });
@@ -565,7 +584,7 @@ export async function processVerifiedWebhookWithAdmin(
       );
     }
 
-    // Unlinked payment (order doc doesn't exist yet): record verified attempt for Admin Recovery
+    // Unlinked payment (order doc doesn't exist yet): record verified attempt with IST timestamps for Admin Recovery
     if (!matchedOrderId) {
       if (paymentAttemptId) {
         const payRef = db.collection("payments").doc(paymentAttemptId);
@@ -575,12 +594,18 @@ export async function processVerifiedWebhookWithAdmin(
             : rawStatus === "failed"
               ? "Failed"
               : "Pending";
+        const resolvedRawGwStatus =
+          mappedStatus === "Success" ? rawStatus : mappedStatus === "Failed" ? "failed" : "pending";
+        const gatewayCreatedTsUnlinked = gatewayEpochToTimestamp(p.created_at);
+        const isWebhookCallUnlinked = verificationSource === "razorpay_webhook";
+
         await db.runTransaction(async (tx) => {
           const snap = await tx.get(payRef);
-          const customerId = String(p.notes?.userId || snap.data()?.customerId || "unlinked_customer")
+          const existingPayData = snap.exists ? ((snap.data() || {}) as Record<string, unknown>) : null;
+          const customerId = String(p.notes?.userId || existingPayData?.customerId || "unlinked_customer")
             .replace(/[^a-zA-Z0-9_-]/g, "_")
             .slice(0, 128);
-          const customerEmail = clampText(p.notes?.email || snap.data()?.customerEmail || "", 160);
+          const customerEmail = clampText(p.notes?.email || existingPayData?.customerEmail || "", 160);
           const failureReason =
             mappedStatus === "Failed"
               ? clampText(p.error_description || p.error_reason || "Payment failed at gateway.", 300)
@@ -588,23 +613,38 @@ export async function processVerifiedWebhookWithAdmin(
           const failureCode =
             mappedStatus === "Failed" ? clampText(p.error_code || "payment_failed", 64) : "";
 
+          const tsPatch: Record<string, unknown> = {};
+          if (isWebhookCallUnlinked) {
+            tsPatch.webhookReceivedAt = FieldValue.serverTimestamp();
+          }
+          if (gatewayCreatedTsUnlinked) {
+            setImmutableMilestone(tsPatch, existingPayData, "gatewayCreatedAt", gatewayCreatedTsUnlinked);
+          }
+          if (resolvedRawGwStatus === "authorized") {
+            setImmutableMilestone(tsPatch, existingPayData, "authorizedAt", FieldValue.serverTimestamp());
+          } else if (resolvedRawGwStatus === "captured") {
+            setImmutableMilestone(tsPatch, existingPayData, "capturedAt", FieldValue.serverTimestamp());
+          } else if (resolvedRawGwStatus === "failed") {
+            setImmutableMilestone(tsPatch, existingPayData, "failedAt", FieldValue.serverTimestamp());
+          }
+
           if (snap.exists) {
             tx.update(payRef, {
               paymentId,
-              razorpayOrderId: razorpayOrderId || snap.data()?.razorpayOrderId || "",
+              razorpayOrderId: razorpayOrderId || existingPayData?.razorpayOrderId || "",
               method: safeDetails.method,
               paymentMethodDetail: safeDetails.paymentMethodDetail,
               methodProvider: safeDetails.methodProvider,
               transactionRef: safeDetails.transactionRef,
               status: mappedStatus,
-              rawGatewayStatus:
-                mappedStatus === "Success" ? rawStatus : mappedStatus === "Failed" ? "failed" : "pending",
+              rawGatewayStatus: resolvedRawGwStatus,
               failureReason,
               failureCode,
               verificationSource: verificationSource,
               verified: mappedStatus === "Success",
               mode: input.mode,
               lastWebhookEventId: input.eventId.slice(0, 128),
+              ...tsPatch,
               updatedAt: FieldValue.serverTimestamp(),
             });
           } else {
@@ -624,8 +664,7 @@ export async function processVerifiedWebhookWithAdmin(
               methodProvider: safeDetails.methodProvider,
               transactionRef: safeDetails.transactionRef,
               status: mappedStatus,
-              rawGatewayStatus:
-                mappedStatus === "Success" ? rawStatus : mappedStatus === "Failed" ? "failed" : "pending",
+              rawGatewayStatus: resolvedRawGwStatus,
               failureReason,
               failureCode,
               verificationSource: verificationSource,
@@ -633,8 +672,10 @@ export async function processVerifiedWebhookWithAdmin(
               mode: input.mode,
               attemptNumber: 1,
               lastWebhookEventId: input.eventId.slice(0, 128),
+              initiatedAt: gatewayCreatedTsUnlinked || FieldValue.serverTimestamp(),
               createdAt: FieldValue.serverTimestamp(),
               updatedAt: FieldValue.serverTimestamp(),
+              ...tsPatch,
             });
           }
         });
@@ -839,6 +880,29 @@ export async function processVerifiedWebhookWithAdmin(
             failureCode: "",
           });
           return { outcome: "duplicate_payment_flagged", orderData: order };
+        }
+        // Sync any missing milestone timestamps (e.g., payment.captured arriving after payment.authorized)
+        const syncPatch: Record<string, unknown> = {};
+        if (isWebhookCall) {
+          syncPatch.lastWebhookReceivedAt = FieldValue.serverTimestamp();
+        }
+        if (gatewayCreatedTs) {
+          setImmutableMilestone(syncPatch, order, "paymentInitiatedAt", gatewayCreatedTs);
+        }
+        if (rawStatus === "authorized") {
+          setImmutableMilestone(syncPatch, order, "paymentAuthorizedAt", FieldValue.serverTimestamp());
+        } else {
+          setImmutableMilestone(syncPatch, order, "paymentCapturedAt", FieldValue.serverTimestamp());
+        }
+        if (!existingPaymentId && paymentId) {
+          syncPatch.razorpayPaymentId = paymentId;
+        }
+        if (!existingRzpOrderId && razorpayOrderId) {
+          syncPatch.razorpayOrderId = razorpayOrderId;
+        }
+        if (Object.keys(syncPatch).length > 0) {
+          syncPatch.updatedAt = FieldValue.serverTimestamp();
+          tx.update(orderRef, syncPatch);
         }
         upsertPayment({
           status: "Success",
@@ -1058,7 +1122,10 @@ export async function processVerifiedWebhookWithAdmin(
     const gatewayCreatedTsPost = gatewayEpochToTimestamp(p.created_at);
     const activitySource = isWebhookSource ? "razorpay_webhook" : "razorpay_verify";
     if (matchedOrderId) {
-      if (txResult.outcome === "order_confirmed_by_webhook") {
+      if (
+        txResult.outcome === "order_confirmed_by_webhook" ||
+        txResult.outcome === "already_confirmed_idempotent"
+      ) {
         const payEventType = rawStatus === "authorized" ? "payment_authorized" : "payment_captured";
         await recordOrderActivity(db, {
           orderId: matchedOrderId,

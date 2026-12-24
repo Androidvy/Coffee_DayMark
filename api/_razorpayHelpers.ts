@@ -29,13 +29,21 @@ export function getRazorpayConfig(): RazorpayServerConfig {
   const stdSecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
   const legacyId = (process.env.key_id || "").trim();
   const legacySecret = (process.env.key_secret || "").trim();
-  const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || "").trim();
+  const stdWebhook = (process.env.RAZORPAY_WEBHOOK_SECRET || "").trim();
+  const legacyWebhook = (
+    process.env.razorpay_webhook_secret ||
+    process.env.webhook_secret ||
+    ""
+  ).trim();
+  const webhookSecret = stdWebhook || legacyWebhook;
 
   const keyId = stdId || legacyId;
   const keySecret = stdSecret || legacySecret;
   const configured = Boolean(keyId && keySecret);
   const mode: "test" | "live" = keyId.startsWith("rzp_live_") ? "live" : "test";
-  const usedLegacyNames = Boolean((!stdId && legacyId) || (!stdSecret && legacySecret));
+  const usedLegacyNames = Boolean(
+    (!stdId && legacyId) || (!stdSecret && legacySecret) || (!stdWebhook && legacyWebhook)
+  );
 
   return { configured, keyId, keySecret, webhookSecret, mode, usedLegacyNames };
 }

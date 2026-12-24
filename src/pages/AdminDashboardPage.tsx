@@ -46,7 +46,14 @@ import type {
   ShippingCalculationResult,
   ShippingSettings,
 } from "../../shared/shippingTypes";
-import { formatIstDate, formatIstDay, formatIstTime } from "../utils/dateTime";
+import {
+  formatIstCompact,
+  formatIstDate,
+  formatIstDateShort,
+  formatIstDateTime,
+  formatIstDay,
+  formatIstTime,
+} from "../utils/dateTime";
 import { formatPrice, formatWeightGrams, INDIAN_STATES, type RoastType } from "../data/products";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
@@ -489,14 +496,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     }
   }, [adminUid, isVerified, isAdmin, loadAdminWorkspace]);
 
-  const todayLabel = useMemo(
-    () =>
-      new Date().toLocaleDateString("en-IN", {
-        month: "short",
-        day: "numeric",
-      }),
-    []
-  );
+  const todayLabel = useMemo(() => `${formatIstDateShort(Date.now())} (IST)`, []);
 
   // KPI Metrics — strictly count confirmed orders toward revenue, order counts, and active fulfillment
   const stats = useMemo(() => {
@@ -1651,10 +1651,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                               <strong className="admin-recent-num">{o.orderNumber}</strong>
                               <span className="admin-recent-customer truncate">
                                 {o.address.firstName} {o.address.lastName} &middot;{" "}
-                                {new Date(o.createdAt).toLocaleDateString("en-IN", {
-                                  day: "numeric",
-                                  month: "short",
-                                })}
+                                {formatIstCompact(o.createdAt)}
                               </span>
                             </div>
                             <div className="text-right shrink-0">
@@ -1827,13 +1824,15 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                             <h2 className="admin-panel-title mb-0">
                               {editingProduct.id ? `Edit ${editingProduct.name}` : "New coffee product"}
                             </h2>
-                            {editingProduct.createdAt && (
+                            {(editingProduct.createdAt || editingProduct.updatedAt) && (
                               <p className="admin-order-meta mt-1 mb-0">
-                                Created: {new Date(editingProduct.createdAt).toLocaleDateString("en-IN", {
-                                  day: "numeric",
-                                  month: "short",
-                                  year: "numeric",
-                                })}
+                                {editingProduct.createdAt && (
+                                  <span>Created: {formatIstDateTime(editingProduct.createdAt)}</span>
+                                )}
+                                {editingProduct.createdAt && editingProduct.updatedAt && " · "}
+                                {editingProduct.updatedAt && (
+                                  <span>Updated: {formatIstDateTime(editingProduct.updatedAt)}</span>
+                                )}
                               </p>
                             )}
                           </div>
@@ -2305,6 +2304,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                                 </div>
                                 <p className="admin-order-meta">
                                   {formatPrice(prod.price)} · {prod.notes} · {prod.weight}
+                                  {prod.updatedAt ? ` · Updated ${formatIstCompact(prod.updatedAt)}` : ""}
                                 </p>
                               </div>
                             </div>
@@ -4134,6 +4134,17 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
       {selectedPayment && (
         <AdminPaymentDetailModal
           payment={selectedPayment}
+          linkedOrder={
+            (selectedPayment.orderId
+              ? orders.find((o) => o.id === selectedPayment.orderId)
+              : undefined) ||
+            (selectedPayment.paymentId
+              ? orders.find((o) => o.razorpayPaymentId === selectedPayment.paymentId)
+              : undefined) ||
+            (selectedPayment.razorpayOrderId
+              ? orders.find((o) => o.razorpayOrderId === selectedPayment.razorpayOrderId)
+              : undefined)
+          }
           reconciling={reconcilingPaymentId === selectedPayment.id}
           onClose={() => setSelectedPaymentId(null)}
           onReconcile={handleReconcilePayment}

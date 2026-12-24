@@ -1145,12 +1145,21 @@ export async function mergeGuestCartToFirestore(
 
     merged[productId] = nextQty;
     if (nextQty !== remoteQty) {
-      batch.set(doc(db, "users", uid, "cart", productId), {
-        productId,
-        userId: uid,
-        qty: nextQty,
-        updatedAt: serverTimestamp(),
-      });
+      const cartDocRef = doc(db, "users", uid, "cart", productId);
+      if (remoteQty > 0) {
+        batch.update(cartDocRef, {
+          qty: nextQty,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(cartDocRef, {
+          productId,
+          userId: uid,
+          qty: nextQty,
+          addedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
       hasWrites = true;
     }
   });
