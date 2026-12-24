@@ -8952,4 +8952,80 @@ button { font-family: inherit; }
   }
 }
 
+/* ---------- Payment Verification Loading Page ---------- */
+.dm-verify-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 1.5rem 0 1rem;
+}
 
+.dm-verify-spinner-wrap {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  display: grid;
+  place-items: center;
+}
+
+.dm-verify-spinner {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 3px solid rgba(36, 58, 48, 0.14);
+  border-top-color: var(--dm-green, #243A30);
+  animation: dmVerifySpin 0.9s linear infinite;
+}
+
+.dm-verify-spinner-icon {
+  color: var(--dm-green, #243A30);
+}
+
+@keyframes dmVerifySpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dm-verify-status-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.75rem;
+  width: 100%;
+  max-width: 36rem;
+}
+
+.dm-verify-status-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.85rem 1rem;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 1px solid rgba(38, 35, 27, 0.1);
+}
+
+.dm-verify-status-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #6B6558;
+}
+
+.dm-verify-status-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--dm-green, #243A30);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dm-verify-spinner {
+    animation-duration: 2.4s;
+  }
+}

@@ -40,6 +40,12 @@ const OrderConfirmationPage = lazyRoute(() =>
 const PaymentRecoveryPage = lazyRoute(() =>
   routeLoaders.paymentRecovery().then((m) => ({ default: m.PaymentRecoveryPage }))
 );
+const PaymentVerificationPage = lazyRoute(() =>
+  routeLoaders.paymentVerification().then((m) => ({ default: m.PaymentVerificationPage }))
+);
+const PaymentFailedPage = lazyRoute(() =>
+  routeLoaders.paymentFailed().then((m) => ({ default: m.PaymentFailedPage }))
+);
 const ShippingPage = lazyRoute(() => routeLoaders.shipping().then((m) => ({ default: m.ShippingPage })));
 const AdminDashboardPage = lazyRoute(() =>
   routeLoaders.admin().then((m) => ({ default: m.AdminDashboardPage }))
@@ -165,6 +171,12 @@ function DaymarkShell() {
       case "/payment-recovery":
         document.title = "Confirming Your Order | DAYMARK";
         break;
+      case "/payment-verification":
+        document.title = "Verifying Your Payment | DAYMARK";
+        break;
+      case "/payment-failed":
+        document.title = "Payment Failed | DAYMARK";
+        break;
       case "/pages/shipping":
         document.title = `Free Shipping ${freeShippingLabel} | DAYMARK`;
         break;
@@ -234,6 +246,16 @@ function DaymarkShell() {
           {route === "/payment-recovery" && (
             <RequireAuth blockUntilVerified>
               <PaymentRecoveryPage />
+            </RequireAuth>
+          )}
+          {route === "/payment-verification" && (
+            <RequireAuth blockUntilVerified>
+              <PaymentVerificationPage />
+            </RequireAuth>
+          )}
+          {route === "/payment-failed" && (
+            <RequireAuth blockUntilVerified>
+              <PaymentFailedPage />
             </RequireAuth>
           )}
           {route === "/pages/shipping" && <ShippingPage />}

@@ -11,6 +11,8 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from "../_razorpayHelpers.js";
+import { getFirebaseAdminDb } from "../_firebaseAdmin.js";
+import { processVerifiedWebhookWithAdmin } from "../_webhookProcessor.js";
 
 const ORDER_ID_RE = /^order_[A-Za-z0-9]{6,40}$/;
 const PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,40}$/;
@@ -169,6 +171,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return;
     }
 
+    // Reject mismatched payment ID and order ID pairs if both were supplied
+    if (
+      ORDER_ID_RE.test(razorpayOrderId) &&
+      selected.order_id &&
+      selected.order_id !== razorpayOrderId
+    ) {
+      sendJson(res, 400, { error: "Razorpay payment ID does not match the provided order ID." });
+      return;
+    }
+
     // Ownership guard when notes.userId is attached
     const noteUid = typeof selected.notes?.userId === "string" ? selected.notes.userId : "";
     if (noteUid && noteUid !== caller.uid && !isBootstrapAdmin) {
@@ -181,6 +193,45 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     const isFailed = rawGatewayStatus === "failed";
     const normalizedStatus = isSuccess ? "Success" : isFailed ? "Failed" : "Pending";
     const safeDetails = extractSafeRazorpayPaymentDetails(selected);
+
+    let serverOrderOutcome: string | undefined;
+    let serverOrderId: string | undefined;
+    let orderConfirmedServerSide = false;
+    if ((isSuccess || isFailed) && String(selected.currency || "INR").toUpperCase() === "INR") {
+      const adminDb = getFirebaseAdminDb();
+      if (adminDb) {
+        try {
+          const result = await processVerifiedWebhookWithAdmin(adminDb, {
+            eventId: `status_${selected.id}_${rawGatewayStatus}`,
+            eventName:
+              rawGatewayStatus === "captured"
+                ? "payment.captured"
+                : rawGatewayStatus === "authorized"
+                  ? "payment.authorized"
+                  : "payment.failed",
+            paymentEntity: selected as unknown as Record<string, unknown>,
+            razorpayOrderIdFallback: razorpayOrderId || selected.order_id,
+            mode: config.mode,
+            verificationSource: "razorpay_verified",
+            expectedUserId: isBootstrapAdmin ? undefined : caller.uid,
+          });
+          if (result.outcome === "rejected_owner_mismatch") {
+            sendJson(res, 403, { error: "You do not have permission to inspect this payment." });
+            return;
+          }
+          serverOrderOutcome = result.outcome;
+          serverOrderId = result.orderId;
+          orderConfirmedServerSide =
+            result.outcome === "order_confirmed_by_webhook" ||
+            result.outcome === "already_confirmed_idempotent" ||
+            result.outcome === "duplicate_payment_flagged" ||
+            result.outcome === "flagged_refund_stock_unavailable" ||
+            result.outcome === "flagged_refund_amount_mismatch";
+        } catch {
+          // Non-fatal: webhook or next retry will reconcile
+        }
+      }
+    }
 
     const noteEmail = typeof selected.notes?.email === "string" ? selected.notes.email.trim() : "";
     const resolvedEmail = String(selected.email || noteEmail || "").trim().slice(0, 160);
@@ -211,6 +262,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           )
         : "",
       failureCode: isFailed ? String(selected.error_code || "payment_failed").slice(0, 64) : "",
+      orderConfirmedServerSide,
+      serverOrderOutcome,
+      serverOrderId,
       mode: config.mode,
       checkedAt: new Date().toISOString(),
     });

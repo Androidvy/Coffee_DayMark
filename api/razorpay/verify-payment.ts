@@ -155,18 +155,53 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         .slice(0, 300);
       const failureCode = String(payment.error_code || payment.error?.code || rawStatus).slice(0, 64);
       const isPending = rawStatus === "created" || rawStatus === "pending";
+      const isFailed = rawStatus === "failed";
+
+      let serverOrderOutcome: string | undefined;
+      let serverOrderId: string | undefined;
+      if (isFailed) {
+        const adminDb = getFirebaseAdminDb();
+        if (adminDb) {
+          try {
+            const failRes = await processVerifiedWebhookWithAdmin(adminDb, {
+              eventId: `verify_${paymentId}_failed`,
+              eventName: "payment.failed",
+              paymentEntity: payment,
+              razorpayOrderIdFallback: orderId,
+              mode: config.mode,
+              verificationSource: "razorpay_verified",
+              expectedUserId: caller.uid,
+            });
+            if (failRes.outcome === "rejected_owner_mismatch") {
+              sendJson(res, 403, {
+                verified: false,
+                error: "Order ownership verification failed.",
+              });
+              return;
+            }
+            serverOrderOutcome = failRes.outcome;
+            serverOrderId = failRes.orderId;
+          } catch {
+            // Non-fatal: webhook will reconcile in background
+          }
+        }
+      }
+
       sendJson(res, isPending ? 202 : 400, {
         verified: false,
         orderId,
         paymentId,
         rawStatus,
         pending: isPending,
+        failed: isFailed,
         method: methodLabel,
         paymentMethodDetail: safeDetails.paymentMethodDetail,
         methodProvider: safeDetails.methodProvider,
         transactionRef: safeDetails.transactionRef,
         failureReason: isPending ? "" : reason,
         failureCode: isPending ? "" : failureCode,
+        serverOrderOutcome,
+        serverOrderId,
         error: reason,
       });
       return;
@@ -179,7 +214,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     if (adminDb) {
       try {
         const result = await processVerifiedWebhookWithAdmin(adminDb, {
-          eventId: `verify_${paymentId}`,
+          eventId: `verify_${paymentId}_${rawStatus}`,
           eventName: rawStatus === "captured" ? "payment.captured" : "payment.authorized",
           paymentEntity: payment,
           razorpayOrderIdFallback: orderId,

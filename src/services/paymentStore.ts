@@ -757,6 +757,94 @@ export function loadLastPaymentSession(): LastPaymentSession | null {
   }
 }
 
+export interface PendingVerificationSession {
+  orderId: string;
+  orderNumber?: string;
+  attemptId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId?: string;
+  razorpaySignature?: string;
+  expectedAmountInPaise: number;
+  amountInRupees: number;
+  mode: "test" | "live";
+  paymentOption: "upi" | "card";
+  email?: string;
+  items?: AttemptedOrderItemSnapshot[];
+  failureHint?: string;
+  failureCodeHint?: string;
+  createdAt: string;
+}
+
+const PENDING_VERIFICATION_KEY = "daymark-pending-verification";
+const SIGNATURE_HEX_RE = /^[a-fA-F0-9]{32,128}$/;
+
+export function savePendingVerificationSession(session: PendingVerificationSession): void {
+  try {
+    if (!SAFE_ID_RE.test(session.orderId) || !SAFE_ID_RE.test(session.attemptId)) return;
+    window.sessionStorage.setItem(PENDING_VERIFICATION_KEY, JSON.stringify(session));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export function loadPendingVerificationSession(): PendingVerificationSession | null {
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_VERIFICATION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingVerificationSession>;
+    if (
+      !parsed ||
+      typeof parsed.orderId !== "string" ||
+      !SAFE_ID_RE.test(parsed.orderId) ||
+      typeof parsed.attemptId !== "string" ||
+      !SAFE_ID_RE.test(parsed.attemptId) ||
+      typeof parsed.razorpayOrderId !== "string" ||
+      !RZP_ORDER_ID_RE.test(parsed.razorpayOrderId)
+    ) {
+      return null;
+    }
+    const paymentId =
+      typeof parsed.razorpayPaymentId === "string" && /^pay_[A-Za-z0-9]{6,40}$/.test(parsed.razorpayPaymentId)
+        ? parsed.razorpayPaymentId
+        : undefined;
+    const signature =
+      typeof parsed.razorpaySignature === "string" && SIGNATURE_HEX_RE.test(parsed.razorpaySignature)
+        ? parsed.razorpaySignature
+        : undefined;
+    return {
+      orderId: parsed.orderId,
+      orderNumber: typeof parsed.orderNumber === "string" ? clampStr(parsed.orderNumber, 24) : undefined,
+      attemptId: parsed.attemptId,
+      razorpayOrderId: parsed.razorpayOrderId,
+      razorpayPaymentId: paymentId,
+      razorpaySignature: signature,
+      expectedAmountInPaise: Math.max(0, Math.round(Number(parsed.expectedAmountInPaise) || 0)),
+      amountInRupees: Math.max(0, Number(parsed.amountInRupees) || 0),
+      mode: parsed.mode === "live" ? "live" : "test",
+      paymentOption: parsed.paymentOption === "card" ? "card" : "upi",
+      email: typeof parsed.email === "string" ? clampStr(parsed.email, 160) : undefined,
+      items: Array.isArray(parsed.items) ? parsed.items : undefined,
+      failureHint:
+        typeof parsed.failureHint === "string"
+          ? sanitizePaymentFailureReason(parsed.failureHint)
+          : undefined,
+      failureCodeHint:
+        typeof parsed.failureCodeHint === "string" ? clampStr(parsed.failureCodeHint, 64) : undefined,
+      createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingVerificationSession(): void {
+  try {
+    window.sessionStorage.removeItem(PENDING_VERIFICATION_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export interface PendingPaymentRecoveryRecord {
   attemptId: string;
   orderId?: string;

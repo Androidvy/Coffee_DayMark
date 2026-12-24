@@ -67,6 +67,7 @@ import {
   recordClientPaymentAttemptFailed,
   saveLastPaymentSession,
   savePendingPaymentRecovery,
+  savePendingVerificationSession,
   updatePaymentAttemptOutcome,
   updatePendingPaymentRecovery,
   type PendingPaymentRecoveryRecord,
@@ -815,7 +816,13 @@ export function CheckoutPage() {
               paymentId,
               failureReason,
               failureCode,
+              rawGatewayStatus,
             }) => {
+              // If Razorpay issued a payment ID, let the dedicated /payment-verification
+              // endpoint confirm the true gateway status before marking the order failed.
+              if (paymentId && rawGatewayStatus !== "cancelled") {
+                return;
+              }
               clearPendingPaymentRecovery(authCheck.user.uid);
               if (pendingOrderId) {
                 await markPendingOrderFailed(pendingOrderId, paymentId);
@@ -834,6 +841,46 @@ export function CheckoutPage() {
                 razorpayPaymentId: paymentId,
               });
             },
+            onPaymentSubmitted: async ({
+              razorpayOrderId,
+              razorpayPaymentId,
+              razorpaySignature,
+              expectedAmountInPaise,
+              mode,
+              paymentOption: submittedOption,
+            }) => {
+              updatePendingPaymentRecovery(authCheck.user.uid, {
+                razorpayOrderId,
+                razorpayPaymentId,
+              });
+              if (pendingOrderId && activePaymentAttemptId) {
+                savePendingVerificationSession({
+                  orderId: pendingOrderId,
+                  orderNumber: pendingOrderNumber,
+                  attemptId: activePaymentAttemptId,
+                  razorpayOrderId,
+                  razorpayPaymentId,
+                  razorpaySignature,
+                  expectedAmountInPaise,
+                  amountInRupees: Math.round(expectedAmountInPaise) / 100,
+                  mode,
+                  paymentOption: submittedOption,
+                  email: form.email.trim(),
+                  items: attemptedItemsSnapshot,
+                  createdAt: new Date().toISOString(),
+                });
+                saveLastPaymentSession({
+                  attemptId: activePaymentAttemptId,
+                  orderId: pendingOrderId,
+                  items: attemptedItemsSnapshot,
+                  email: form.email.trim(),
+                });
+                navigate(
+                  `/payment-verification?order=${encodeURIComponent(pendingOrderId)}&attempt=${encodeURIComponent(activePaymentAttemptId)}`,
+                  { replace: true }
+                );
+              }
+            },
             onAttemptVerified: async (verified) => {
               updatePendingPaymentRecovery(authCheck.user.uid, {
                 razorpayOrderId: verified.orderId,
@@ -844,6 +891,10 @@ export function CheckoutPage() {
           },
         }).catch((payErr: RazorpayFlowError) => {
           const payState = payErr?.paymentState;
+          if (payState === "submitted") {
+            // Immediately redirected to /payment-verification for authoritative backend check
+            throw payErr;
+          }
           if (activePaymentAttemptId && (payState === "failed" || payState === "pending")) {
             if (payState === "pending") {
               updatePendingPaymentRecovery(authCheck.user.uid, {
@@ -852,6 +903,22 @@ export function CheckoutPage() {
               });
               const updatedDraft = loadPendingPaymentRecovery(authCheck.user.uid);
               if (updatedDraft) setPendingRecovery(updatedDraft);
+              if (pendingOrderId && payErr.razorpayOrderId) {
+                savePendingVerificationSession({
+                  orderId: pendingOrderId,
+                  orderNumber: pendingOrderNumber,
+                  attemptId: activePaymentAttemptId,
+                  razorpayOrderId: payErr.razorpayOrderId,
+                  razorpayPaymentId: payErr.paymentId,
+                  expectedAmountInPaise: Math.round((pendingOrder.finalTotal || finalTotal) * 100),
+                  amountInRupees: pendingOrder.finalTotal || finalTotal,
+                  mode: razorpayStatus.mode === "live" ? "live" : "test",
+                  paymentOption: paymentOption === "card" ? "card" : "upi",
+                  email: form.email.trim(),
+                  items: attemptedItemsSnapshot,
+                  createdAt: new Date().toISOString(),
+                });
+              }
               saveLastPaymentSession({
                 attemptId: activePaymentAttemptId,
                 orderId: pendingOrderId,
@@ -859,7 +926,8 @@ export function CheckoutPage() {
                 email: form.email.trim(),
               });
               navigate(
-                `/payment-recovery?${pendingOrderId ? `order=${encodeURIComponent(pendingOrderId)}&` : ""}attempt=${encodeURIComponent(activePaymentAttemptId)}`
+                `/payment-verification?${pendingOrderId ? `order=${encodeURIComponent(pendingOrderId)}&` : ""}attempt=${encodeURIComponent(activePaymentAttemptId)}`,
+                { replace: true }
               );
             } else {
               saveLastPaymentSession({
@@ -868,7 +936,33 @@ export function CheckoutPage() {
                 items: attemptedItemsSnapshot,
                 email: form.email.trim(),
               });
-              navigate(`/order-confirmation?attempt=${encodeURIComponent(activePaymentAttemptId)}`);
+              // When Razorpay assigned a payment ID, verify status with backend first so the server
+              // marks the order cancelled reliably and never displays a false failure.
+              if (pendingOrderId && payErr.paymentId && payErr.razorpayOrderId) {
+                savePendingVerificationSession({
+                  orderId: pendingOrderId,
+                  orderNumber: pendingOrderNumber,
+                  attemptId: activePaymentAttemptId,
+                  razorpayOrderId: payErr.razorpayOrderId,
+                  razorpayPaymentId: payErr.paymentId,
+                  expectedAmountInPaise: Math.round((pendingOrder.finalTotal || finalTotal) * 100),
+                  amountInRupees: pendingOrder.finalTotal || finalTotal,
+                  mode: razorpayStatus.mode === "live" ? "live" : "test",
+                  paymentOption: paymentOption === "card" ? "card" : "upi",
+                  email: form.email.trim(),
+                  items: attemptedItemsSnapshot,
+                  createdAt: new Date().toISOString(),
+                });
+                navigate(
+                  `/payment-verification?order=${encodeURIComponent(pendingOrderId)}&attempt=${encodeURIComponent(activePaymentAttemptId)}`,
+                  { replace: true }
+                );
+              } else {
+                navigate(
+                  `/payment-failed?${pendingOrderId ? `order=${encodeURIComponent(pendingOrderId)}&` : ""}attempt=${encodeURIComponent(activePaymentAttemptId)}`,
+                  { replace: true }
+                );
+              }
             }
           }
           throw payErr;
@@ -1071,8 +1165,8 @@ export function CheckoutPage() {
     } catch (err) {
       const flowErr = err as RazorpayFlowError;
       const payState = flowErr?.paymentState;
-      if (payState === "failed" || payState === "pending") {
-        // Customer has already been routed to the dedicated Payment Failed / Pending screen
+      if (payState === "submitted" || payState === "failed" || payState === "pending") {
+        // Customer has already been routed to the dedicated Verification / Failed screen
         return;
       }
       const invalidAuth =

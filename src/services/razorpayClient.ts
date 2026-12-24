@@ -65,6 +65,14 @@ export interface RazorpayLifecycleCallbacks {
     methodProvider?: string;
     transactionRef?: string;
   }) => Promise<void> | void;
+  onPaymentSubmitted?: (info: {
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature: string;
+    expectedAmountInPaise: number;
+    mode: "test" | "live";
+    paymentOption: "upi" | "card";
+  }) => Promise<void> | void;
   onAttemptVerified?: (verified: VerifiedRazorpayPayment) => Promise<void> | void;
 }
 
@@ -146,20 +154,22 @@ export async function fetchRazorpayStatus(): Promise<RazorpayStatusResponse> {
 }
 
 export interface RazorpayFlowError extends Error {
-  paymentState?: "pending" | "failed" | "cancelled";
+  paymentState?: "pending" | "failed" | "cancelled" | "submitted";
   paymentId?: string;
   razorpayOrderId?: string;
+  razorpaySignature?: string;
 }
 
 function createRazorpayFlowError(
   message: string,
-  state: "pending" | "failed" | "cancelled",
-  meta?: { paymentId?: string; razorpayOrderId?: string }
+  state: "pending" | "failed" | "cancelled" | "submitted",
+  meta?: { paymentId?: string; razorpayOrderId?: string; razorpaySignature?: string }
 ): RazorpayFlowError {
   const err = new Error(message) as RazorpayFlowError;
   err.paymentState = state;
   if (meta?.paymentId) err.paymentId = meta.paymentId;
   if (meta?.razorpayOrderId) err.razorpayOrderId = meta.razorpayOrderId;
+  if (meta?.razorpaySignature) err.razorpaySignature = meta.razorpaySignature;
   return err;
 }
 
@@ -295,6 +305,39 @@ export async function openRazorpayPaymentFlow(params: {
         if (settled) return;
         const rzpPaymentId = response.razorpay_payment_id;
         const rzpOrderId = response.razorpay_order_id || orderId;
+        const rzpSignature = response.razorpay_signature || "";
+
+        // Hand off immediately to the dedicated Payment Verification Loading Page
+        // so the backend performs signature + authoritative Razorpay status checks there.
+        if (params.callbacks?.onPaymentSubmitted) {
+          settled = true;
+          try {
+            await Promise.resolve(
+              params.callbacks.onPaymentSubmitted({
+                razorpayOrderId: rzpOrderId,
+                razorpayPaymentId: rzpPaymentId,
+                razorpaySignature: rzpSignature,
+                expectedAmountInPaise,
+                mode,
+                paymentOption: params.paymentOption,
+              })
+            );
+          } catch {
+            /* navigation handles verification */
+          }
+          reject(
+            createRazorpayFlowError(
+              "Redirecting to verify your payment...",
+              "submitted",
+              {
+                paymentId: rzpPaymentId,
+                razorpayOrderId: rzpOrderId,
+                razorpaySignature: rzpSignature,
+              }
+            )
+          );
+          return;
+        }
 
         let activeToken = params.idToken;
         const retryDelays = [700, 1600, 3000];
@@ -547,8 +590,10 @@ export async function openRazorpayPaymentFlow(params: {
           method: params.paymentOption === "card" ? "Card" : "UPI",
         })
       ).catch(() => undefined);
-      const failErr = new Error(failMsg) as Error & { paymentState?: string };
-      failErr.paymentState = "failed";
+      const failErr = createRazorpayFlowError(failMsg, "failed", {
+        paymentId: event?.error?.metadata?.payment_id,
+        razorpayOrderId: event?.error?.metadata?.order_id || orderId,
+      });
       reject(failErr);
     });
 

@@ -14,7 +14,12 @@ export function RouteSkeleton({ route = "/" }: RouteSkeletonProps) {
     route === "/reset-password" ||
     route === "/auth/action";
   const isCartOrCheckout =
-    route === "/cart" || route === "/checkout" || route === "/order-confirmation";
+    route === "/cart" ||
+    route === "/checkout" ||
+    route === "/order-confirmation" ||
+    route === "/payment-verification" ||
+    route === "/payment-failed" ||
+    route === "/payment-recovery";
 
   if (isAuth) {
     return (

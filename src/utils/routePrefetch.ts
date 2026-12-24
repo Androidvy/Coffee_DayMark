@@ -6,6 +6,8 @@ const loaders = {
   checkout: () => import("../pages/CheckoutPage"),
   orderConfirmation: () => import("../pages/OrderConfirmationPage"),
   paymentRecovery: () => import("../pages/PaymentRecoveryPage"),
+  paymentVerification: () => import("../pages/PaymentVerificationPage"),
+  paymentFailed: () => import("../pages/PaymentFailedPage"),
   shipping: () => import("../pages/ShippingPage"),
   admin: () => import("../pages/AdminDashboardPage"),
   adminShipping: () => import("../pages/AdminShippingPage"),
@@ -43,6 +45,12 @@ function resolveLoaderKey(path: string): keyof typeof loaders | null {
     case "/payment-recovery":
     case "/payment-recovery.html":
       return "paymentRecovery";
+    case "/payment-verification":
+    case "/payment-verification.html":
+      return "paymentVerification";
+    case "/payment-failed":
+    case "/payment-failed.html":
+      return "paymentFailed";
     case "/pages/shipping":
     case "/pages/shipping.html":
       return "shipping";
