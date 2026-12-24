@@ -3,6 +3,9 @@
     "api/razorpay/*.ts": {
       "maxDuration": 30
     },
+    "api/admin/*.ts": {
+      "maxDuration": 30
+    },
     "api/notifications/*.ts": {
       "maxDuration": 15
     }

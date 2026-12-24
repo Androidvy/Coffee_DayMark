@@ -237,6 +237,7 @@ export interface VerifiedCaller {
   uid: string;
   email: string;
   emailVerified: boolean;
+  authTime?: number;
 }
 
 export async function verifyFirebaseCaller(req: ApiRequest): Promise<VerifiedCaller> {
@@ -257,6 +258,7 @@ export async function verifyFirebaseCaller(req: ApiRequest): Promise<VerifiedCal
     sub?: string;
     exp?: number;
     iat?: number;
+    auth_time?: number;
     email?: string;
     email_verified?: boolean;
   };
@@ -310,6 +312,7 @@ export async function verifyFirebaseCaller(req: ApiRequest): Promise<VerifiedCal
     uid: payload.sub,
     email: typeof payload.email === "string" ? payload.email : "",
     emailVerified: true,
+    authTime: typeof payload.auth_time === "number" ? payload.auth_time : undefined,
   };
 }
 

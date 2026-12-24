@@ -109,6 +109,7 @@ import { AdminPaymentsSection } from "../components/admin/AdminPaymentsSection";
 import { AdminPaymentDetailModal } from "../components/admin/AdminPaymentDetailModal";
 import { AdminRecoverPaymentModal } from "../components/admin/AdminRecoverPaymentModal";
 import { AdminRefundModal } from "../components/admin/AdminRefundModal";
+import { AdminFactoryResetSection } from "../components/admin/AdminFactoryResetSection";
 
 export type DashboardTab =
   | "overview"
@@ -4097,6 +4098,19 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                   </div>
                 </div>
               </div>
+
+              <AdminFactoryResetSection
+                user={user}
+                onResetComplete={(resetReport) => {
+                  showToast(
+                    `Factory Reset complete: ${resetReport.totalDeletedRecords} test records removed.`
+                  );
+                  void loadAdminWorkspace({ includeOrders: true });
+                  void fetchAllPaymentsAdmin()
+                    .then((res) => setPayments(res))
+                    .catch(() => undefined);
+                }}
+              />
             </div>
           )}
         </main>
