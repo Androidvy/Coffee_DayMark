@@ -612,6 +612,7 @@ export async function processVerifiedWebhookWithAdmin(
         if (existingOrderStatus !== "confirmed" && existingPaymentStatus !== "Paid") {
           tx.update(orderRef, {
             paymentStatus: "Payment Failed",
+            orderStatus: "cancelled",
             razorpayPaymentId: paymentId || existingPaymentId,
             updatedAt: FieldValue.serverTimestamp(),
           });

@@ -103,6 +103,84 @@ function getStatusTone(status: DeliveryStatus): { className: string; icon: typeo
   }
 }
 
+function getOrderDisplayState(order: AdminOrderRecord): {
+  isConfirmed: boolean;
+  isUnpaidOrFailed: boolean;
+  label: string;
+  note?: string;
+  className: string;
+  icon: typeof CheckCircle2;
+  colorClass: string;
+} {
+  if (order.paymentStatus === "Payment Failed") {
+    return {
+      isConfirmed: false,
+      isUnpaidOrFailed: true,
+      label: "Payment Failed — Not Placed",
+      note: "Payment was not completed. No stock was reserved and this order was not placed. If any amount was debited, Razorpay refunds it automatically within 5–7 working days.",
+      className: "is-placed",
+      icon: AlertCircle,
+      colorClass: "text-red-700",
+    };
+  }
+  if (order.orderStatus === "cancelled") {
+    return {
+      isConfirmed: false,
+      isUnpaidOrFailed: true,
+      label: "Cancelled — Not Placed",
+      note: "This order was cancelled and no stock was reserved.",
+      className: "is-placed",
+      icon: AlertCircle,
+      colorClass: "text-red-700",
+    };
+  }
+  if (
+    order.paymentMethod === "prepaid" &&
+    (order.orderStatus === "awaiting_payment" || order.paymentStatus === "Pending Payment")
+  ) {
+    return {
+      isConfirmed: false,
+      isUnpaidOrFailed: true,
+      label: "Awaiting Payment",
+      note: "Payment has not been confirmed yet. No stock has been deducted and this order is not placed until payment succeeds.",
+      className: "is-placed",
+      icon: Clock,
+      colorClass: "text-amber-700",
+    };
+  }
+  if (order.orderStatus === "refund_required" || order.paymentStatus === "Refund Required") {
+    return {
+      isConfirmed: false,
+      isUnpaidOrFailed: false,
+      label: "Refund Required",
+      note: "Payment was received, but an item became unavailable. A refund has been queued.",
+      className: "is-placed",
+      icon: AlertCircle,
+      colorClass: "text-amber-700",
+    };
+  }
+  if (order.orderStatus === "refunded" || order.paymentStatus === "Refunded") {
+    return {
+      isConfirmed: false,
+      isUnpaidOrFailed: false,
+      label: "Refunded",
+      note: "This order has been refunded.",
+      className: "is-delivered",
+      icon: CheckCircle2,
+      colorClass: "",
+    };
+  }
+  const tone = getStatusTone(order.deliveryStatus);
+  return {
+    isConfirmed: true,
+    isUnpaidOrFailed: false,
+    label: order.deliveryStatus,
+    className: tone.className,
+    icon: tone.icon,
+    colorClass: "",
+  };
+}
+
 function OrderItemThumb({ image, name }: { image?: string; name: string }) {
   const [failed, setFailed] = useState(false);
 
@@ -620,26 +698,35 @@ export function AccountPage() {
     }
   };
 
-  const activeOrdersCount = useMemo(
-    () => orders.filter((o) => o.deliveryStatus !== "Delivered").length,
+  const confirmedOrders = useMemo(
+    () => orders.filter((o) => getOrderDisplayState(o).isConfirmed),
     [orders]
+  );
+
+  const activeOrdersCount = useMemo(
+    () => confirmedOrders.filter((o) => o.deliveryStatus !== "Delivered").length,
+    [confirmedOrders]
   );
 
   const deliveredOrdersCount = useMemo(
-    () => orders.filter((o) => o.deliveryStatus === "Delivered").length,
-    [orders]
+    () => confirmedOrders.filter((o) => o.deliveryStatus === "Delivered").length,
+    [confirmedOrders]
   );
 
   const totalSpent = useMemo(
-    () => orders.reduce((sum, o) => sum + (Number(o.finalTotal) || 0), 0),
-    [orders]
+    () => confirmedOrders.reduce((sum, o) => sum + (Number(o.finalTotal) || 0), 0),
+    [confirmedOrders]
   );
 
   const filteredOrders = useMemo(() => {
-    if (orderFilter === "active") return orders.filter((o) => o.deliveryStatus !== "Delivered");
-    if (orderFilter === "delivered") return orders.filter((o) => o.deliveryStatus === "Delivered");
+    if (orderFilter === "active") {
+      return confirmedOrders.filter((o) => o.deliveryStatus !== "Delivered");
+    }
+    if (orderFilter === "delivered") {
+      return confirmedOrders.filter((o) => o.deliveryStatus === "Delivered");
+    }
     return orders;
-  }, [orders, orderFilter]);
+  }, [orders, confirmedOrders, orderFilter]);
 
   const defaultAddress = useMemo(
     () => addresses.find((a) => a.isDefault) || addresses[0] || null,
@@ -886,13 +973,13 @@ export function AccountPage() {
                     <Package size={17} className="acct-stat-icon" aria-hidden="true" />
                   </div>
                   <div className="acct-stat-value tabular-nums">
-                    {ordersLoading ? "—" : orders.length}
+                    {ordersLoading ? "—" : confirmedOrders.length}
                   </div>
                   <p className="acct-stat-note">
                     {ordersLoading
                       ? "Loading history…"
-                      : orders.length === 0
-                        ? "No orders placed yet"
+                      : confirmedOrders.length === 0
+                        ? "No confirmed orders yet"
                         : `${formatPrice(totalSpent)} lifetime total`}
                   </p>
                 </div>
@@ -910,7 +997,7 @@ export function AccountPage() {
                       ? "Checking status…"
                       : activeOrdersCount > 0
                         ? "Roasting or on the way"
-                        : orders.length > 0
+                        : confirmedOrders.length > 0
                           ? "All orders delivered"
                           : "Ready for your first roast"}
                   </p>
@@ -1077,8 +1164,8 @@ export function AccountPage() {
                   ) : (
                     <div className="acct-orders-stack">
                       {filteredOrders.map((order) => {
-                        const tone = getStatusTone(order.deliveryStatus);
-                        const StatusIcon = tone.icon;
+                        const displayState = getOrderDisplayState(order);
+                        const StatusIcon = displayState.icon;
                         const visibleItems = order.items.slice(0, 3);
                         const extraCount = order.items.length - visibleItems.length;
 
@@ -1092,9 +1179,9 @@ export function AccountPage() {
                                   {formatDate(order.createdAt)}
                                 </span>
                                 <span className="acct-order-dot-sep" aria-hidden="true">·</span>
-                                <span className={`acct-status-text ${tone.className}`}>
+                                <span className={`acct-status-text ${displayState.className} ${displayState.colorClass}`}>
                                   <StatusIcon size={14} aria-hidden="true" />
-                                  <span>{order.deliveryStatus}</span>
+                                  <span>{displayState.label}</span>
                                 </span>
                               </div>
                               <div className="acct-order-total tabular-nums">
@@ -1129,28 +1216,51 @@ export function AccountPage() {
                               )}
                             </div>
 
-                            <OrderProgressTimeline status={order.deliveryStatus} />
+                            {displayState.isConfirmed ? (
+                              <OrderProgressTimeline status={order.deliveryStatus} />
+                            ) : (
+                              <div className="mt-3 rounded-lg border border-black/10 bg-black/[0.025] px-3.5 py-2.5 text-sm text-[#4a4036]">
+                                {displayState.note}
+                              </div>
+                            )}
 
                             <div className="acct-order-foot">
                               <p className="acct-order-shipping">
-                                <span>{order.courierName || "Standard Courier"}</span>
-                                <span aria-hidden="true"> · </span>
-                                <span>Est. {order.estimatedDeliveryLabel}</span>
-                                {order.trackingNumber && (
+                                {displayState.isConfirmed ? (
                                   <>
+                                    <span>{order.courierName || "Standard Courier"}</span>
                                     <span aria-hidden="true"> · </span>
-                                    <span className="tabular-nums">AWB {order.trackingNumber}</span>
+                                    <span>Est. {order.estimatedDeliveryLabel}</span>
+                                    {order.trackingNumber && (
+                                      <>
+                                        <span aria-hidden="true"> · </span>
+                                        <span className="tabular-nums">AWB {order.trackingNumber}</span>
+                                      </>
+                                    )}
                                   </>
+                                ) : (
+                                  <span>{displayState.label}</span>
                                 )}
                               </p>
-                              <button
-                                type="button"
-                                className="acct-btn acct-btn-outline whitespace-nowrap shrink-0"
-                                onClick={() => setSelectedOrder(order)}
-                              >
-                                <span>View details</span>
-                                <ArrowRightIcon />
-                              </button>
+                              <div className="flex items-center gap-2">
+                                {displayState.isUnpaidOrFailed && (
+                                  <button
+                                    type="button"
+                                    className="acct-btn acct-btn-primary whitespace-nowrap shrink-0"
+                                    onClick={() => navigate("/cart")}
+                                  >
+                                    <span>Return to bag</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="acct-btn acct-btn-outline whitespace-nowrap shrink-0"
+                                  onClick={() => setSelectedOrder(order)}
+                                >
+                                  <span>View details</span>
+                                  <ArrowRightIcon />
+                                </button>
+                              </div>
                             </div>
                           </article>
                         );
@@ -1706,9 +1816,10 @@ export function AccountPage() {
                   {selectedOrder.orderNumber}
                 </h2>
                 <p className="acct-muted">
-                  Placed {formatDate(selectedOrder.createdAt, { day: "numeric", month: "long", year: "numeric" })}
+                  {getOrderDisplayState(selectedOrder).isConfirmed ? "Placed " : "Attempted "}
+                  {formatDate(selectedOrder.createdAt, { day: "numeric", month: "long", year: "numeric" })}
                   <span aria-hidden="true"> · </span>
-                  {selectedOrder.deliveryStatus}
+                  {getOrderDisplayState(selectedOrder).label}
                 </p>
               </div>
               <button
@@ -1723,19 +1834,33 @@ export function AccountPage() {
 
             <div className="acct-modal-body">
               <div className="acct-modal-section">
-                <h3 className="acct-modal-subhead">Delivery tracking</h3>
-                <OrderProgressTimeline status={selectedOrder.deliveryStatus} compact />
-                <p className="acct-order-shipping mt-3">
-                  <span>{selectedOrder.courierName || "Standard Courier"}</span>
-                  <span aria-hidden="true"> · </span>
-                  <span>Est. {selectedOrder.estimatedDeliveryLabel}</span>
-                  {selectedOrder.trackingNumber && (
-                    <>
+                {getOrderDisplayState(selectedOrder).isConfirmed ? (
+                  <>
+                    <h3 className="acct-modal-subhead">Delivery tracking</h3>
+                    <OrderProgressTimeline status={selectedOrder.deliveryStatus} compact />
+                    <p className="acct-order-shipping mt-3">
+                      <span>{selectedOrder.courierName || "Standard Courier"}</span>
                       <span aria-hidden="true"> · </span>
-                      <span className="tabular-nums">AWB {selectedOrder.trackingNumber}</span>
-                    </>
-                  )}
-                </p>
+                      <span>Est. {selectedOrder.estimatedDeliveryLabel}</span>
+                      {selectedOrder.trackingNumber && (
+                        <>
+                          <span aria-hidden="true"> · </span>
+                          <span className="tabular-nums">AWB {selectedOrder.trackingNumber}</span>
+                        </>
+                      )}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h3 className="acct-modal-subhead">Payment status</h3>
+                    <div className="rounded-lg border border-black/10 bg-black/[0.025] px-3.5 py-3 text-sm text-[#4a4036]">
+                      <strong className={`block mb-1 ${getOrderDisplayState(selectedOrder).colorClass}`}>
+                        {getOrderDisplayState(selectedOrder).label}
+                      </strong>
+                      {getOrderDisplayState(selectedOrder).note}
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="acct-modal-section">

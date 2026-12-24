@@ -73,7 +73,10 @@ function parseServiceAccountFromSplitEnv(): ServiceAccount | null {
 
 function resolveDatabaseId(): string {
   const raw = (process.env.FIREBASE_DATABASE_ID || "").trim();
-  return raw && raw !== "(default)" ? raw : "(default)";
+  if (!raw || raw === "(default)" || raw.toLowerCase() === "default") {
+    return "(default)";
+  }
+  return raw;
 }
 
 /**
