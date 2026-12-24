@@ -19,6 +19,13 @@ import { ResilientImage } from "../ResilientImage";
 import {
   getOrderLifecycleInfo,
 } from "../../utils/orderStatus";
+import { OrderActivityTimeline } from "../OrderActivityTimeline";
+import {
+  formatIstCompact,
+  formatIstDate,
+  formatIstDay,
+  formatIstTime,
+} from "../../utils/dateTime";
 
 const DELIVERY_STATUSES: DeliveryStatus[] = [
   "Order Placed",
@@ -37,16 +44,8 @@ const PAYMENT_STATUSES: PaymentStatus[] = [
   "Refunded",
 ];
 
-function formatDateTime(iso: string): string {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso || "—";
-  return dt.toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function formatDateTime(iso?: string): string {
+  return formatIstCompact(iso);
 }
 
 export function AdminOrderDetailModal({
@@ -474,6 +473,99 @@ export function AdminOrderDetailModal({
               <span>Total</span>
               <span className="tabular-nums">{formatPrice(order.finalTotal)}</span>
             </div>
+          </div>
+
+          {/* Complete Date & Time Tracking Summary (IST) */}
+          <div className="admin-modal-section mt-4">
+            <h3 className="admin-modal-section-title">Complete Date &amp; Time Details (IST)</h3>
+            <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 rounded-lg border border-[#17332a]/12 bg-[#fbf8f2] p-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <dt className="text-[#6B6558]">Order Date</dt>
+                <dd className="font-semibold text-[#26231B]">{formatIstDate(order.createdAt)}</dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Order Day</dt>
+                <dd className="font-semibold text-[#26231B]">{formatIstDay(order.createdAt)}</dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Order Time (IST)</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">{formatIstTime(order.createdAt)}</dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Payment Initiated</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.paymentInitiatedAt || order.checkoutStartedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Payment Captured</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.paymentCapturedAt || order.paymentAuthorizedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Payment Failed</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.paymentFailedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Order Confirmed</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.confirmedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Last Webhook Received</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.lastWebhookReceivedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Last Updated (IST)</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.statusUpdatedAt || order.updatedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Processing (Roasted &amp; Packed)</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.processingAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Shipped Date &amp; Time</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.shippedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Delivered Date &amp; Time</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order.deliveredAt)}
+                </dd>
+              </div>
+              {(order.refundRequestedAt || order.refundProcessedAt || order.refundedAt) && (
+                <>
+                  <div>
+                    <dt className="text-[#6B6558]">Refund Requested</dt>
+                    <dd className="font-mono font-semibold text-[#26231B]">
+                      {formatIstCompact(order.refundRequestedAt)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#6B6558]">Refund Processed</dt>
+                    <dd className="font-mono font-semibold text-[#26231B]">
+                      {formatIstCompact(order.refundProcessedAt || order.refundedAt)}
+                    </dd>
+                  </div>
+                </>
+              )}
+            </dl>
+          </div>
+
+          <div className="admin-modal-section mt-4">
+            <OrderActivityTimeline order={order} isAdminView />
           </div>
         </div>
       </div>

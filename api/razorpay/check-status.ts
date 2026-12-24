@@ -11,8 +11,15 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from "../_razorpayHelpers.js";
+import { FieldValue } from "firebase-admin/firestore";
 import { getFirebaseAdminDb } from "../_firebaseAdmin.js";
 import { processVerifiedWebhookWithAdmin } from "../_webhookProcessor.js";
+import {
+  buildDeterministicActivityId,
+  gatewayEpochToTimestamp,
+  recordOrderActivity,
+  setImmutableMilestone,
+} from "../_activityLog.js";
 
 const ORDER_ID_RE = /^order_[A-Za-z0-9]{6,40}$/;
 const PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,40}$/;
@@ -150,6 +157,42 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
             ? Date.now() - orderData.created_at * 1000
             : 0;
         const isExpired = orderData.status !== "paid" && orderAgeMs >= 15 * 60 * 1000;
+        if (isExpired) {
+          const adminDb = getFirebaseAdminDb();
+          if (adminDb) {
+            try {
+              const linkedSnap = await adminDb
+                .collection("orders")
+                .where("razorpayOrderId", "==", razorpayOrderId)
+                .limit(1)
+                .get();
+              if (!linkedSnap.empty) {
+                const orderDoc = linkedSnap.docs[0];
+                const existing = (orderDoc.data() || {}) as Record<string, unknown>;
+                const patch: Record<string, unknown> = {
+                  updatedAt: FieldValue.serverTimestamp(),
+                };
+                setImmutableMilestone(patch, existing, "paymentExpiredAt", FieldValue.serverTimestamp());
+                if ("paymentExpiredAt" in patch) {
+                  await orderDoc.ref.update(patch);
+                }
+                await recordOrderActivity(adminDb, {
+                  orderId: orderDoc.id,
+                  eventId: buildDeterministicActivityId("payment_expired", razorpayOrderId),
+                  eventType: "payment_expired",
+                  label: "Payment attempt expired (15m window elapsed)",
+                  actor: "system",
+                  source: "razorpay_status_check",
+                  gatewayEventAt: gatewayEpochToTimestamp(orderData.created_at),
+                  razorpayOrderId,
+                  note: "Order kept as Awaiting Payment for safe retry or late webhook confirmation.",
+                });
+              }
+            } catch {
+              /* non-fatal audit write */
+            }
+          }
+        }
         sendJson(res, 200, {
           verified: false,
           status: orderData.status === "paid" ? "Success" : "Pending",

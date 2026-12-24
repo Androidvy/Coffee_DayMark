@@ -24,6 +24,15 @@ import {
 import type { DeliveryStatus } from "../../shared/shippingTypes";
 import { formatPrice, INDIAN_STATES } from "../data/products";
 import { EmailVerificationCard } from "../components/account/EmailVerificationCard";
+import { OrderActivityTimeline } from "../components/OrderActivityTimeline";
+import {
+  formatIstCompact,
+  formatIstDate,
+  formatIstDateTime,
+  formatIstDay,
+  formatIstTime,
+  NOT_AVAILABLE,
+} from "../utils/dateTime";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
 import { useRevealObserver } from "../hooks/useReveal";
@@ -95,10 +104,13 @@ function getInitials(name: string, email: string | null): string {
 }
 
 function formatDate(iso: string | undefined, opts?: Intl.DateTimeFormatOptions): string {
-  if (!iso) return "—";
+  if (!iso) return NOT_AVAILABLE;
   const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return "—";
-  return parsed.toLocaleDateString("en-IN", opts || { day: "numeric", month: "short", year: "numeric" });
+  if (Number.isNaN(parsed.getTime())) return NOT_AVAILABLE;
+  if (opts) {
+    return new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", ...opts }).format(parsed);
+  }
+  return formatIstDate(iso);
 }
 
 function getStatusTone(status: DeliveryStatus): { className: string; icon: typeof CheckCircle2 } {
@@ -1408,7 +1420,8 @@ export function AccountPage() {
                                 <h3 className="acct-order-num tabular-nums">{order.orderNumber}</h3>
                                 <span className="acct-order-dot-sep" aria-hidden="true">·</span>
                                 <span className="acct-order-date">
-                                  {formatDate(order.createdAt)}
+                                  {formatIstDate(order.createdAt)} · {formatIstDay(order.createdAt)} ·{" "}
+                                  <span className="tabular-nums">{formatIstTime(order.createdAt)}</span> IST
                                 </span>
                                 <span className="acct-order-dot-sep" aria-hidden="true">·</span>
                                 <span className={`acct-status-text ${displayState.className} ${displayState.colorClass}`}>
@@ -2100,7 +2113,7 @@ export function AccountPage() {
                 </h2>
                 <p className="acct-muted">
                   {getOrderDisplayState(selectedOrder).isConfirmed ? "Placed " : "Attempted "}
-                  {formatDate(selectedOrder.createdAt, { day: "numeric", month: "long", year: "numeric" })}
+                  {formatIstDateTime(selectedOrder.createdAt)}
                   <span aria-hidden="true"> · </span>
                   {getOrderDisplayState(selectedOrder).label}
                 </p>
@@ -2267,6 +2280,58 @@ export function AccountPage() {
                     </div>
                   </dl>
                 </div>
+              </div>
+
+              <div className="acct-modal-section">
+                <h3 className="acct-section-label">Key Date &amp; Time Details (IST)</h3>
+                <dl className="grid grid-cols-1 gap-x-6 gap-y-2 rounded-lg border border-[#17332a]/12 bg-[#fbf8f2] p-4 text-xs sm:grid-cols-2">
+                  <div>
+                    <dt className="text-[#555046]">Order Date</dt>
+                    <dd className="font-semibold text-[#17332a]">{formatIstDate(selectedOrder.createdAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#555046]">Order Day</dt>
+                    <dd className="font-semibold text-[#17332a]">{formatIstDay(selectedOrder.createdAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#555046]">Order Time (IST)</dt>
+                    <dd className="font-mono font-semibold text-[#17332a]">{formatIstTime(selectedOrder.createdAt)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#555046]">Payment Started</dt>
+                    <dd className="font-mono font-semibold text-[#17332a]">
+                      {formatIstCompact(selectedOrder.paymentInitiatedAt || selectedOrder.checkoutStartedAt)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#555046]">Payment Completed</dt>
+                    <dd className="font-mono font-semibold text-[#17332a]">
+                      {formatIstCompact(selectedOrder.paymentCapturedAt || selectedOrder.paymentAuthorizedAt)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#555046]">Order Confirmed</dt>
+                    <dd className="font-mono font-semibold text-[#17332a]">
+                      {formatIstCompact(selectedOrder.confirmedAt)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#555046]">Shipping Date &amp; Time</dt>
+                    <dd className="font-mono font-semibold text-[#17332a]">
+                      {formatIstCompact(selectedOrder.shippedAt)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[#555046]">Delivery Date &amp; Time</dt>
+                    <dd className="font-mono font-semibold text-[#17332a]">
+                      {formatIstCompact(selectedOrder.deliveredAt)}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="acct-modal-section">
+                <OrderActivityTimeline order={selectedOrder} />
               </div>
             </div>
 

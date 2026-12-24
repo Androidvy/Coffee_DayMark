@@ -1,4 +1,5 @@
 import {
+  addDoc,
   collection,
   deleteDoc,
   deleteField,
@@ -25,6 +26,8 @@ import {
   DEFAULT_SHIPPING_SETTINGS,
   isValidIndianPincode,
   type DeliveryStatus,
+  type OrderActivityEvent,
+  type OrderActivityEventType,
   type OrderLifecycleStatus,
   type PaymentOption,
   type PaymentStatus,
@@ -186,6 +189,7 @@ export interface CustomerProfile {
   phone: string;
   defaultPincode: string;
   coffeePreference?: "whole-bean" | "ground";
+  lastLoginAt?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -311,8 +315,40 @@ function timestampToIso(val: unknown): string {
   if (val && typeof val === "object" && "toDate" in val && typeof (val as { toDate: () => Date }).toDate === "function") {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
-  if (typeof val === "string") return val;
+  if (typeof val === "string" && val.trim()) return val;
   return new Date().toISOString();
+}
+
+function optionalTimestampToIso(val: unknown): string | undefined {
+  if (val === null || val === undefined || val === "") return undefined;
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (
+    val &&
+    typeof val === "object" &&
+    "toDate" in val &&
+    typeof (val as { toDate: () => Date }).toDate === "function"
+  ) {
+    try {
+      const d = (val as { toDate: () => Date }).toDate();
+      return Number.isFinite(d.getTime()) ? d.toISOString() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (val && typeof val === "object" && "seconds" in val) {
+    const secs = Number((val as { seconds?: unknown }).seconds);
+    if (Number.isFinite(secs) && secs > 0) {
+      const nanos = Number((val as { nanoseconds?: unknown }).nanoseconds) || 0;
+      return new Date(secs * 1000 + nanos / 1e6).toISOString();
+    }
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+  }
+  return undefined;
 }
 
 function normalizeProductDoc(id: string, data: Record<string, unknown>, idx: number): CatalogProduct {
@@ -650,9 +686,22 @@ function mapUserProfileDoc(uid: string, user: User, data: Record<string, unknown
     phone: String(data.phone || ""),
     defaultPincode: String(data.defaultPincode || ""),
     coffeePreference: data.coffeePreference === "ground" ? "ground" : "whole-bean",
-    createdAt: timestampToIso(data.createdAt),
-    updatedAt: timestampToIso(data.updatedAt),
+    lastLoginAt: optionalTimestampToIso(data.lastLoginAt),
+    createdAt: optionalTimestampToIso(data.createdAt),
+    updatedAt: optionalTimestampToIso(data.updatedAt),
   };
+}
+
+export async function recordUserLoginTimestamp(uid: string): Promise<void> {
+  if (!uid || !SAFE_ORDER_ID_RE.test(uid)) return;
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      lastLoginAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    /* non-fatal; profile may not exist yet for unverified signup */
+  }
 }
 
 export async function ensureUserProfile(user: User): Promise<CustomerProfile | null> {
@@ -980,12 +1029,22 @@ export async function syncCartItemToFirestore(
       await deleteDoc(docRef);
       return;
     }
-    await setDoc(docRef, {
-      productId,
-      userId: uid,
-      qty: Math.max(1, Math.min(99, Math.floor(qty))),
-      updatedAt: serverTimestamp(),
-    });
+    const clampedQty = Math.max(1, Math.min(99, Math.floor(qty)));
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, {
+        qty: clampedQty,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        productId,
+        userId: uid,
+        qty: clampedQty,
+        addedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     if (error instanceof AuthSessionError || isAuthNetworkError(error)) {
       throw error;
@@ -1698,11 +1757,17 @@ export async function attachRazorpayOrderToPendingOrder(
 ): Promise<void> {
   if (!SAFE_ORDER_ID_RE.test(orderId) || !RZP_ORDER_ID_STRICT_RE.test(razorpayOrderId)) return;
   try {
-    await updateDoc(doc(db, "orders", orderId), {
+    const orderRef = doc(db, "orders", orderId);
+    const snap = await getDoc(orderRef).catch(() => null);
+    const patch: Record<string, unknown> = {
       razorpayOrderId: razorpayOrderId.slice(0, 64),
       razorpayMode: mode,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (!snap?.exists() || !snap.data()?.paymentInitiatedAt) {
+      patch.paymentInitiatedAt = serverTimestamp();
+    }
+    await updateDoc(orderRef, patch);
   } catch {
     /* non-fatal; payment doc & Razorpay notes also store the link */
   }
@@ -1941,7 +2006,7 @@ export async function applyOrderRefundAdmin(params: {
             }
           }
         }
-        tx.update(orderRef, {
+        const refundPatch: Record<string, unknown> = {
           orderStatus: (refundStatus === "processed" ? "refunded" : "refund_required") as OrderLifecycleStatus,
           paymentStatus: (refundStatus === "processed" ? "Refunded" : "Refund Required") as PaymentStatus,
           stockDeducted: false,
@@ -1949,10 +2014,33 @@ export async function applyOrderRefundAdmin(params: {
           refundStatus,
           refundAmount: Math.max(0, Math.min(550000, refundAmount)),
           refundReason: safeRefundReason,
-          ...(refundStatus === "processed" ? { refundedAt: serverTimestamp() } : {}),
+          statusUpdatedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (!data.refundRequestedAt) {
+          refundPatch.refundRequestedAt = serverTimestamp();
+        }
+        if (refundStatus === "processed") {
+          if (!data.refundedAt) refundPatch.refundedAt = serverTimestamp();
+          if (!data.refundProcessedAt) refundPatch.refundProcessedAt = serverTimestamp();
+        }
+        tx.update(orderRef, refundPatch);
       });
+      await addDoc(collection(db, "orders", orderId, "activity"), {
+        orderId,
+        eventType: refundStatus === "processed" ? "refund_processed" : "refund_requested",
+        label:
+          refundStatus === "processed"
+            ? `Refund processed (${clampStr(refundId, 64)})`
+            : `Refund requested (${clampStr(refundId, 64)})`,
+        actor: "admin",
+        actorEmail: clampStr(auth.currentUser?.email || "", 180) || undefined,
+        source: "admin_panel",
+        occurredAt: serverTimestamp(),
+        refundId: clampStr(refundId, 64),
+        note: safeRefundReason,
+        nextStatus: refundStatus === "processed" ? "Refunded" : "Refund Required",
+      }).catch(() => undefined);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
@@ -2128,19 +2216,103 @@ function mapOrderDoc(id: string, data: Record<string, unknown>): AdminOrderRecor
     orderStatus,
     stockDeducted: typeof data.stockDeducted === "boolean" ? data.stockDeducted : undefined,
     recoveredFromPayment: data.recoveredFromPayment === true ? true : undefined,
-    recoveredAt: data.recoveredAt ? timestampToIso(data.recoveredAt) : undefined,
+    recoveredAt: optionalTimestampToIso(data.recoveredAt),
     recoveryReason: typeof data.recoveryReason === "string" && data.recoveryReason ? data.recoveryReason : undefined,
     refundId: typeof data.refundId === "string" && data.refundId ? data.refundId : undefined,
     refundStatus,
     refundAmount: typeof data.refundAmount === "number" ? data.refundAmount : undefined,
     refundReason: typeof data.refundReason === "string" && data.refundReason ? data.refundReason : undefined,
-    refundedAt: data.refundedAt ? timestampToIso(data.refundedAt) : undefined,
+    refundedAt: optionalTimestampToIso(data.refundedAt),
     confirmationEmailSent: data.confirmationEmailSent === true ? true : undefined,
-    confirmationEmailSentAt: data.confirmationEmailSentAt ? timestampToIso(data.confirmationEmailSentAt) : undefined,
+    confirmationEmailSentAt: optionalTimestampToIso(data.confirmationEmailSentAt),
     duplicatePaymentIds: Array.isArray(data.duplicatePaymentIds)
       ? (data.duplicatePaymentIds as unknown[]).map((x) => String(x)).filter(Boolean)
       : undefined,
+    checkoutStartedAt: optionalTimestampToIso(data.checkoutStartedAt),
+    paymentInitiatedAt: optionalTimestampToIso(data.paymentInitiatedAt),
+    paymentAuthorizedAt: optionalTimestampToIso(data.paymentAuthorizedAt),
+    paymentCapturedAt: optionalTimestampToIso(data.paymentCapturedAt),
+    paymentFailedAt: optionalTimestampToIso(data.paymentFailedAt),
+    paymentCancelledAt: optionalTimestampToIso(data.paymentCancelledAt),
+    paymentExpiredAt: optionalTimestampToIso(data.paymentExpiredAt),
+    paymentRetriedAt: optionalTimestampToIso(data.paymentRetriedAt),
+    confirmedAt: optionalTimestampToIso(data.confirmedAt),
+    processingAt: optionalTimestampToIso(data.processingAt),
+    shippedAt: optionalTimestampToIso(data.shippedAt),
+    deliveredAt: optionalTimestampToIso(data.deliveredAt),
+    cancelledAt: optionalTimestampToIso(data.cancelledAt),
+    refundRequestedAt: optionalTimestampToIso(data.refundRequestedAt),
+    refundProcessedAt: optionalTimestampToIso(data.refundProcessedAt),
+    lastWebhookReceivedAt: optionalTimestampToIso(data.lastWebhookReceivedAt),
+    statusUpdatedAt: optionalTimestampToIso(data.statusUpdatedAt),
   };
+}
+
+export function subscribeOrderActivity(
+  orderId: string,
+  onUpdate: (events: OrderActivityEvent[]) => void,
+  onError?: (err: unknown) => void,
+): () => void {
+  if (!orderId || !SAFE_ORDER_ID_RE.test(orderId)) {
+    onUpdate([]);
+    return () => undefined;
+  }
+  const q = query(
+    collection(db, "orders", orderId, "activity"),
+    orderBy("occurredAt", "asc"),
+    limit(100),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const mapped: OrderActivityEvent[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          orderId: String(data.orderId || orderId),
+          eventType: String(data.eventType || "admin_status_updated") as OrderActivityEventType,
+          label: String(data.label || "Activity recorded"),
+          actor:
+            data.actor === "customer" ||
+            data.actor === "gateway" ||
+            data.actor === "admin"
+              ? data.actor
+              : "system",
+          actorEmail:
+            typeof data.actorEmail === "string" && data.actorEmail ? data.actorEmail : undefined,
+          source: (typeof data.source === "string"
+            ? data.source
+            : "server_api") as OrderActivityEvent["source"],
+          occurredAt: optionalTimestampToIso(data.occurredAt) || "",
+          gatewayEventAt: optionalTimestampToIso(data.gatewayEventAt),
+          webhookReceivedAt: optionalTimestampToIso(data.webhookReceivedAt),
+          webhookEventId:
+            typeof data.webhookEventId === "string" && data.webhookEventId
+              ? data.webhookEventId
+              : undefined,
+          paymentId:
+            typeof data.paymentId === "string" && data.paymentId ? data.paymentId : undefined,
+          razorpayOrderId:
+            typeof data.razorpayOrderId === "string" && data.razorpayOrderId
+              ? data.razorpayOrderId
+              : undefined,
+          refundId:
+            typeof data.refundId === "string" && data.refundId ? data.refundId : undefined,
+          note: typeof data.note === "string" && data.note ? data.note : undefined,
+          previousStatus:
+            typeof data.previousStatus === "string" && data.previousStatus
+              ? data.previousStatus
+              : undefined,
+          nextStatus:
+            typeof data.nextStatus === "string" && data.nextStatus ? data.nextStatus : undefined,
+        };
+      });
+      onUpdate(mapped);
+    },
+    (error) => {
+      onError?.(error);
+    },
+  );
 }
 
 export async function subscribeNewsletterFirestore(uid: string, email: string): Promise<void> {
@@ -2759,10 +2931,29 @@ export async function updateOrderStatusAdmin(
 ): Promise<void> {
   const path = `orders/${orderId}`;
   try {
+    const orderRef = doc(db, "orders", orderId);
+    const existingSnap = await getDoc(orderRef);
+    const existing = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : {};
+    const prevDelivery = String(existing.deliveryStatus || "");
+    const prevPayment = String(existing.paymentStatus || "");
+
     const patch: Record<string, unknown> = {
       deliveryStatus,
+      statusUpdatedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (deliveryStatus === "Roasted & Packed" && !existing.processingAt) {
+      patch.processingAt = serverTimestamp();
+    } else if (
+      (deliveryStatus === "Dispatched" || deliveryStatus === "Out for Delivery") &&
+      !existing.shippedAt
+    ) {
+      patch.shippedAt = serverTimestamp();
+    } else if (deliveryStatus === "Delivered") {
+      if (!existing.shippedAt) patch.shippedAt = serverTimestamp();
+      if (!existing.deliveredAt) patch.deliveredAt = serverTimestamp();
+    }
+
     if (typeof trackingNumber === "string") {
       patch.trackingNumber = clampStr(trackingNumber, 64);
     }
@@ -2778,8 +2969,66 @@ export async function updateOrderStatusAdmin(
               : paymentStatus === "Refunded"
                 ? "refunded"
                 : "confirmed";
+      if (paymentStatus === "Payment Failed" && !existing.cancelledAt) {
+        patch.cancelledAt = serverTimestamp();
+      } else if (paymentStatus === "Refund Required" && !existing.refundRequestedAt) {
+        patch.refundRequestedAt = serverTimestamp();
+      } else if (paymentStatus === "Refunded" && !existing.refundProcessedAt) {
+        patch.refundProcessedAt = serverTimestamp();
+      } else if (
+        (paymentStatus === "Paid" || paymentStatus === "COD Due") &&
+        !existing.confirmedAt
+      ) {
+        patch.confirmedAt = serverTimestamp();
+      }
     }
-    await updateDoc(doc(db, "orders", orderId), patch);
+    await updateDoc(orderRef, patch);
+
+    const eventType: OrderActivityEventType =
+      deliveryStatus === "Delivered" && prevDelivery !== "Delivered"
+        ? "order_delivered"
+        : deliveryStatus === "Out for Delivery" && prevDelivery !== "Out for Delivery"
+          ? "order_out_for_delivery"
+          : deliveryStatus === "Dispatched" && prevDelivery !== "Dispatched"
+            ? "order_shipped"
+            : deliveryStatus === "Roasted & Packed" && prevDelivery !== "Roasted & Packed"
+              ? "order_processing"
+              : paymentStatus === "Payment Failed" && prevPayment !== "Payment Failed"
+                ? "order_cancelled"
+                : "admin_status_updated";
+
+    const statusChangeParts: string[] = [];
+    if (prevDelivery !== deliveryStatus) {
+      statusChangeParts.push(`Delivery: ${prevDelivery || "—"} → ${deliveryStatus}`);
+    }
+    if (paymentStatus && prevPayment !== paymentStatus) {
+      statusChangeParts.push(`Payment: ${prevPayment || "—"} → ${paymentStatus}`);
+    }
+    if (typeof trackingNumber === "string" && trackingNumber.trim()) {
+      statusChangeParts.push(`AWB: ${clampStr(trackingNumber, 64)}`);
+    }
+
+    const activityPayload: Record<string, unknown> = {
+      orderId,
+      eventType,
+      label:
+        statusChangeParts.length > 0
+          ? `Admin updated order (${deliveryStatus})`
+          : `Order details saved by admin`,
+      actor: "admin",
+      source: "admin_panel",
+      occurredAt: serverTimestamp(),
+      previousStatus: prevDelivery || prevPayment || undefined,
+      nextStatus: paymentStatus || deliveryStatus,
+      note: statusChangeParts.join(" · ") || undefined,
+    };
+    const adminEmail = clampStr(auth.currentUser?.email || "", 180);
+    if (adminEmail) activityPayload.actorEmail = adminEmail;
+    // Strip undefined fields for Firestore SDK safety
+    Object.keys(activityPayload).forEach((k) => {
+      if (activityPayload[k] === undefined) delete activityPayload[k];
+    });
+    await addDoc(collection(db, "orders", orderId, "activity"), activityPayload).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -2799,8 +3048,9 @@ export async function fetchAllCustomersAdmin(): Promise<CustomerProfile[]> {
         defaultPincode: String(data.defaultPincode || ""),
         coffeePreference:
           data.coffeePreference === "ground" ? "ground" : data.coffeePreference === "whole-bean" ? "whole-bean" : undefined,
-        createdAt: timestampToIso(data.createdAt),
-        updatedAt: timestampToIso(data.updatedAt),
+        lastLoginAt: optionalTimestampToIso(data.lastLoginAt),
+        createdAt: optionalTimestampToIso(data.createdAt),
+        updatedAt: optionalTimestampToIso(data.updatedAt),
       };
     });
   } catch (error) {

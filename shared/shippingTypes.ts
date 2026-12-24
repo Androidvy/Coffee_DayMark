@@ -225,6 +225,78 @@ export interface StoredOrderRecord {
   confirmationEmailSent?: boolean;
   confirmationEmailSentAt?: string;
   duplicatePaymentIds?: string[];
+  // Full-precision milestone timestamps (UTC ISO in client models; Firestore Timestamp in DB)
+  checkoutStartedAt?: string;
+  paymentInitiatedAt?: string;
+  paymentAuthorizedAt?: string;
+  paymentCapturedAt?: string;
+  paymentFailedAt?: string;
+  paymentCancelledAt?: string;
+  paymentExpiredAt?: string;
+  paymentRetriedAt?: string;
+  confirmedAt?: string;
+  processingAt?: string;
+  shippedAt?: string;
+  deliveredAt?: string;
+  cancelledAt?: string;
+  refundRequestedAt?: string;
+  refundProcessedAt?: string;
+  lastWebhookReceivedAt?: string;
+  statusUpdatedAt?: string;
+  updatedAt?: string;
+}
+
+export type OrderActivityEventType =
+  | "checkout_started"
+  | "order_created"
+  | "payment_initiated"
+  | "payment_authorized"
+  | "payment_captured"
+  | "payment_failed"
+  | "payment_cancelled"
+  | "payment_expired"
+  | "payment_retry"
+  | "order_confirmed"
+  | "order_processing"
+  | "order_shipped"
+  | "order_out_for_delivery"
+  | "order_delivered"
+  | "order_cancelled"
+  | "refund_requested"
+  | "refund_processed"
+  | "refund_failed"
+  | "admin_status_updated"
+  | "duplicate_payment_detected";
+
+export type OrderActivityActor = "customer" | "system" | "gateway" | "admin";
+
+export type OrderActivitySource =
+  | "checkout_client"
+  | "server_api"
+  | "razorpay_webhook"
+  | "razorpay_verify"
+  | "razorpay_status_check"
+  | "admin_panel"
+  | "cod_order";
+
+export interface OrderActivityEvent {
+  id: string;
+  orderId: string;
+  eventType: OrderActivityEventType;
+  label: string;
+  actor: OrderActivityActor;
+  actorEmail?: string;
+  source: OrderActivitySource;
+  occurredAt: string;
+  gatewayEventAt?: string;
+  webhookReceivedAt?: string;
+  webhookEventId?: string;
+  paymentId?: string;
+  razorpayOrderId?: string;
+  refundId?: string;
+  note?: string;
+  previousStatus?: string;
+  nextStatus?: string;
 }
 
 export const DEFAULT_SHIPPING_SETTINGS: ShippingSettings = {

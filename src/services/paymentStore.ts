@@ -48,6 +48,40 @@ function timestampToIso(value: unknown): string {
   return new Date().toISOString();
 }
 
+function optionalTimestampToIso(value: unknown): string | undefined {
+  if (value === null || value === undefined || value === "") return undefined;
+  if (value instanceof Timestamp) {
+    return value.toDate().toISOString();
+  }
+  if (
+    value &&
+    typeof value === "object" &&
+    "toDate" in value &&
+    typeof (value as { toDate: () => Date }).toDate === "function"
+  ) {
+    try {
+      const d = (value as { toDate: () => Date }).toDate();
+      return Number.isFinite(d.getTime()) ? d.toISOString() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (value && typeof value === "object" && "seconds" in value) {
+    const secs = Number((value as { seconds?: unknown }).seconds);
+    if (Number.isFinite(secs) && secs > 0) {
+      const nanos = Number((value as { nanoseconds?: unknown }).nanoseconds) || 0;
+      return new Date(secs * 1000 + nanos / 1e6).toISOString();
+    }
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+  }
+  return undefined;
+}
+
 export function generatePaymentAttemptId(): string {
   const rand =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -124,9 +158,20 @@ function mapPaymentDoc(id: string, data: Record<string, unknown>): PaymentRecord
         : undefined,
     refundAmount: typeof data.refundAmount === "number" ? data.refundAmount : undefined,
     refundReason: typeof data.refundReason === "string" && data.refundReason ? sanitizePaymentFailureReason(data.refundReason) : undefined,
-    refundedAt: data.refundedAt ? timestampToIso(data.refundedAt) : undefined,
+    refundedAt: optionalTimestampToIso(data.refundedAt),
     isDuplicate: data.isDuplicate === true ? true : undefined,
     recoveredOrder: data.recoveredOrder === true ? true : undefined,
+    initiatedAt: optionalTimestampToIso(data.initiatedAt),
+    gatewayCreatedAt: optionalTimestampToIso(data.gatewayCreatedAt),
+    authorizedAt: optionalTimestampToIso(data.authorizedAt),
+    capturedAt: optionalTimestampToIso(data.capturedAt),
+    failedAt: optionalTimestampToIso(data.failedAt),
+    cancelledAt: optionalTimestampToIso(data.cancelledAt),
+    expiredAt: optionalTimestampToIso(data.expiredAt),
+    retriedAt: optionalTimestampToIso(data.retriedAt),
+    webhookReceivedAt: optionalTimestampToIso(data.webhookReceivedAt),
+    refundRequestedAt: optionalTimestampToIso(data.refundRequestedAt),
+    refundProcessedAt: optionalTimestampToIso(data.refundProcessedAt),
     createdAt: timestampToIso(data.createdAt),
     updatedAt: timestampToIso(data.updatedAt),
   };
@@ -189,6 +234,7 @@ export async function createPaymentAttempt(input: CreatePaymentAttemptInput): Pr
       lastWebhookEventId: "",
       paymentMethodDetail: clampStr(input.paymentMethodDetail, 60),
       methodProvider: clampStr(input.methodProvider, 60),
+      initiatedAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -208,15 +254,26 @@ export async function createPaymentAttempt(input: CreatePaymentAttemptInput): Pr
  */
 export async function recordClientPaymentAttemptFailed(
   attemptId: string,
-  info: { failureReason?: string; failureCode?: string }
+  info: { failureReason?: string; failureCode?: string; cancelled?: boolean }
 ): Promise<void> {
   if (!attemptId || !SAFE_ID_RE.test(attemptId)) return;
   try {
+    if (info.cancelled) {
+      await updateDoc(doc(db, "payments", attemptId), {
+        rawGatewayStatus: "cancelled",
+        failureReason: sanitizePaymentFailureReason(info.failureReason || "Checkout modal dismissed before completion."),
+        failureCode: clampStr(info.failureCode || "checkout_cancelled", 64),
+        cancelledAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
     await updateDoc(doc(db, "payments", attemptId), {
       status: "Failed",
       rawGatewayStatus: "failed",
       failureReason: sanitizePaymentFailureReason(info.failureReason),
       failureCode: clampStr(info.failureCode, 64),
+      failedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch {

@@ -429,6 +429,7 @@
         "phone": { "type": "string", "maxLength": 20 },
         "defaultPincode": { "type": "string", "maxLength": 10 },
         "coffeePreference": { "type": "string", "enum": ["whole-bean", "ground"] },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -479,6 +480,7 @@
         "productId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "qty": { "type": "number" },
+        "addedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["productId", "userId", "qty", "updatedAt"]
@@ -535,6 +537,23 @@
         "confirmationEmailSent": { "type": "boolean" },
         "confirmationEmailSentAt": { "type": "string", "format": "date-time" },
         "duplicatePaymentIds": { "type": "array" },
+        "checkoutStartedAt": { "type": "string", "format": "date-time" },
+        "paymentInitiatedAt": { "type": "string", "format": "date-time" },
+        "paymentAuthorizedAt": { "type": "string", "format": "date-time" },
+        "paymentCapturedAt": { "type": "string", "format": "date-time" },
+        "paymentFailedAt": { "type": "string", "format": "date-time" },
+        "paymentCancelledAt": { "type": "string", "format": "date-time" },
+        "paymentExpiredAt": { "type": "string", "format": "date-time" },
+        "paymentRetriedAt": { "type": "string", "format": "date-time" },
+        "confirmedAt": { "type": "string", "format": "date-time" },
+        "processingAt": { "type": "string", "format": "date-time" },
+        "shippedAt": { "type": "string", "format": "date-time" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "refundRequestedAt": { "type": "string", "format": "date-time" },
+        "refundProcessedAt": { "type": "string", "format": "date-time" },
+        "lastWebhookReceivedAt": { "type": "string", "format": "date-time" },
+        "statusUpdatedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -649,6 +668,17 @@
         "refundedAt": { "type": "string", "format": "date-time" },
         "isDuplicate": { "type": "boolean" },
         "recoveredOrder": { "type": "boolean" },
+        "initiatedAt": { "type": "string", "format": "date-time" },
+        "gatewayCreatedAt": { "type": "string", "format": "date-time" },
+        "authorizedAt": { "type": "string", "format": "date-time" },
+        "capturedAt": { "type": "string", "format": "date-time" },
+        "failedAt": { "type": "string", "format": "date-time" },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "expiredAt": { "type": "string", "format": "date-time" },
+        "retriedAt": { "type": "string", "format": "date-time" },
+        "webhookReceivedAt": { "type": "string", "format": "date-time" },
+        "refundRequestedAt": { "type": "string", "format": "date-time" },
+        "refundProcessedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -711,6 +741,46 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dedupeKey", "type", "to", "subject", "status", "createdAt"]
+    },
+    "OrderActivity": {
+      "title": "OrderActivity",
+      "description": "Immutable append-only activity log entry recorded under orders/{orderId}/activity.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "checkout_started", "order_created", "payment_initiated", "payment_authorized",
+            "payment_captured", "payment_failed", "payment_cancelled", "payment_expired",
+            "payment_retry", "order_confirmed", "order_processing", "order_shipped",
+            "order_out_for_delivery", "order_delivered", "order_cancelled",
+            "refund_requested", "refund_processed", "refund_failed",
+            "admin_status_updated", "duplicate_payment_detected"
+          ]
+        },
+        "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "actor": { "type": "string", "enum": ["customer", "system", "gateway", "admin"] },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "source": {
+          "type": "string",
+          "enum": [
+            "checkout_client", "server_api", "razorpay_webhook", "razorpay_verify",
+            "razorpay_status_check", "admin_panel", "cod_order"
+          ]
+        },
+        "occurredAt": { "type": "string", "format": "date-time" },
+        "gatewayEventAt": { "type": "string", "format": "date-time" },
+        "webhookReceivedAt": { "type": "string", "format": "date-time" },
+        "webhookEventId": { "type": "string", "maxLength": 120 },
+        "paymentId": { "type": "string", "maxLength": 120 },
+        "razorpayOrderId": { "type": "string", "maxLength": 120 },
+        "refundId": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 500 },
+        "previousStatus": { "type": "string", "maxLength": 80 },
+        "nextStatus": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["orderId", "eventType", "label", "actor", "source", "occurredAt"]
     }
   },
   "firestore": {
@@ -753,6 +823,10 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "Customer orders readable by owner or admin; status updates restricted to admins."
+    },
+    "/orders/{orderId}/activity/{eventId}": {
+      "schema": { "$ref": "#/entities/OrderActivity" },
+      "description": "Immutable append-only order activity timeline readable by owning customer or admin; server/admin append-only."
     },
     "/newsletterSubscribers/{subscriberId}": {
       "schema": { "$ref": "#/entities/NewsletterSubscriber" },

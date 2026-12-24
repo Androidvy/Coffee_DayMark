@@ -8,6 +8,7 @@ import {
 } from "../../services/firebaseStore";
 import { issueRazorpayRefundApi } from "../../services/paymentStore";
 import { queueAndSendTransactionalEmail } from "../../services/emailOutbox";
+import { formatIstCompact } from "../../utils/dateTime";
 
 export interface RefundResultPayload {
   orderId?: string;
@@ -179,6 +180,23 @@ export function AdminRefundModal({
               No Razorpay Payment ID (`pay_...`) is attached to this record, so an automated refund
               cannot be issued here.
             </div>
+          )}
+
+          {(order?.refundRequestedAt || order?.refundProcessedAt || payment?.refundRequestedAt || payment?.refundProcessedAt) && (
+            <dl className="grid grid-cols-1 gap-3 rounded-lg border border-[#17332a]/12 bg-[#fbf8f2] p-3 text-xs sm:grid-cols-2">
+              <div>
+                <dt className="text-[#6B6558]">Refund Requested (IST)</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order?.refundRequestedAt || payment?.refundRequestedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[#6B6558]">Refund Processed (IST)</dt>
+                <dd className="font-mono font-semibold text-[#26231B]">
+                  {formatIstCompact(order?.refundProcessedAt || payment?.refundProcessedAt || order?.refundedAt)}
+                </dd>
+              </div>
+            </dl>
           )}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

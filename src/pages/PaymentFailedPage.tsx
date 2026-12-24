@@ -19,6 +19,7 @@ import {
   type RazorpayFlowError,
 } from "../services/razorpayClient";
 import { canRetryOrderPayment } from "../utils/orderStatus";
+import { formatIstDateTime } from "../utils/dateTime";
 import { ArrowRightIcon } from "../components/Icons";
 
 const SUPPORT_EMAIL = "support@daymarkcoffee.in";
@@ -356,6 +357,18 @@ export function PaymentFailedPage() {
                       <dd className="tabular-nums">{displayRazorpayOrderId}</dd>
                     </div>
                   )}
+                  <div className="oc-pay-tx-item">
+                    <dt>Payment Initiated (IST)</dt>
+                    <dd className="tabular-nums">
+                      {formatIstDateTime(liveOrder?.paymentInitiatedAt || livePayment?.initiatedAt || liveOrder?.createdAt)}
+                    </dd>
+                  </div>
+                  <div className="oc-pay-tx-item">
+                    <dt>Payment Failed (IST)</dt>
+                    <dd className="tabular-nums">
+                      {formatIstDateTime(liveOrder?.paymentFailedAt || livePayment?.failedAt)}
+                    </dd>
+                  </div>
                 </dl>
               </div>
             </div>

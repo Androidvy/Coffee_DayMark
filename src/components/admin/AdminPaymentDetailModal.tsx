@@ -23,17 +23,10 @@ import {
 } from "../../../shared/paymentTypes";
 import { formatPrice } from "../../data/products";
 
-function formatDateTime(iso: string): string {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso || "—";
-  return dt.toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+import { formatIstDateTime } from "../../utils/dateTime";
+
+function formatDateTime(iso?: string): string {
+  return formatIstDateTime(iso);
 }
 
 function getSourceLabel(src: PaymentVerificationSource): string {
@@ -253,13 +246,57 @@ export function AdminPaymentDetailModal({
               <dd className="tabular-nums">Attempt {payment.attemptNumber}</dd>
             </div>
             <div className="admin-pay-meta-item">
-              <dt>Created At</dt>
-              <dd className="tabular-nums">{formatDateTime(payment.createdAt)}</dd>
+              <dt>Payment Initiated (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.initiatedAt || payment.createdAt)}</dd>
             </div>
             <div className="admin-pay-meta-item">
-              <dt>Last Updated</dt>
+              <dt>Gateway Created Time (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.gatewayCreatedAt)}</dd>
+            </div>
+            <div className="admin-pay-meta-item">
+              <dt>Payment Authorized (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.authorizedAt)}</dd>
+            </div>
+            <div className="admin-pay-meta-item">
+              <dt>Payment Captured (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.capturedAt)}</dd>
+            </div>
+            <div className="admin-pay-meta-item">
+              <dt>Payment Failed (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.failedAt)}</dd>
+            </div>
+            <div className="admin-pay-meta-item">
+              <dt>Payment Cancelled (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.cancelledAt)}</dd>
+            </div>
+            <div className="admin-pay-meta-item">
+              <dt>Payment Expired (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.expiredAt)}</dd>
+            </div>
+            <div className="admin-pay-meta-item">
+              <dt>Payment Retried (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.retriedAt)}</dd>
+            </div>
+            <div className="admin-pay-meta-item">
+              <dt>Webhook Received (IST)</dt>
+              <dd className="tabular-nums">{formatDateTime(payment.webhookReceivedAt)}</dd>
+            </div>
+            <div className="admin-pay-meta-item">
+              <dt>Last Updated (IST)</dt>
               <dd className="tabular-nums">{formatDateTime(payment.updatedAt)}</dd>
             </div>
+            {(payment.refundRequestedAt || payment.refundProcessedAt || payment.refundedAt) && (
+              <>
+                <div className="admin-pay-meta-item">
+                  <dt>Refund Requested (IST)</dt>
+                  <dd className="tabular-nums">{formatDateTime(payment.refundRequestedAt)}</dd>
+                </div>
+                <div className="admin-pay-meta-item">
+                  <dt>Refund Processed (IST)</dt>
+                  <dd className="tabular-nums">{formatDateTime(payment.refundProcessedAt || payment.refundedAt)}</dd>
+                </div>
+              </>
+            )}
             {payment.lastWebhookEventId && (
               <div className="admin-pay-meta-item is-full">
                 <dt>Last Webhook Event ID</dt>

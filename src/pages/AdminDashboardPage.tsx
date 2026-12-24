@@ -46,6 +46,7 @@ import type {
   ShippingCalculationResult,
   ShippingSettings,
 } from "../../shared/shippingTypes";
+import { formatIstDate, formatIstDay, formatIstTime } from "../utils/dateTime";
 import { formatPrice, formatWeightGrams, INDIAN_STATES, type RoastType } from "../data/products";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
@@ -969,6 +970,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
         : undefined;
       await updateOrderStatusAdmin(order.id, nextStatus, tracking, nextPaymentStatus);
       setTrackingDrafts((prev) => ({ ...prev, [order.id]: tracking }));
+      const nowIso = new Date().toISOString();
       setOrders((prev) =>
         prev.map((o) =>
           o.id === order.id
@@ -976,6 +978,16 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                 ...o,
                 deliveryStatus: nextStatus,
                 trackingNumber: tracking,
+                statusUpdatedAt: nowIso,
+                updatedAt: nowIso,
+                ...(nextStatus === "Roasted & Packed" && !o.processingAt ? { processingAt: nowIso } : {}),
+                ...((nextStatus === "Dispatched" || nextStatus === "Out for Delivery") && !o.shippedAt ? { shippedAt: nowIso } : {}),
+                ...(nextStatus === "Delivered"
+                  ? {
+                      ...(!o.shippedAt ? { shippedAt: nowIso } : {}),
+                      ...(!o.deliveredAt ? { deliveredAt: nowIso } : {}),
+                    }
+                  : {}),
                 ...(nextPaymentStatus ? { paymentStatus: nextPaymentStatus } : {}),
                 ...(nextOrderStatus ? { orderStatus: nextOrderStatus } : {}),
               }
@@ -2667,12 +2679,9 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
                               <span className={`admin-status-text ${info.adminBadgeClass}`}>
                                 {info.adminLabel}
                               </span>
-                              <span className="admin-order-meta">
-                                {new Date(order.createdAt).toLocaleDateString("en-IN", {
-                                  day: "numeric",
-                                  month: "short",
-                                  year: "numeric",
-                                })}
+                              <span className="admin-order-meta tabular-nums">
+                                {formatIstDate(order.createdAt)} · {formatIstDay(order.createdAt)} ·{" "}
+                                {formatIstTime(order.createdAt)} IST
                               </span>
                             </div>
                             <p className="admin-order-meta">

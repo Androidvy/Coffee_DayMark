@@ -21,6 +21,11 @@ import {
 import { formatPrice } from "../../data/products";
 import type { AdminOrderRecord } from "../../services/firebaseStore";
 import { AdminPaymentRecoverySection } from "./AdminPaymentRecoverySection";
+import {
+  formatIstCompact,
+  isWithinIstDatePreset,
+  type DateRangePreset,
+} from "../../utils/dateTime";
 
 const METHOD_OPTIONS: PaymentMethodLabel[] = [
   "UPI",
@@ -32,16 +37,10 @@ const METHOD_OPTIONS: PaymentMethodLabel[] = [
   "Online",
 ];
 
-function formatCompactDate(iso: string): string {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso || "—";
-  return dt.toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+type PaymentFilterStatus = "all" | "Success" | "Failed" | "Pending" | "Expired" | "Refunded";
+
+function formatCompactDate(iso?: string): string {
+  return formatIstCompact(iso);
 }
 
 function MethodIcon({ method }: { method: PaymentMethodLabel }) {
@@ -122,8 +121,11 @@ export function AdminPaymentsSection({
 }) {
   const [viewMode, setViewMode] = useState<"transactions" | "recovery">("transactions");
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | PaymentAttemptStatus>("all");
+  const [statusFilter, setStatusFilter] = useState<PaymentFilterStatus>("all");
   const [methodFilter, setMethodFilter] = useState<"all" | PaymentMethodLabel>("all");
+  const [datePreset, setDatePreset] = useState<DateRangePreset>("all");
+  const [customStartDate, setCustomStartDate] = useState("");
+  const [customEndDate, setCustomEndDate] = useState("");
 
   const recoveryAttentionCount = useMemo(() => {
     const orderById = new Map<string, AdminOrderRecord>();
@@ -201,11 +203,46 @@ export function AdminPaymentsSection({
     };
   }, [payments]);
 
+  const expiredCount = useMemo(
+    () =>
+      payments.filter((p) => {
+        if (p.expiredAt) return true;
+        if (p.status !== "Pending" || p.mode === "cod") return false;
+        const createdMs = Date.parse(p.initiatedAt || p.createdAt);
+        return Number.isFinite(createdMs) && Date.now() - createdMs >= 15 * 60 * 1000;
+      }).length,
+    [payments],
+  );
+  const refundedCount = useMemo(
+    () =>
+      payments.filter(
+        (p) => p.rawGatewayStatus === "refunded" || p.refundStatus === "processed",
+      ).length,
+    [payments],
+  );
+
   const filteredPayments = useMemo(() => {
     const q = search.trim().toLowerCase();
     return payments.filter((p) => {
-      if (statusFilter !== "all" && p.status !== statusFilter) return false;
+      if (statusFilter === "Expired") {
+        const createdMs = Date.parse(p.initiatedAt || p.createdAt);
+        const isExpired =
+          Boolean(p.expiredAt) ||
+          (p.status === "Pending" &&
+            p.mode !== "cod" &&
+            Number.isFinite(createdMs) &&
+            Date.now() - createdMs >= 15 * 60 * 1000);
+        if (!isExpired) return false;
+      } else if (statusFilter === "Refunded") {
+        if (p.rawGatewayStatus !== "refunded" && p.refundStatus !== "processed") return false;
+      } else if (statusFilter !== "all" && p.status !== statusFilter) {
+        return false;
+      }
       if (methodFilter !== "all" && p.method !== methodFilter) return false;
+      const filterTimestamp = p.initiatedAt || p.createdAt;
+      if (!isWithinIstDatePreset(filterTimestamp, datePreset, customStartDate, customEndDate)) {
+        return false;
+      }
       if (!q) return true;
       const hay = [
         p.paymentId,
@@ -223,7 +260,7 @@ export function AdminPaymentsSection({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [payments, search, statusFilter, methodFilter]);
+  }, [payments, search, statusFilter, methodFilter, datePreset, customStartDate, customEndDate]);
 
   return (
     <div className="admin-dash-stack">
@@ -397,17 +434,51 @@ export function AdminPaymentsSection({
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <div className="admin-pay-filters">
+          <div className="admin-pay-filters flex-wrap">
+            <select
+              aria-label="Filter payments by date range"
+              className="sort-select"
+              value={datePreset}
+              onChange={(e) => setDatePreset(e.target.value as DateRangePreset)}
+            >
+              <option value="all">All dates (IST)</option>
+              <option value="today">Today</option>
+              <option value="yesterday">Yesterday</option>
+              <option value="last_7">Last 7 Days</option>
+              <option value="last_30">Last 30 Days</option>
+              <option value="custom">Custom Date Range</option>
+            </select>
+            {datePreset === "custom" && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="date"
+                  aria-label="Start date"
+                  className="sort-select"
+                  value={customStartDate}
+                  onChange={(e) => setCustomStartDate(e.target.value)}
+                />
+                <span className="text-xs text-[#6B6558]">to</span>
+                <input
+                  type="date"
+                  aria-label="End date"
+                  className="sort-select"
+                  value={customEndDate}
+                  onChange={(e) => setCustomEndDate(e.target.value)}
+                />
+              </div>
+            )}
             <select
               aria-label="Filter payments by status"
               className="sort-select"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as "all" | PaymentAttemptStatus)}
+              onChange={(e) => setStatusFilter(e.target.value as PaymentFilterStatus)}
             >
               <option value="all">All statuses ({payments.length})</option>
-              <option value="Success">Success ({summary.successCount})</option>
+              <option value="Success">Successful ({summary.successCount})</option>
               <option value="Failed">Failed ({summary.failedCount})</option>
               <option value="Pending">Pending ({summary.pendingCount})</option>
+              <option value="Expired">Expired ({expiredCount})</option>
+              <option value="Refunded">Refunded ({refundedCount})</option>
             </select>
             <select
               aria-label="Filter payments by method"
@@ -451,7 +522,7 @@ export function AdminPaymentsSection({
                   <th scope="col">Method</th>
                   <th scope="col" className="text-right">Amount</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Date &amp; Time</th>
+                  <th scope="col">Timestamps (IST)</th>
                   <th scope="col" className="text-right">Actions</th>
                 </tr>
               </thead>
@@ -519,7 +590,25 @@ export function AdminPaymentsSection({
                         )}
                       </td>
                       <td className="tabular-nums">
-                        <div className="admin-pay-secondary">{formatCompactDate(p.createdAt)}</div>
+                        <div className="admin-pay-secondary">
+                          <span className="font-semibold text-[#26231B]">Init:</span>{" "}
+                          {formatCompactDate(p.initiatedAt || p.createdAt)}
+                        </div>
+                        {p.capturedAt ? (
+                          <div className="admin-pay-secondary">
+                            <span className="font-semibold text-[#1e6a4a]">Cap:</span>{" "}
+                            {formatCompactDate(p.capturedAt)}
+                          </div>
+                        ) : p.failedAt ? (
+                          <div className="admin-pay-secondary">
+                            <span className="font-semibold text-[#b43c32]">Fail:</span>{" "}
+                            {formatCompactDate(p.failedAt)}
+                          </div>
+                        ) : null}
+                        <div className="admin-pay-secondary">
+                          <span className="font-semibold text-[#6B6558]">WH:</span>{" "}
+                          {formatCompactDate(p.webhookReceivedAt)}
+                        </div>
                       </td>
                       <td className="text-right">
                         <div

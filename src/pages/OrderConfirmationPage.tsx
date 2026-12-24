@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatIstDateTime, NOT_AVAILABLE } from "../utils/dateTime";
 import {
   AlertTriangle,
   Banknote,
@@ -66,17 +67,8 @@ const TRACKING_STAGES: Array<{
 const AUTO_VERIFY_DELAYS_MS = [3000, 7000, 15000, 25000];
 
 function formatDateTime(iso?: string): string {
-  if (!iso) return "—";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  if (!iso) return NOT_AVAILABLE;
+  return formatIstDateTime(iso);
 }
 
 function getMethodIcon(method?: PaymentMethodLabel) {
@@ -746,8 +738,18 @@ export function OrderConfirmationPage() {
                       </div>
                     )}
                     <div className="oc-pay-tx-item">
-                      <dt>Payment Date &amp; Time</dt>
+                      <dt>Payment Date &amp; Time (IST)</dt>
                       <dd className="tabular-nums">{displayPaymentDate}</dd>
+                    </div>
+                    <div className="oc-pay-tx-item">
+                      <dt>Payment Initiated (IST)</dt>
+                      <dd className="tabular-nums">
+                        {formatDateTime(liveOrder?.paymentInitiatedAt || livePayment?.initiatedAt)}
+                      </dd>
+                    </div>
+                    <div className="oc-pay-tx-item">
+                      <dt>Order Confirmed (IST)</dt>
+                      <dd className="tabular-nums">{formatDateTime(liveOrder?.confirmedAt)}</dd>
                     </div>
                   </dl>
 

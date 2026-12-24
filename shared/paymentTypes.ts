@@ -60,6 +60,17 @@ export interface PaymentRecord {
   refundedAt?: string;
   isDuplicate?: boolean;
   recoveredOrder?: boolean;
+  initiatedAt?: string;
+  gatewayCreatedAt?: string;
+  authorizedAt?: string;
+  capturedAt?: string;
+  failedAt?: string;
+  cancelledAt?: string;
+  expiredAt?: string;
+  retriedAt?: string;
+  webhookReceivedAt?: string;
+  refundRequestedAt?: string;
+  refundProcessedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

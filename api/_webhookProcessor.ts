@@ -5,6 +5,12 @@ import {
   sanitizeFailureReason,
 } from "./_razorpayHelpers.js";
 import { sanitizeDocId } from "./_firebaseAdmin.js";
+import {
+  buildDeterministicActivityId,
+  gatewayEpochToTimestamp,
+  recordOrderActivity,
+  setImmutableMilestone,
+} from "./_activityLog.js";
 
 const RZP_PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,40}$/;
 const RZP_ORDER_ID_RE = /^order_[A-Za-z0-9]{6,40}$/;
@@ -42,6 +48,7 @@ export interface RazorpayWebhookRefundEntity {
   amount?: number;
   status?: string;
   notes?: Record<string, unknown>;
+  created_at?: number;
 }
 
 export interface WebhookProcessResult {
@@ -419,6 +426,9 @@ export async function processVerifiedWebhookWithAdmin(
       const orderId = await findOrderIdForPayment(db, { paymentId, razorpayOrderId });
       const paymentAttemptId = await resolvePaymentAttemptDocId(db, paymentId);
 
+      const refundGatewayTs = gatewayEpochToTimestamp(refund?.created_at);
+      const isWebhookCall = verificationSource === "razorpay_webhook";
+
       const refundOutcome = await db.runTransaction(async (tx) => {
         if (orderId) {
           const orderRef = db.collection("orders").doc(orderId);
@@ -430,14 +440,24 @@ export async function processVerifiedWebhookWithAdmin(
             if (!alreadyRefundedSame) {
               const patch: Record<string, unknown> = {
                 refundStatus: isProcessed ? "processed" : "failed",
+                statusUpdatedAt: FieldValue.serverTimestamp(),
                 updatedAt: FieldValue.serverTimestamp(),
               };
+              if (isWebhookCall) {
+                patch.lastWebhookReceivedAt = FieldValue.serverTimestamp();
+              }
               if (refundId && RZP_REFUND_ID_RE.test(refundId)) patch.refundId = refundId;
               if (refundAmount > 0) patch.refundAmount = refundAmount;
               if (isProcessed) {
                 patch.orderStatus = "refunded";
                 patch.paymentStatus = "Refunded";
-                patch.refundedAt = FieldValue.serverTimestamp();
+                setImmutableMilestone(patch, order, "refundedAt", FieldValue.serverTimestamp());
+                setImmutableMilestone(
+                  patch,
+                  order,
+                  "refundProcessedAt",
+                  FieldValue.serverTimestamp(),
+                );
               }
               tx.update(orderRef, patch);
             }
@@ -447,22 +467,60 @@ export async function processVerifiedWebhookWithAdmin(
           const payRef = db.collection("payments").doc(paymentAttemptId);
           const paySnap = await tx.get(payRef);
           if (paySnap.exists) {
+            const payExisting = paySnap.data() || {};
             const payPatch: Record<string, unknown> = {
               refundStatus: isProcessed ? "processed" : "failed",
               lastWebhookEventId: input.eventId.slice(0, 128),
               updatedAt: FieldValue.serverTimestamp(),
             };
+            if (isWebhookCall) {
+              payPatch.webhookReceivedAt = FieldValue.serverTimestamp();
+            }
             if (refundId && RZP_REFUND_ID_RE.test(refundId)) payPatch.refundId = refundId;
             if (refundAmount > 0) payPatch.refundAmount = refundAmount;
             if (isProcessed) {
               payPatch.rawGatewayStatus = "refunded";
-              payPatch.refundedAt = FieldValue.serverTimestamp();
+              setImmutableMilestone(
+                payPatch,
+                payExisting,
+                "refundedAt",
+                FieldValue.serverTimestamp(),
+              );
+              setImmutableMilestone(
+                payPatch,
+                payExisting,
+                "refundProcessedAt",
+                FieldValue.serverTimestamp(),
+              );
             }
             tx.update(payRef, payPatch);
           }
         }
         return isProcessed ? "refund_processed_synced" : "refund_failed_synced";
       });
+
+      if (orderId) {
+        await recordOrderActivity(db, {
+          orderId,
+          eventId: buildDeterministicActivityId(
+            isProcessed ? "refund_processed" : "refund_failed",
+            refundId || input.eventId,
+          ),
+          eventType: isProcessed ? "refund_processed" : "refund_failed",
+          label: isProcessed
+            ? `Refund processed${refundId ? ` (${refundId})` : ""}`
+            : `Refund failed${refundId ? ` (${refundId})` : ""}`,
+          actor: "gateway",
+          source: isWebhookCall ? "razorpay_webhook" : "razorpay_verify",
+          gatewayEventAt: refundGatewayTs,
+          webhookReceivedAt: isWebhookCall ? FieldValue.serverTimestamp() : undefined,
+          webhookEventId: isWebhookCall ? input.eventId : undefined,
+          paymentId: paymentId || undefined,
+          razorpayOrderId: razorpayOrderId || undefined,
+          refundId: refundId || undefined,
+          nextStatus: isProcessed ? "Refunded" : "Refund Failed",
+        }).catch(() => undefined);
+      }
 
       await eventRef.update({ outcome: refundOutcome, processedAt: FieldValue.serverTimestamp() });
       return { duplicate: false, outcome: refundOutcome, orderId: orderId || undefined, paymentId };
@@ -618,13 +676,40 @@ export async function processVerifiedWebhookWithAdmin(
       const payRef = paymentAttemptId ? db.collection("payments").doc(paymentAttemptId) : null;
       const paySnap = payRef ? await tx.get(payRef) : null;
 
+      const isWebhookCall = verificationSource === "razorpay_webhook";
+      const gatewayCreatedTs = gatewayEpochToTimestamp(p.created_at);
+      const payExisting = paySnap?.exists ? ((paySnap.data() || {}) as Record<string, unknown>) : null;
+
       const upsertPayment = (patch: Record<string, unknown>) => {
         if (!payRef) return;
         const address = order.address as Record<string, unknown> | undefined;
         const fullName = `${String(address?.firstName || "")} ${String(address?.lastName || "")}`.trim();
+        const tsPatch: Record<string, unknown> = {};
+        if (isWebhookCall) {
+          tsPatch.webhookReceivedAt = FieldValue.serverTimestamp();
+        }
+        if (gatewayCreatedTs) {
+          setImmutableMilestone(tsPatch, payExisting, "gatewayCreatedAt", gatewayCreatedTs);
+        }
+        if (patch.rawGatewayStatus === "authorized") {
+          setImmutableMilestone(tsPatch, payExisting, "authorizedAt", FieldValue.serverTimestamp());
+        } else if (patch.rawGatewayStatus === "captured") {
+          setImmutableMilestone(tsPatch, payExisting, "capturedAt", FieldValue.serverTimestamp());
+        } else if (patch.rawGatewayStatus === "failed") {
+          setImmutableMilestone(tsPatch, payExisting, "failedAt", FieldValue.serverTimestamp());
+        }
+        if (patch.refundStatus === "pending") {
+          setImmutableMilestone(
+            tsPatch,
+            payExisting,
+            "refundRequestedAt",
+            FieldValue.serverTimestamp(),
+          );
+        }
         if (paySnap?.exists) {
           tx.update(payRef, {
             ...patch,
+            ...tsPatch,
             ...(paymentId ? { paymentId } : {}),
             orderId: matchedOrderId,
             orderNumber,
@@ -654,9 +739,11 @@ export async function processVerifiedWebhookWithAdmin(
             transactionRef: safeDetails.transactionRef,
             attemptNumber: 1,
             lastWebhookEventId: input.eventId.slice(0, 128),
+            initiatedAt: gatewayCreatedTs || FieldValue.serverTimestamp(),
             createdAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
             ...patch,
+            ...tsPatch,
           });
         }
       };
@@ -681,13 +768,21 @@ export async function processVerifiedWebhookWithAdmin(
           return { outcome: "failed_stale_attempt_ignored", orderData: order };
         }
         if (existingOrderStatus !== "confirmed" && existingPaymentStatus !== "Paid") {
-          tx.update(orderRef, {
+          const failPatch: Record<string, unknown> = {
             paymentStatus: "Payment Failed",
             orderStatus: "cancelled",
             razorpayOrderId: razorpayOrderId || existingRzpOrderId,
             razorpayPaymentId: paymentId || existingPaymentId,
+            statusUpdatedAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
-          });
+          };
+          if (isWebhookCall) failPatch.lastWebhookReceivedAt = FieldValue.serverTimestamp();
+          setImmutableMilestone(failPatch, order, "paymentFailedAt", FieldValue.serverTimestamp());
+          setImmutableMilestone(failPatch, order, "cancelledAt", FieldValue.serverTimestamp());
+          if (gatewayCreatedTs) {
+            setImmutableMilestone(failPatch, order, "paymentInitiatedAt", gatewayCreatedTs);
+          }
+          tx.update(orderRef, failPatch);
           return { outcome: "marked_failed", orderData: order };
         }
         return { outcome: "failed_ignored_confirmed", orderData: order };
@@ -869,18 +964,33 @@ export async function processVerifiedWebhookWithAdmin(
       }
 
       // Case H: Confirm order atomically
-      tx.update(orderRef, {
+      const confirmPatch: Record<string, unknown> = {
         orderStatus: "confirmed",
         paymentStatus: "Paid",
         stockDeducted: true,
         recoveredFromPayment: true,
         recoveredAt: FieldValue.serverTimestamp(),
-        recoveryReason: "Automatically confirmed by verified Razorpay webhook.",
+        recoveryReason:
+          verificationSource === "razorpay_webhook"
+            ? "Automatically confirmed by verified Razorpay webhook."
+            : "Confirmed by server-side Razorpay verification.",
         razorpayOrderId: razorpayOrderId || existingRzpOrderId,
         razorpayPaymentId: paymentId,
         razorpayMode: input.mode,
+        statusUpdatedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
-      });
+      };
+      if (isWebhookCall) confirmPatch.lastWebhookReceivedAt = FieldValue.serverTimestamp();
+      if (gatewayCreatedTs) {
+        setImmutableMilestone(confirmPatch, order, "paymentInitiatedAt", gatewayCreatedTs);
+      }
+      if (rawStatus === "authorized") {
+        setImmutableMilestone(confirmPatch, order, "paymentAuthorizedAt", FieldValue.serverTimestamp());
+      } else {
+        setImmutableMilestone(confirmPatch, order, "paymentCapturedAt", FieldValue.serverTimestamp());
+      }
+      setImmutableMilestone(confirmPatch, order, "confirmedAt", FieldValue.serverTimestamp());
+      tx.update(orderRef, confirmPatch);
       upsertPayment({
         status: "Success",
         rawGatewayStatus: rawStatus,
@@ -941,6 +1051,100 @@ export async function processVerifiedWebhookWithAdmin(
         paymentId,
         reason: clampText(p.error_description || p.error_reason || "", 200),
       });
+    }
+
+    // 4b. Append immutable deduplicated order activity timeline records
+    const isWebhookSource = verificationSource === "razorpay_webhook";
+    const gatewayCreatedTsPost = gatewayEpochToTimestamp(p.created_at);
+    const activitySource = isWebhookSource ? "razorpay_webhook" : "razorpay_verify";
+    if (matchedOrderId) {
+      if (txResult.outcome === "order_confirmed_by_webhook") {
+        const payEventType = rawStatus === "authorized" ? "payment_authorized" : "payment_captured";
+        await recordOrderActivity(db, {
+          orderId: matchedOrderId,
+          eventId: buildDeterministicActivityId(payEventType, paymentId || input.eventId),
+          eventType: payEventType,
+          label:
+            rawStatus === "authorized"
+              ? `Payment authorized (${paymentId})`
+              : `Payment captured (${paymentId})`,
+          actor: "gateway",
+          source: activitySource,
+          gatewayEventAt: gatewayCreatedTsPost,
+          webhookReceivedAt: isWebhookSource ? FieldValue.serverTimestamp() : undefined,
+          webhookEventId: isWebhookSource ? input.eventId : undefined,
+          paymentId: paymentId || undefined,
+          razorpayOrderId: razorpayOrderId || undefined,
+          nextStatus: rawStatus === "authorized" ? "Authorized" : "Captured",
+        }).catch(() => undefined);
+        await recordOrderActivity(db, {
+          orderId: matchedOrderId,
+          eventId: buildDeterministicActivityId("order_confirmed", matchedOrderId),
+          eventType: "order_confirmed",
+          label: `Order confirmed after verified payment`,
+          actor: "system",
+          source: activitySource,
+          gatewayEventAt: gatewayCreatedTsPost,
+          webhookReceivedAt: isWebhookSource ? FieldValue.serverTimestamp() : undefined,
+          webhookEventId: isWebhookSource ? input.eventId : undefined,
+          paymentId: paymentId || undefined,
+          razorpayOrderId: razorpayOrderId || undefined,
+          nextStatus: "confirmed",
+        }).catch(() => undefined);
+      } else if (txResult.outcome === "marked_failed") {
+        await recordOrderActivity(db, {
+          orderId: matchedOrderId,
+          eventId: buildDeterministicActivityId("payment_failed", paymentId || input.eventId),
+          eventType: "payment_failed",
+          label: `Payment failed at gateway${paymentId ? ` (${paymentId})` : ""}`,
+          actor: "gateway",
+          source: activitySource,
+          gatewayEventAt: gatewayCreatedTsPost,
+          webhookReceivedAt: isWebhookSource ? FieldValue.serverTimestamp() : undefined,
+          webhookEventId: isWebhookSource ? input.eventId : undefined,
+          paymentId: paymentId || undefined,
+          razorpayOrderId: razorpayOrderId || undefined,
+          note: clampText(p.error_description || p.error_reason || "", 300) || undefined,
+          nextStatus: "Payment Failed",
+        }).catch(() => undefined);
+      } else if (txResult.outcome === "duplicate_payment_flagged") {
+        await recordOrderActivity(db, {
+          orderId: matchedOrderId,
+          eventId: buildDeterministicActivityId("duplicate_payment_detected", paymentId || input.eventId),
+          eventType: "duplicate_payment_detected",
+          label: `Duplicate payment detected (${paymentId}) — queued for refund review`,
+          actor: "gateway",
+          source: activitySource,
+          gatewayEventAt: gatewayCreatedTsPost,
+          webhookReceivedAt: isWebhookSource ? FieldValue.serverTimestamp() : undefined,
+          webhookEventId: isWebhookSource ? input.eventId : undefined,
+          paymentId: paymentId || undefined,
+          razorpayOrderId: razorpayOrderId || undefined,
+          nextStatus: "Refund Pending",
+        }).catch(() => undefined);
+      } else if (
+        txResult.outcome === "flagged_refund_amount_mismatch" ||
+        txResult.outcome === "flagged_refund_stock_unavailable"
+      ) {
+        await recordOrderActivity(db, {
+          orderId: matchedOrderId,
+          eventId: buildDeterministicActivityId("refund_requested", paymentId || input.eventId),
+          eventType: "refund_requested",
+          label:
+            txResult.outcome === "flagged_refund_amount_mismatch"
+              ? "Refund flagged: payment amount mismatch"
+              : "Refund flagged: item out of stock",
+          actor: "system",
+          source: activitySource,
+          gatewayEventAt: gatewayCreatedTsPost,
+          webhookReceivedAt: isWebhookSource ? FieldValue.serverTimestamp() : undefined,
+          webhookEventId: isWebhookSource ? input.eventId : undefined,
+          paymentId: paymentId || undefined,
+          razorpayOrderId: razorpayOrderId || undefined,
+          note: String(orderData?.refundReason || "") || undefined,
+          nextStatus: "Refund Required",
+        }).catch(() => undefined);
+      }
     }
 
     await eventRef.update({

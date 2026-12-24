@@ -15,6 +15,11 @@ import {
   processVerifiedWebhookWithAdmin,
   type RazorpayWebhookPaymentEntity,
 } from "../_webhookProcessor.js";
+import {
+  buildDeterministicActivityId,
+  setImmutableMilestone,
+  writeOrderActivityInTx,
+} from "../_activityLog.js";
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{2,128}$/;
 const RZP_ORDER_ID_RE = /^order_[A-Za-z0-9]{6,40}$/;
@@ -445,16 +450,40 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           lastWebhookEventId: "",
           paymentMethodDetail: "",
           methodProvider: "",
+          initiatedAt: FieldValue.serverTimestamp(),
+          gatewayCreatedAt: FieldValue.serverTimestamp(),
+          retriedAt: FieldValue.serverTimestamp(),
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        tx.update(orderRef, {
+        const retryOrderPatch: Record<string, unknown> = {
           razorpayOrderId: newRzpOrderId,
           razorpayMode: config.mode,
           paymentOption: resolvedOption,
           orderStatus: "awaiting_payment",
           paymentStatus: "Pending Payment",
+          paymentRetriedAt: FieldValue.serverTimestamp(),
+          statusUpdatedAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
+        };
+        setImmutableMilestone(
+          retryOrderPatch,
+          fresh,
+          "paymentInitiatedAt",
+          FieldValue.serverTimestamp(),
+        );
+        tx.update(orderRef, retryOrderPatch);
+        writeOrderActivityInTx(tx, adminDb, {
+          orderId: daymarkOrderId,
+          eventId: buildDeterministicActivityId("payment_retry", newRzpOrderId),
+          eventType: "payment_retry",
+          label: `Payment retry attempt #${nextAttemptNumber} initiated`,
+          actor: "customer",
+          actorEmail: String(order.email || caller.email || ""),
+          source: "server_api",
+          razorpayOrderId: newRzpOrderId,
+          previousStatus: String(fresh.paymentStatus || ""),
+          nextStatus: "Pending Payment",
         });
         return "ready" as const;
       });

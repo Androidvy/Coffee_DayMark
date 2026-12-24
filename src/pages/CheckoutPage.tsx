@@ -844,6 +844,7 @@ export function CheckoutPage() {
                 await recordClientPaymentAttemptFailed(attemptId, {
                   failureReason,
                   failureCode,
+                  cancelled: true,
                 });
                 return;
               }

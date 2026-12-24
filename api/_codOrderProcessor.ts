@@ -7,6 +7,7 @@ import {
   type WeightBreakdown,
 } from "../shared/shippingTypes.js";
 import { sanitizeDocId } from "./_firebaseAdmin.js";
+import { buildDeterministicActivityId, writeOrderActivityInTx } from "./_activityLog.js";
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{2,128}$/;
 
@@ -531,6 +532,9 @@ export async function placeCodOrderWithAdmin(
       estimatedDeliveryLabel,
       deliveryStatus: "Order Placed",
       trackingNumber: "",
+      checkoutStartedAt: FieldValue.serverTimestamp(),
+      confirmedAt: FieldValue.serverTimestamp(),
+      statusUpdatedAt: FieldValue.serverTimestamp(),
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
@@ -558,14 +562,37 @@ export async function placeCodOrderWithAdmin(
       mode: "cod",
       attemptNumber,
       lastWebhookEventId: "",
+      initiatedAt: FieldValue.serverTimestamp(),
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
+    });
+    writeOrderActivityInTx(tx, db, {
+      orderId,
+      eventId: buildDeterministicActivityId("order_created", orderId),
+      eventType: "order_created",
+      label: `COD order ${orderNumber} created`,
+      actor: "customer",
+      actorEmail: email,
+      source: "cod_order",
+      nextStatus: "COD Due",
+    });
+    writeOrderActivityInTx(tx, db, {
+      orderId,
+      eventId: buildDeterministicActivityId("order_confirmed", orderId),
+      eventType: "order_confirmed",
+      label: `Order ${orderNumber} confirmed (Cash on Delivery)`,
+      actor: "system",
+      source: "cod_order",
+      nextStatus: "confirmed",
     });
 
     return {
       duplicate: false,
       orderData: {
         ...orderDoc,
+        checkoutStartedAt: nowIso,
+        confirmedAt: nowIso,
+        statusUpdatedAt: nowIso,
         createdAt: nowIso,
         updatedAt: nowIso,
       },
@@ -917,15 +944,35 @@ export async function createPendingPrepaidOrderWithAdmin(
       estimatedDeliveryLabel,
       deliveryStatus: "Order Placed",
       trackingNumber: "",
+      checkoutStartedAt: FieldValue.serverTimestamp(),
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     };
 
     tx.set(orderRef, orderDoc);
+    writeOrderActivityInTx(tx, db, {
+      orderId,
+      eventId: buildDeterministicActivityId("checkout_started", orderId),
+      eventType: "checkout_started",
+      label: `Checkout started for ${orderNumber}`,
+      actor: "customer",
+      actorEmail: email,
+      source: "server_api",
+    });
+    writeOrderActivityInTx(tx, db, {
+      orderId,
+      eventId: buildDeterministicActivityId("order_created", orderId),
+      eventType: "order_created",
+      label: `Order ${orderNumber} created (awaiting payment)`,
+      actor: "system",
+      source: "server_api",
+      nextStatus: "awaiting_payment",
+    });
     return {
       duplicate: false,
       orderData: {
         ...orderDoc,
+        checkoutStartedAt: nowIso,
         createdAt: nowIso,
         updatedAt: nowIso,
       },

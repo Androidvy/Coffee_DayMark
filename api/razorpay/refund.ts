@@ -10,6 +10,13 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from "../_razorpayHelpers.js";
+import { FieldValue } from "firebase-admin/firestore";
+import { getFirebaseAdminDb } from "../_firebaseAdmin.js";
+import {
+  buildDeterministicActivityId,
+  recordOrderActivity,
+  setImmutableMilestone,
+} from "../_activityLog.js";
 
 const ADMIN_BOOTSTRAP_EMAIL = "sivaprakashpalraj@gmail.com";
 const RZP_PAYMENT_ID_RE = /^pay_[A-Za-z0-9]{6,40}$/;
@@ -198,11 +205,64 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return;
     }
 
+    const refundStatus = data.status === "processed" ? "processed" : "pending";
+    const resolvedRefundAmount =
+      typeof data.amount === "number" ? Math.round(data.amount) / 100 : amountInRupees ?? 0;
+
+    if (orderId) {
+      const adminDb = getFirebaseAdminDb();
+      if (adminDb) {
+        try {
+          const orderRef = adminDb.collection("orders").doc(orderId);
+          const orderSnap = await orderRef.get();
+          if (orderSnap.exists) {
+            const existing = (orderSnap.data() || {}) as Record<string, unknown>;
+            const patch: Record<string, unknown> = {
+              statusUpdatedAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            };
+            setImmutableMilestone(patch, existing, "refundRequestedAt", FieldValue.serverTimestamp());
+            if (refundStatus === "processed") {
+              setImmutableMilestone(patch, existing, "refundProcessedAt", FieldValue.serverTimestamp());
+            }
+            await orderRef.update(patch);
+          }
+          await recordOrderActivity(adminDb, {
+            orderId,
+            eventId: buildDeterministicActivityId("refund_requested", data.id),
+            eventType: "refund_requested",
+            label: `Refund requested (${data.id})`,
+            actor: "admin",
+            actorEmail: caller.email,
+            source: "server_api",
+            paymentId,
+            refundId: data.id,
+            note: reason,
+            nextStatus: refundStatus === "processed" ? "Refunded" : "Refund Pending",
+          });
+          if (refundStatus === "processed") {
+            await recordOrderActivity(adminDb, {
+              orderId,
+              eventId: buildDeterministicActivityId("refund_processed", data.id),
+              eventType: "refund_processed",
+              label: `Refund processed (${data.id})`,
+              actor: "gateway",
+              source: "server_api",
+              paymentId,
+              refundId: data.id,
+              nextStatus: "Refunded",
+            });
+          }
+        } catch {
+          /* non-fatal audit write */
+        }
+      }
+    }
+
     sendJson(res, 200, {
       refundId: data.id,
-      status: data.status === "processed" ? "processed" : "pending",
-      amountInRupees:
-        typeof data.amount === "number" ? Math.round(data.amount) / 100 : amountInRupees ?? 0,
+      status: refundStatus,
+      amountInRupees: resolvedRefundAmount,
       mode: config.mode,
       reason,
       duplicatePrevented: false,

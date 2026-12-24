@@ -52,6 +52,14 @@ service cloud.firestore {
       return pin is string && pin.size() == 6 && pin.matches('^[1-9][0-9]{5}$');
     }
 
+    function isImmutableOnceSet(field) {
+      return !(field in existing()) || ((field in incoming()) && incoming()[field] == existing()[field]);
+    }
+
+    function isOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] is timestamp;
+    }
+
     // ---------- Validation Blueprints ----------
 
     function isValidProduct(data) {
@@ -220,7 +228,7 @@ service cloud.firestore {
 
     function isValidUserProfile(data, expectedUid) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'phone', 'defaultPincode', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'defaultPincode', 'coffeePreference', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'defaultPincode', 'coffeePreference', 'lastLoginAt', 'createdAt', 'updatedAt'])
         && data.uid == expectedUid
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
@@ -228,6 +236,7 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() <= 20
         && data.defaultPincode is string && data.defaultPincode.size() <= 10
         && (!data.keys().hasAny(['coffeePreference']) || data.coffeePreference in ['whole-bean', 'ground'])
+        && isOptionalTimestamp(data, 'lastLoginAt')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -261,11 +270,12 @@ service cloud.firestore {
 
     function isValidCartItem(data, expectedUid, expectedProductId) {
       return data.keys().hasAll(['productId', 'userId', 'qty', 'updatedAt'])
-        && data.keys().hasOnly(['productId', 'userId', 'qty', 'updatedAt'])
+        && data.keys().hasOnly(['productId', 'userId', 'qty', 'addedAt', 'updatedAt'])
         && data.productId == expectedProductId
         && isValidId(data.productId)
         && data.userId == expectedUid
         && data.qty is int && data.qty >= 1 && data.qty <= 99
+        && isOptionalTimestamp(data, 'addedAt')
         && data.updatedAt is timestamp;
     }
 
@@ -290,6 +300,11 @@ service cloud.firestore {
           'recoveryReason', 'refundId', 'refundStatus', 'refundAmount',
           'refundReason', 'refundedAt', 'confirmationEmailSent',
           'confirmationEmailSentAt', 'duplicatePaymentIds',
+          'checkoutStartedAt', 'paymentInitiatedAt', 'paymentAuthorizedAt',
+          'paymentCapturedAt', 'paymentFailedAt', 'paymentCancelledAt',
+          'paymentExpiredAt', 'paymentRetriedAt', 'confirmedAt', 'processingAt',
+          'shippedAt', 'deliveredAt', 'cancelledAt', 'refundRequestedAt',
+          'refundProcessedAt', 'lastWebhookReceivedAt', 'statusUpdatedAt',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -328,6 +343,23 @@ service cloud.firestore {
         && (!('confirmationEmailSent' in data) || data.confirmationEmailSent is bool)
         && (!('confirmationEmailSentAt' in data) || data.confirmationEmailSentAt is timestamp)
         && (!('duplicatePaymentIds' in data) || (data.duplicatePaymentIds is list && data.duplicatePaymentIds.size() <= 20 && (data.duplicatePaymentIds.size() == 0 || data.duplicatePaymentIds[0] is string)))
+        && isOptionalTimestamp(data, 'checkoutStartedAt')
+        && isOptionalTimestamp(data, 'paymentInitiatedAt')
+        && isOptionalTimestamp(data, 'paymentAuthorizedAt')
+        && isOptionalTimestamp(data, 'paymentCapturedAt')
+        && isOptionalTimestamp(data, 'paymentFailedAt')
+        && isOptionalTimestamp(data, 'paymentCancelledAt')
+        && isOptionalTimestamp(data, 'paymentExpiredAt')
+        && isOptionalTimestamp(data, 'paymentRetriedAt')
+        && isOptionalTimestamp(data, 'confirmedAt')
+        && isOptionalTimestamp(data, 'processingAt')
+        && isOptionalTimestamp(data, 'shippedAt')
+        && isOptionalTimestamp(data, 'deliveredAt')
+        && isOptionalTimestamp(data, 'cancelledAt')
+        && isOptionalTimestamp(data, 'refundRequestedAt')
+        && isOptionalTimestamp(data, 'refundProcessedAt')
+        && isOptionalTimestamp(data, 'lastWebhookReceivedAt')
+        && isOptionalTimestamp(data, 'statusUpdatedAt')
         && data.courierId is string && data.courierId.size() <= 64
         && data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 120
         && data.rateSource in ['free_shipping', 'shiprocket_live', 'rule_estimate', 'unavailable']
@@ -412,6 +444,9 @@ service cloud.firestore {
           'lastWebhookEventId', 'paymentMethodDetail', 'methodProvider', 'transactionRef',
           'refundId', 'refundStatus', 'refundAmount', 'refundReason', 'refundedAt',
           'isDuplicate', 'recoveredOrder',
+          'initiatedAt', 'gatewayCreatedAt', 'authorizedAt', 'capturedAt',
+          'failedAt', 'cancelledAt', 'expiredAt', 'retriedAt',
+          'webhookReceivedAt', 'refundRequestedAt', 'refundProcessedAt',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -447,8 +482,55 @@ service cloud.firestore {
         && (!('refundedAt' in data) || data.refundedAt is timestamp)
         && (!('isDuplicate' in data) || data.isDuplicate is bool)
         && (!('recoveredOrder' in data) || data.recoveredOrder is bool)
+        && isOptionalTimestamp(data, 'initiatedAt')
+        && isOptionalTimestamp(data, 'gatewayCreatedAt')
+        && isOptionalTimestamp(data, 'authorizedAt')
+        && isOptionalTimestamp(data, 'capturedAt')
+        && isOptionalTimestamp(data, 'failedAt')
+        && isOptionalTimestamp(data, 'cancelledAt')
+        && isOptionalTimestamp(data, 'expiredAt')
+        && isOptionalTimestamp(data, 'retriedAt')
+        && isOptionalTimestamp(data, 'webhookReceivedAt')
+        && isOptionalTimestamp(data, 'refundRequestedAt')
+        && isOptionalTimestamp(data, 'refundProcessedAt')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderActivity(data, expectedOrderId) {
+      return data.keys().hasAll(['orderId', 'eventType', 'label', 'actor', 'source', 'occurredAt'])
+        && data.keys().hasOnly([
+          'orderId', 'eventType', 'label', 'actor', 'actorEmail', 'source',
+          'occurredAt', 'gatewayEventAt', 'webhookReceivedAt', 'webhookEventId',
+          'paymentId', 'razorpayOrderId', 'refundId', 'note',
+          'previousStatus', 'nextStatus'
+        ])
+        && data.orderId == expectedOrderId
+        && data.eventType in [
+          'checkout_started', 'order_created', 'payment_initiated', 'payment_authorized',
+          'payment_captured', 'payment_failed', 'payment_cancelled', 'payment_expired',
+          'payment_retry', 'order_confirmed', 'order_processing', 'order_shipped',
+          'order_out_for_delivery', 'order_delivered', 'order_cancelled',
+          'refund_requested', 'refund_processed', 'refund_failed',
+          'admin_status_updated', 'duplicate_payment_detected'
+        ]
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 160
+        && data.actor in ['customer', 'system', 'gateway', 'admin']
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 180))
+        && data.source in [
+          'checkout_client', 'server_api', 'razorpay_webhook', 'razorpay_verify',
+          'razorpay_status_check', 'admin_panel', 'cod_order'
+        ]
+        && data.occurredAt is timestamp
+        && isOptionalTimestamp(data, 'gatewayEventAt')
+        && isOptionalTimestamp(data, 'webhookReceivedAt')
+        && (!('webhookEventId' in data) || (data.webhookEventId is string && data.webhookEventId.size() <= 120))
+        && (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() <= 120))
+        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 120))
+        && (!('refundId' in data) || (data.refundId is string && data.refundId.size() <= 120))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && (!('previousStatus' in data) || (data.previousStatus is string && data.previousStatus.size() <= 80))
+        && (!('nextStatus' in data) || (data.nextStatus is string && data.nextStatus.size() <= 80));
     }
 
     function isValidEmailOutboxItem(data, expectedId) {
@@ -594,7 +676,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'defaultPincode', 'coffeePreference', 'email', 'updatedAt']))
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'defaultPincode', 'coffeePreference', 'email', 'lastLoginAt', 'updatedAt'])
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['lastLoginAt']) || incoming().lastLoginAt == request.time)
+          )
         );
       allow delete: if isAdmin() && isValidId(userId);
 
@@ -633,6 +719,7 @@ service cloud.firestore {
           && isValidId(productId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && isValidCartItem(incoming(), userId, productId)
+          && (!('addedAt' in incoming()) || incoming().addedAt == request.time)
           && incoming().updatedAt == request.time;
         allow update: if isOwner(userId)
           && isValidId(userId)
@@ -641,6 +728,7 @@ service cloud.firestore {
           && isValidCartItem(incoming(), userId, productId)
           && incoming().userId == existing().userId
           && incoming().productId == existing().productId
+          && isImmutableOnceSet('addedAt')
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['qty', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(productId) && (isOwner(userId) || isAdmin());
@@ -668,18 +756,26 @@ service cloud.firestore {
               'razorpayOrderId', 'razorpayPaymentId', 'razorpayMode',
               'recoveredFromPayment', 'recoveredAt', 'recoveryReason',
               'refundId', 'refundStatus', 'refundAmount', 'refundReason', 'refundedAt',
-              'confirmationEmailSent', 'confirmationEmailSentAt', 'duplicatePaymentIds'
+              'confirmationEmailSent', 'confirmationEmailSentAt', 'duplicatePaymentIds',
+              'paymentInitiatedAt', 'paymentAuthorizedAt', 'paymentCapturedAt',
+              'paymentFailedAt', 'paymentCancelledAt', 'paymentExpiredAt',
+              'paymentRetriedAt', 'processingAt', 'shippedAt', 'deliveredAt',
+              'cancelledAt', 'refundRequestedAt', 'refundProcessedAt',
+              'lastWebhookReceivedAt', 'statusUpdatedAt'
             ])
+            && (!('checkoutStartedAt' in incoming()) || incoming().checkoutStartedAt == request.time)
             && (
               (
                 incoming().paymentMethod == 'prepaid'
                 && incoming().paymentStatus == 'Pending Payment'
                 && incoming().orderStatus == 'awaiting_payment'
+                && !('confirmedAt' in incoming())
               )
               || (
                 incoming().paymentMethod == 'cod'
                 && incoming().paymentStatus == 'COD Due'
                 && incoming().orderStatus == 'confirmed'
+                && (!('confirmedAt' in incoming()) || incoming().confirmedAt == request.time)
               )
             )
           )
@@ -690,6 +786,19 @@ service cloud.firestore {
         && incoming().orderNumber == existing().orderNumber
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
+        && isImmutableOnceSet('checkoutStartedAt')
+        && isImmutableOnceSet('paymentInitiatedAt')
+        && isImmutableOnceSet('paymentAuthorizedAt')
+        && isImmutableOnceSet('paymentCapturedAt')
+        && isImmutableOnceSet('paymentFailedAt')
+        && isImmutableOnceSet('paymentExpiredAt')
+        && isImmutableOnceSet('confirmedAt')
+        && isImmutableOnceSet('processingAt')
+        && isImmutableOnceSet('shippedAt')
+        && isImmutableOnceSet('deliveredAt')
+        && isImmutableOnceSet('cancelledAt')
+        && isImmutableOnceSet('refundRequestedAt')
+        && isImmutableOnceSet('refundProcessedAt')
         && incoming().updatedAt == request.time
         && (
           (
@@ -699,13 +808,16 @@ service cloud.firestore {
               'stockDeducted', 'recoveredFromPayment', 'recoveredAt', 'recoveryReason',
               'refundId', 'refundStatus', 'refundAmount', 'refundReason', 'refundedAt',
               'confirmationEmailSent', 'confirmationEmailSentAt', 'duplicatePaymentIds',
-              'updatedAt'
+              'processingAt', 'shippedAt', 'deliveredAt', 'cancelledAt',
+              'refundRequestedAt', 'refundProcessedAt', 'statusUpdatedAt',
+              'confirmedAt', 'updatedAt'
             ])
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['statusUpdatedAt']) || incoming().statusUpdatedAt == request.time)
           )
           || (
             // Customer may ONLY attach razorpayOrderId once right after server create-order call.
             // Customers can NEVER mark orders Paid/confirmed/failed/refunded, set razorpayPaymentId,
-            // change stockDeducted, or spoof confirmation emails.
+            // change stockDeducted, or spoof confirmation emails/timestamps.
             isVerifiedUser()
             && existing().userId == request.auth.uid
             && hasActiveUserProfile(request.auth.uid)
@@ -713,12 +825,27 @@ service cloud.firestore {
             && existing().paymentStatus == 'Pending Payment'
             && existing().orderStatus == 'awaiting_payment'
             && (!('razorpayOrderId' in existing()) || existing().razorpayOrderId == '')
-            && incoming().diff(existing()).affectedKeys().hasOnly(['razorpayOrderId', 'razorpayMode', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['razorpayOrderId', 'razorpayMode', 'paymentInitiatedAt', 'updatedAt'])
             && ('razorpayOrderId' in incoming())
             && incoming().razorpayOrderId.matches('^order_[A-Za-z0-9]+$')
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['paymentInitiatedAt']) || incoming().paymentInitiatedAt == request.time)
           )
         );
       allow delete: if isAdmin() && isValidId(orderId);
+
+      // ---------- Immutable Order Activity Timeline ----------
+      match /activity/{eventId} {
+        allow get, list: if isValidId(orderId) && (
+          isAdmin()
+          || (isVerifiedUser() && get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid)
+        );
+        allow create: if isAdmin()
+          && isValidId(orderId)
+          && isValidId(eventId)
+          && isValidOrderActivity(incoming(), orderId)
+          && incoming().occurredAt == request.time;
+        allow update, delete: if false;
+      }
     }
 
     // ---------- Newsletter Subscribers ----------
@@ -823,8 +950,12 @@ service cloud.firestore {
             && incoming().verificationSource in ['checkout_client', 'cod_order']
             && !incoming().keys().hasAny([
               'refundId', 'refundStatus', 'refundAmount', 'refundReason', 'refundedAt',
-              'isDuplicate', 'recoveredOrder', 'transactionRef'
+              'isDuplicate', 'recoveredOrder', 'transactionRef',
+              'gatewayCreatedAt', 'authorizedAt', 'capturedAt', 'failedAt',
+              'cancelledAt', 'expiredAt', 'retriedAt', 'webhookReceivedAt',
+              'refundRequestedAt', 'refundProcessedAt'
             ])
+            && (!('initiatedAt' in incoming()) || incoming().initiatedAt == request.time)
             && (
               incoming().paymentId == ''
               || (
@@ -851,6 +982,14 @@ service cloud.firestore {
         && incoming().currency == existing().currency
         && incoming().attemptNumber == existing().attemptNumber
         && incoming().createdAt == existing().createdAt
+        && isImmutableOnceSet('initiatedAt')
+        && isImmutableOnceSet('gatewayCreatedAt')
+        && isImmutableOnceSet('authorizedAt')
+        && isImmutableOnceSet('capturedAt')
+        && isImmutableOnceSet('failedAt')
+        && isImmutableOnceSet('expiredAt')
+        && isImmutableOnceSet('refundRequestedAt')
+        && isImmutableOnceSet('refundProcessedAt')
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
@@ -862,15 +1001,27 @@ service cloud.firestore {
             && hasActiveUserProfile(request.auth.uid)
             && existing().status == 'Pending'
             && (
-              // Allow recording modal dismissal / client failure without touching paymentId or verified
+              // Allow recording client failure without touching paymentId or verified
               (
                 incoming().status == 'Failed'
                 && incoming().verified == false
                 && incoming().rawGatewayStatus == 'failed'
                 && incoming().verificationSource == 'checkout_client'
                 && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'rawGatewayStatus', 'failureReason', 'failureCode', 'updatedAt'
+                  'status', 'rawGatewayStatus', 'failureReason', 'failureCode', 'failedAt', 'updatedAt'
                 ])
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['failedAt']) || incoming().failedAt == request.time)
+              )
+              || (
+                // Allow recording modal dismissal/cancellation while keeping payment Pending for retry/late webhook
+                incoming().status == 'Pending'
+                && incoming().verified == false
+                && incoming().rawGatewayStatus == 'cancelled'
+                && incoming().verificationSource == 'checkout_client'
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'rawGatewayStatus', 'failureReason', 'failureCode', 'cancelledAt', 'updatedAt'
+                ])
+                && (!incoming().diff(existing()).affectedKeys().hasAny(['cancelledAt']) || incoming().cancelledAt == request.time)
               )
               || (
                 // Allow linking own orderId/orderNumber once right after pending order creation

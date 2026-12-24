@@ -3,11 +3,10 @@ import { ArrowRight, Mail, MapPin, Phone, ShoppingBag, X } from "lucide-react";
 import { formatPrice } from "../../data/products";
 import type { AdminOrderRecord, CustomerProfile } from "../../services/firebaseStore";
 
+import { formatIstCompact, formatIstDateTime } from "../../utils/dateTime";
+
 function formatShortDate(iso?: string): string {
-  if (!iso) return "—";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return "—";
-  return dt.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return formatIstCompact(iso);
 }
 
 export function AdminCustomerDetailModal({
@@ -59,7 +58,10 @@ export function AdminCustomerDetailModal({
                 {customer.displayName || "DAYMARK Customer"}
               </h2>
               <p className="admin-panel-sub mb-0">
-                Member since {formatShortDate(customer.createdAt)}
+                Created: {formatIstDateTime(customer.createdAt)}
+              </p>
+              <p className="admin-panel-sub mb-0">
+                Last Login: {formatIstDateTime(customer.lastLoginAt)}
               </p>
             </div>
           </div>

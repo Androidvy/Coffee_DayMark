@@ -21,6 +21,7 @@ import {
   subscribePaymentAttemptById,
 } from "../services/paymentStore";
 import { queueAndSendTransactionalEmail } from "../services/emailOutbox";
+import { formatIstDateTime } from "../utils/dateTime";
 import { ArrowRightIcon } from "../components/Icons";
 
 const SUPPORT_EMAIL = "support@daymarkcoffee.in";
@@ -725,12 +726,7 @@ export function PaymentVerificationPage() {
                   <p className="mb-0 text-sm opacity-90">{statusMessage}</p>
                   {lastCheckedAt && (
                     <p className="mb-0 mt-1 text-xs tabular-nums opacity-75">
-                      Last verified with server:{" "}
-                      {new Date(lastCheckedAt).toLocaleTimeString("en-IN", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      })}
+                      Last verified with server: {formatIstDateTime(lastCheckedAt)}
                     </p>
                   )}
                 </div>
@@ -770,6 +766,12 @@ export function PaymentVerificationPage() {
               <div className="oc-pay-tx-item">
                 <dt>Verification Method</dt>
                 <dd>Server Signature &amp; Gateway Check</dd>
+              </div>
+              <div className="oc-pay-tx-item">
+                <dt>Payment Initiated (IST)</dt>
+                <dd className="tabular-nums">
+                  {formatIstDateTime(liveOrder?.paymentInitiatedAt || livePayment?.initiatedAt || liveOrder?.createdAt)}
+                </dd>
               </div>
             </dl>
 

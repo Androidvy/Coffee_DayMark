@@ -18,6 +18,7 @@ import { auth, googleProvider } from "../lib/firebase";
 import {
   checkAdminAccess,
   ensureUserProfile,
+  recordUserLoginTimestamp,
   updateCustomerProfile,
   type CustomerProfile,
 } from "../services/firebaseStore";
@@ -387,6 +388,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cred = await signInWithPopup(auth, googleProvider);
       setUser(cred.user);
       await hydrateUserState(cred.user, false, false);
+      if (cred.user.emailVerified) {
+        void recordUserLoginTimestamp(cred.user.uid);
+      }
       return cred.user;
     } catch (error) {
       throw createAuthError(error);
@@ -401,6 +405,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
         setUser(cred.user);
         await hydrateUserState(cred.user, false, false);
+        if (cred.user.emailVerified) {
+          void recordUserLoginTimestamp(cred.user.uid);
+        }
         return cred.user;
       } catch (error) {
         throw createAuthError(error);
