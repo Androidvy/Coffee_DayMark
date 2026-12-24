@@ -71,43 +71,77 @@ interface RazorpayWebhookPayload {
   };
 }
 
+interface RestVerifyResult {
+  ok: boolean;
+  httpStatus: number;
+  payment: RazorpayWebhookPaymentEntity | null;
+  reason?: string;
+}
+
 /**
  * Re-verifies the payment directly against Razorpay's REST API so order confirmation
- * never relies solely on webhook payload claims.
+ * never relies solely on webhook payload claims. Distinguishes definitive 404/400
+ * non-existent payments from transient 5xx/network errors that must trigger a webhook retry.
  */
 async function verifyPaymentWithRazorpayApi(
   paymentId: string,
   authHeader: string
-): Promise<RazorpayWebhookPaymentEntity | null> {
-  if (!RZP_PAYMENT_ID_RE.test(paymentId)) return null;
+): Promise<RestVerifyResult> {
+  if (!RZP_PAYMENT_ID_RE.test(paymentId)) {
+    return { ok: false, httpStatus: 400, payment: null, reason: "Invalid Razorpay payment ID." };
+  }
   const resp = await fetchWithTimeoutAndRetry(
     `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
     { headers: { Authorization: authHeader } },
     { timeoutMs: 10_000, retries: 1 }
   );
-  if (!resp.ok) return null;
-  return (await resp.json()) as RazorpayWebhookPaymentEntity;
+  if (resp.status === 404 || resp.status === 400) {
+    return {
+      ok: false,
+      httpStatus: resp.status,
+      payment: null,
+      reason: `Payment ${paymentId} was not found or invalid on Razorpay API (HTTP ${resp.status}).`,
+    };
+  }
+  if (!resp.ok) {
+    throw new Error(`Razorpay REST API returned HTTP ${resp.status}`);
+  }
+  const payment = (await resp.json()) as RazorpayWebhookPaymentEntity;
+  return { ok: true, httpStatus: resp.status, payment };
 }
 
 async function fetchCapturedPaymentForOrder(
   razorpayOrderId: string,
   authHeader: string
-): Promise<RazorpayWebhookPaymentEntity | null> {
-  if (!RZP_ORDER_ID_RE.test(razorpayOrderId)) return null;
+): Promise<RestVerifyResult> {
+  if (!RZP_ORDER_ID_RE.test(razorpayOrderId)) {
+    return { ok: false, httpStatus: 400, payment: null, reason: "Invalid Razorpay order ID." };
+  }
   const resp = await fetchWithTimeoutAndRetry(
     `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpayOrderId)}/payments`,
     { headers: { Authorization: authHeader } },
     { timeoutMs: 10_000, retries: 1 }
   );
-  if (!resp.ok) return null;
+  if (resp.status === 404 || resp.status === 400) {
+    return {
+      ok: false,
+      httpStatus: resp.status,
+      payment: null,
+      reason: `Razorpay order ${razorpayOrderId} not found (HTTP ${resp.status}).`,
+    };
+  }
+  if (!resp.ok) {
+    throw new Error(`Razorpay REST API returned HTTP ${resp.status}`);
+  }
   const data = (await resp.json()) as { items?: RazorpayWebhookPaymentEntity[] };
   const items = Array.isArray(data.items) ? data.items : [];
-  return (
-    items.find((item) => item.status === "captured") ||
-    items.find((item) => item.status === "authorized") ||
-    items[0] ||
-    null
-  );
+  const captured = items.find((item) => String(item.status || "").toLowerCase() === "captured") || null;
+  return {
+    ok: Boolean(captured),
+    httpStatus: resp.status,
+    payment: captured,
+    reason: captured ? undefined : `No captured payment found on Razorpay for order ${razorpayOrderId}.`,
+  };
 }
 
 export const config = {
@@ -119,7 +153,8 @@ export const config = {
 /**
  * Verified Razorpay Webhook endpoint (Vercel Hobby ₹0 + Standard Firebase Spark ₹0).
  * - Disables Vercel pre-parsing (`bodyParser: false`) so HMAC-SHA256 verifies exact raw wire bytes.
- * - Re-verifies payment entity against Razorpay REST API when API keys are set.
+ * - Mandatorily re-verifies payment entity against Razorpay REST API when API keys are set.
+ * - Strictly requires `status === "captured"` (never `authorized`) before confirming orders or deducting stock.
  * - Persistently deduplicates events, confirms orders atomically, deducts stock strictly once,
  *   prevents duplicate orders, records payments & IST timestamps, clears cart, and queues email
  *   even if the customer closes their browser immediately after payment.
@@ -191,44 +226,126 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
 
-  // Server-side Razorpay REST re-verification for payment/order events when API keys are set
+  // Mandatory server-side Razorpay REST re-verification for payment/order events when API keys are set
   const isRefundEvent = eventName === "refund.processed" || eventName === "refund.failed";
-  if (!isRefundEvent && rzpConfig.configured) {
+  let restVerified = false;
+  if (!isRefundEvent) {
+    if (!rzpConfig.configured) {
+      console.error("[razorpay-webhook] rejected: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET missing");
+      sendJson(res, 503, {
+        error: "Razorpay REST API credentials are required before confirming webhook payments.",
+      });
+      return;
+    }
+
     const authHeader = buildRazorpayAuthHeader(rzpConfig.keyId, rzpConfig.keySecret);
     try {
       if (paymentEntity?.id) {
-        const livePayment = await verifyPaymentWithRazorpayApi(paymentEntity.id, authHeader);
-        if (livePayment) {
-          paymentEntity = {
-            ...paymentEntity,
-            ...livePayment,
-            notes: { ...(orderEntity?.notes || {}), ...(paymentEntity.notes || {}), ...(livePayment.notes || {}) },
-          };
+        const check = await verifyPaymentWithRazorpayApi(paymentEntity.id, authHeader);
+        if (!check.ok || !check.payment) {
+          console.warn("[razorpay-webhook] rejected unverified payment from REST API", {
+            eventName,
+            eventId: dedupeKey,
+            paymentId: paymentEntity.id,
+            httpStatus: check.httpStatus,
+            reason: check.reason,
+          });
+          sendJson(res, 400, {
+            received: true,
+            verified: false,
+            rejected: true,
+            eventId: dedupeKey,
+            error: check.reason || "Payment could not be verified on Razorpay REST API.",
+          });
+          return;
         }
+        const livePayment = check.payment;
+        const payloadOrderId = String(paymentEntity.order_id || orderEntity?.id || "").trim();
+        const liveOrderId = String(livePayment.order_id || "").trim();
+        if (payloadOrderId && liveOrderId && payloadOrderId !== liveOrderId) {
+          console.warn("[razorpay-webhook] rejected order_id mismatch between webhook & REST API", {
+            eventId: dedupeKey,
+            paymentId: livePayment.id,
+            payloadOrderId,
+            liveOrderId,
+          });
+          sendJson(res, 400, {
+            received: true,
+            verified: false,
+            rejected: true,
+            eventId: dedupeKey,
+            error: "Razorpay order_id mismatch during server-side verification.",
+          });
+          return;
+        }
+        if (String(livePayment.currency || "INR").toUpperCase() !== "INR") {
+          sendJson(res, 400, {
+            received: true,
+            verified: false,
+            rejected: true,
+            eventId: dedupeKey,
+            error: "Unsupported payment currency.",
+          });
+          return;
+        }
+        paymentEntity = {
+          ...livePayment,
+          notes: {
+            ...(orderEntity?.notes || {}),
+            ...(paymentEntity.notes || {}),
+            ...(livePayment.notes || {}),
+          },
+        };
+        restVerified = true;
       } else if (eventName === "order.paid" && orderEntity?.id) {
-        const livePayment = await fetchCapturedPaymentForOrder(orderEntity.id, authHeader);
-        if (livePayment) {
-          paymentEntity = {
-            ...livePayment,
-            notes: { ...(orderEntity.notes || {}), ...(livePayment.notes || {}) },
-          };
+        const check = await fetchCapturedPaymentForOrder(orderEntity.id, authHeader);
+        if (!check.ok || !check.payment) {
+          console.info("[razorpay-webhook] order.paid has no captured payment on REST API", {
+            eventId: dedupeKey,
+            razorpayOrderId: orderEntity.id,
+            httpStatus: check.httpStatus,
+            reason: check.reason,
+          });
+          sendJson(res, check.httpStatus === 404 || check.httpStatus === 400 ? 400 : 200, {
+            received: true,
+            verified: false,
+            ignored: true,
+            eventId: dedupeKey,
+            reason: check.reason || "No captured payment returned by Razorpay for this order.",
+          });
+          return;
         }
+        paymentEntity = {
+          ...check.payment,
+          notes: { ...(orderEntity.notes || {}), ...(check.payment.notes || {}) },
+        };
+        restVerified = true;
+      } else {
+        sendJson(res, 400, {
+          received: true,
+          verified: false,
+          rejected: true,
+          eventId: dedupeKey,
+          error: "Webhook payload is missing a verifiable Razorpay payment or order ID.",
+        });
+        return;
       }
     } catch (verifyErr) {
-      console.warn("[razorpay-webhook] REST re-verification fallback to HMAC-verified payload", {
+      console.error("[razorpay-webhook] REST API verification transient failure (will retry)", {
         eventName,
         eventId: dedupeKey,
+        paymentId: paymentEntity?.id || "",
         reason: verifyErr instanceof Error ? verifyErr.message : "unknown",
       });
+      sendJson(res, 500, {
+        error: "Unable to cross-verify payment with Razorpay REST API. Webhook will retry.",
+        eventId: dedupeKey,
+      });
+      return;
     }
-  } else if (!isRefundEvent && paymentEntity && orderEntity?.notes) {
-    paymentEntity = {
-      ...paymentEntity,
-      notes: { ...orderEntity.notes, ...(paymentEntity.notes || {}) },
-    };
   }
 
-  // Ensure orderEntity notes are always propagated onto paymentEntity even if REST returned subset
+  // Ensure orderEntity notes are preserved alongside REST notes
   if (!isRefundEvent && paymentEntity && orderEntity?.notes) {
     paymentEntity = {
       ...paymentEntity,
@@ -239,13 +356,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const rawStatus = String(
     isRefundEvent
       ? refundEntity?.status || (eventName === "refund.processed" ? "processed" : "failed")
-      : paymentEntity?.status || (eventName === "order.paid" ? "captured" : "pending")
+      : paymentEntity?.status || "pending"
   ).toLowerCase();
   const status = isRefundEvent
     ? eventName === "refund.processed"
       ? "Refunded"
       : "Refund Failed"
-    : rawStatus === "captured" || rawStatus === "authorized" || eventName === "order.paid"
+    : rawStatus === "captured"
       ? "Success"
       : rawStatus === "failed" || eventName === "payment.failed"
         ? "Failed"
@@ -255,6 +372,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const sanitizedSummary = {
     eventId: dedupeKey,
     event: eventName,
+    restVerified,
     paymentId:
       typeof paymentEntity?.id === "string"
         ? paymentEntity.id.slice(0, 64)

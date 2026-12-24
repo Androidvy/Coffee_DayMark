@@ -328,7 +328,7 @@ export function AdminPaymentsSection({
         </div>
       </div>
 
-      {gatewayStatus &&
+      {gatewayStatus?.apiReachable &&
         (!gatewayStatus.configured ||
           !gatewayStatus.webhookConfigured ||
           !gatewayStatus.firebaseAdminConfigured) && (
@@ -622,10 +622,12 @@ export function AdminPaymentsSection({
               <tbody>
                 {filteredPayments.map((p) => {
                   const canRecheck =
-                    p.status === "Pending" &&
-                    p.mode !== "cod" &&
-                    Boolean(p.paymentId || p.razorpayOrderId);
+                    p.mode !== "cod" && Boolean(p.paymentId || p.razorpayOrderId);
                   const isRechecking = reconcilingId === p.id;
+                  const hasUncapturedMismatch =
+                    p.mode !== "cod" &&
+                    p.status === "Success" &&
+                    p.rawGatewayStatus !== "captured";
                   return (
                     <tr
                       key={p.id}
@@ -676,6 +678,11 @@ export function AdminPaymentsSection({
                       </td>
                       <td>
                         <PaymentStatusCell status={p.status} />
+                        {hasUncapturedMismatch && (
+                          <div className="mt-1 text-[11px] font-semibold text-[#9a3412]">
+                            Gateway: {p.rawGatewayStatus} (not captured)
+                          </div>
+                        )}
                         {p.status === "Failed" && p.failureReason && (
                           <div className="admin-pay-reason-preview" title={p.failureReason}>
                             {p.failureReason}
@@ -720,7 +727,7 @@ export function AdminPaymentsSection({
                               ) : (
                                 <RefreshCw size={13} aria-hidden="true" />
                               )}
-                              <span>Check status</span>
+                              <span>{p.status === "Pending" ? "Check status" : "Re-verify API"}</span>
                             </button>
                           )}
                           <button

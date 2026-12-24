@@ -107,6 +107,7 @@ import type { PaymentRecord } from "../../shared/paymentTypes";
 import {
   fetchAllPaymentsAdmin,
   reconcilePaymentAttemptAdmin,
+  reconcilePaymentAttemptWithDiagnosticsAdmin,
   subscribeAllPaymentsAdmin,
 } from "../services/paymentStore";
 import { AdminRevenueChart } from "../components/admin/AdminRevenueChart";
@@ -1019,26 +1020,43 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
     }
   }, [adminUid, isVerified, isAdmin, showToast]);
 
-  const handleReconcilePayment = useCallback(
+  const handleReconcilePaymentWithDiagnostics = useCallback(
     async (payment: PaymentRecord) => {
-      if (!user || reconcilingPaymentId) return;
+      if (!user || reconcilingPaymentId) {
+        throw new Error("Verification is already in progress.");
+      }
       setReconcilingPaymentId(payment.id);
       try {
         const idToken = await user.getIdToken();
-        const updated = await reconcilePaymentAttemptAdmin(idToken, payment);
+        const { payment: updated, liveCheck } =
+          await reconcilePaymentAttemptWithDiagnosticsAdmin(idToken, payment);
         setPayments((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
         const freshOrders = await fetchAllOrdersAdmin().catch(() => null);
         if (freshOrders) setOrders(freshOrders);
         showToast(
-          `Razorpay status: ${updated.status} (${updated.rawGatewayStatus.replace(/_/g, " ")}).`
+          `Razorpay live API: ${updated.status} (${liveCheck.rawGatewayStatus.replace(/_/g, " ")}).`
         );
+        return liveCheck;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Could not verify payment status.");
+        const msg = err instanceof Error ? err.message : "Could not verify payment status.";
+        showToast(msg);
+        throw err instanceof Error ? err : new Error(msg);
       } finally {
         setReconcilingPaymentId(null);
       }
     },
     [user, reconcilingPaymentId, showToast]
+  );
+
+  const handleReconcilePayment = useCallback(
+    async (payment: PaymentRecord) => {
+      try {
+        await handleReconcilePaymentWithDiagnostics(payment);
+      } catch {
+        /* toast already displayed */
+      }
+    },
+    [handleReconcilePaymentWithDiagnostics]
   );
 
   const handleVerifyAllPendingPayments = useCallback(async () => {
@@ -4148,6 +4166,7 @@ export function AdminDashboardPage({ defaultTab = "overview" }: { defaultTab?: D
           reconciling={reconcilingPaymentId === selectedPayment.id}
           onClose={() => setSelectedPaymentId(null)}
           onReconcile={handleReconcilePayment}
+          onReconcileWithDiagnostics={handleReconcilePaymentWithDiagnostics}
           onRecoverPayment={(p) => {
             setSelectedPaymentId(null);
             setRecoveryTarget({ open: true, paymentId: p.paymentId, attemptId: p.id });

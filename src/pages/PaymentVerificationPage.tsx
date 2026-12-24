@@ -503,12 +503,8 @@ export function PaymentVerificationPage() {
 
         const rawStatus = String(data.rawStatus || data.rawGatewayStatus || "").toLowerCase();
 
-        // Conclusive Captured / Authorized verification
-        if (
-          resp.ok &&
-          data.verified === true &&
-          (rawStatus === "captured" || rawStatus === "authorized" || data.status === "Success")
-        ) {
+        // Conclusive Captured-only verification (never confirm uncaptured "authorized" payments)
+        if (resp.ok && data.verified === true && rawStatus === "captured") {
           const verifiedPaymentId = data.paymentId || activeRzpPaymentId;
           const verifiedRzpOrderId = data.razorpayOrderId || data.orderId || activeRzpOrderId;
           if (!verifiedPaymentId || !verifiedRzpOrderId) {
@@ -552,10 +548,18 @@ export function PaymentVerificationPage() {
           return;
         }
 
-        // Pending / Created — keep polling on loading page
-        setStatusMessage("Payment is still processing with your bank or UPI app. Checking again...");
+        // Authorized / Pending / Created — keep polling on loading page until captured
+        setStatusMessage(
+          rawStatus === "authorized"
+            ? "Payment is authorized and awaiting capture confirmation from Razorpay..."
+            : "Payment is still processing with your bank or UPI app. Checking again..."
+        );
         if (manual) {
-          showToast("Payment is still pending. Please wait while we verify it.");
+          showToast(
+            rawStatus === "authorized"
+              ? "Payment is authorized and waiting for Razorpay capture confirmation."
+              : "Payment is still pending. Please wait while we verify it."
+          );
         }
       } catch {
         setStatusMessage("Connection interrupted while checking payment. Retrying automatically...");

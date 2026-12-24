@@ -142,7 +142,7 @@ export function normalizeGatewayStatus(raw: unknown): PaymentGatewayStatus {
 }
 
 export function mapGatewayToPaymentStatus(raw: PaymentGatewayStatus): PaymentAttemptStatus {
-  if (raw === "captured" || raw === "authorized") return "Success";
+  if (raw === "captured") return "Success";
   if (raw === "failed" || raw === "cancelled") return "Failed";
   return "Pending";
 }

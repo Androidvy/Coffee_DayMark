@@ -5,6 +5,7 @@ export interface RazorpayStatusResponse {
   webhookConfigured?: boolean;
   firebaseAdminConfigured?: boolean;
   firebaseProjectId?: string | null;
+  apiReachable?: boolean;
 }
 
 export interface VerifiedRazorpayPayment {
@@ -148,6 +149,7 @@ export async function fetchRazorpayStatus(): Promise<RazorpayStatusResponse> {
         webhookConfigured: false,
         firebaseAdminConfigured: false,
         firebaseProjectId: null,
+        apiReachable: false,
       };
     }
     const contentType = resp.headers.get("content-type") || "";
@@ -159,6 +161,7 @@ export async function fetchRazorpayStatus(): Promise<RazorpayStatusResponse> {
         webhookConfigured: false,
         firebaseAdminConfigured: false,
         firebaseProjectId: null,
+        apiReachable: false,
       };
     }
     const data = (await resp.json()) as Partial<RazorpayStatusResponse>;
@@ -169,6 +172,7 @@ export async function fetchRazorpayStatus(): Promise<RazorpayStatusResponse> {
       webhookConfigured: Boolean(data.webhookConfigured),
       firebaseAdminConfigured: Boolean(data.firebaseAdminConfigured),
       firebaseProjectId: typeof data.firebaseProjectId === "string" ? data.firebaseProjectId : null,
+      apiReachable: true,
     };
   } catch {
     return {
@@ -178,6 +182,7 @@ export async function fetchRazorpayStatus(): Promise<RazorpayStatusResponse> {
       webhookConfigured: false,
       firebaseAdminConfigured: false,
       firebaseProjectId: null,
+      apiReachable: false,
     };
   }
 }
@@ -575,7 +580,7 @@ export async function openRazorpayPaymentFlow(params: {
             if (
               checkResp.ok &&
               checkData.verified === true &&
-              (checkedStatus === "captured" || checkedStatus === "authorized") &&
+              checkedStatus === "captured" &&
               checkedAmountPaise === expectedAmountInPaise
             ) {
               finalResult = {
@@ -601,6 +606,13 @@ export async function openRazorpayPaymentFlow(params: {
                   typeof checkData.transactionRef === "string" ? checkData.transactionRef : "",
                 amount: checkedAmountPaise,
                 mode: checkData.mode === "live" ? "live" : "test",
+                orderConfirmedServerSide: Boolean(checkData.orderConfirmedServerSide),
+                serverOrderOutcome:
+                  typeof checkData.serverOrderOutcome === "string"
+                    ? checkData.serverOrderOutcome
+                    : undefined,
+                serverOrderId:
+                  typeof checkData.serverOrderId === "string" ? checkData.serverOrderId : undefined,
               };
             }
           } catch {

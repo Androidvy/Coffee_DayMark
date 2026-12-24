@@ -127,7 +127,14 @@ export function PaymentRecoveryPage() {
   useEffect(() => {
     if (!user || confirming) return;
     if (effectiveStatus !== "confirming") return;
-    if (!livePayment || livePayment.status !== "Success" || !livePayment.verified) return;
+    if (
+      !livePayment ||
+      livePayment.status !== "Success" ||
+      !livePayment.verified ||
+      livePayment.rawGatewayStatus !== "captured"
+    ) {
+      return;
+    }
     const payId = livePayment.paymentId;
     if (!payId || autoConfirmRef.current === payId) return;
 

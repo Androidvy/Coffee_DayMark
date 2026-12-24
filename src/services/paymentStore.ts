@@ -27,6 +27,7 @@ import {
   type PaymentVerificationSource,
 } from "../../shared/paymentTypes";
 import { clampStr, db, handleFirestoreError, OperationType } from "../lib/firebase";
+import { confirmOrderFromAdminRecovery } from "./firebaseStore";
 
 const PAYMENT_ID_RE = /^(pay_[A-Za-z0-9]+|cod_[A-Za-z0-9_-]+)$/;
 const RZP_ORDER_ID_RE = /^order_[A-Za-z0-9]+$/;
@@ -418,6 +419,11 @@ export interface GatewayStatusCheckResult {
   failureReason: string;
   failureCode: string;
   expired?: boolean;
+  orderStatusAtGateway?: string;
+  orderConfirmedServerSide?: boolean;
+  serverOrderOutcome?: string;
+  serverOrderId?: string;
+  verifiedViaRestApi?: boolean;
   mode: "test" | "live";
   checkedAt: string;
 }
@@ -460,7 +466,7 @@ export async function checkRazorpayPaymentStatusApi(
       : mapGatewayToPaymentStatus(rawGatewayStatus);
 
   return {
-    verified: Boolean(data.verified && status === "Success"),
+    verified: Boolean(data.verified && status === "Success" && rawGatewayStatus === "captured"),
     status,
     rawGatewayStatus,
     paymentId: clampStr(data.paymentId, 64),
@@ -477,15 +483,27 @@ export async function checkRazorpayPaymentStatusApi(
     failureReason: sanitizePaymentFailureReason(data.failureReason),
     failureCode: clampStr(data.failureCode, 64),
     expired: data.expired === true,
+    orderStatusAtGateway:
+      typeof data.orderStatusAtGateway === "string" ? data.orderStatusAtGateway : undefined,
+    orderConfirmedServerSide: Boolean(data.orderConfirmedServerSide),
+    serverOrderOutcome:
+      typeof data.serverOrderOutcome === "string" ? data.serverOrderOutcome : undefined,
+    serverOrderId: typeof data.serverOrderId === "string" ? data.serverOrderId : undefined,
+    verifiedViaRestApi: Boolean(data.verifiedViaRestApi),
     mode: data.mode === "live" ? "live" : "test",
     checkedAt: typeof data.checkedAt === "string" ? data.checkedAt : new Date().toISOString(),
   };
 }
 
-export async function reconcilePaymentAttemptAdmin(
+export interface AdminReconcileOutcome {
+  payment: PaymentRecord;
+  liveCheck: GatewayStatusCheckResult;
+}
+
+export async function reconcilePaymentAttemptWithDiagnosticsAdmin(
   idToken: string,
   payment: PaymentRecord
-): Promise<PaymentRecord> {
+): Promise<AdminReconcileOutcome> {
   if (payment.mode === "cod") {
     throw new Error("Cash on Delivery payments are settled upon delivery and verified manually.");
   }
@@ -504,6 +522,10 @@ export async function reconcilePaymentAttemptAdmin(
   const nextProvider = checked.methodProvider || payment.methodProvider || "";
   const nextRef = checked.transactionRef || payment.transactionRef || "";
   const safePaymentId = sanitizePaymentId(checked.paymentId || payment.paymentId);
+  const isCapturedSuccess =
+    checked.verified &&
+    checked.status === "Success" &&
+    checked.rawGatewayStatus === "captured";
   try {
     await updateDoc(doc(db, "payments", payment.id), {
       paymentId: safePaymentId,
@@ -516,12 +538,12 @@ export async function reconcilePaymentAttemptAdmin(
       failureReason: checked.failureReason,
       failureCode: checked.failureCode,
       verificationSource: "razorpay_status_check",
-      verified: checked.verified,
+      verified: isCapturedSuccess,
       mode: checked.mode,
       updatedAt: serverTimestamp(),
     });
 
-    // Keep linked order paymentStatus & orderStatus synchronized without overriding confirmed orders
+    // Keep linked order synchronized atomically (stock-deducting) without bypassing Admin SDK confirmation
     if (payment.orderId && SAFE_ID_RE.test(payment.orderId)) {
       const orderRef = doc(db, "orders", payment.orderId);
       const orderSnap = await getDoc(orderRef).catch(() => null);
@@ -532,16 +554,14 @@ export async function reconcilePaymentAttemptAdmin(
         existingOrderData?.orderStatus === "confirmed" ||
         existingOrderData?.paymentStatus === "Paid";
 
-      if (checked.status === "Success" && !alreadyConfirmed) {
-        const orderPatch: Record<string, unknown> = {
-          paymentStatus: "Paid",
-          orderStatus: "confirmed",
-          updatedAt: serverTimestamp(),
-        };
-        if (/^pay_[A-Za-z0-9]+$/.test(safePaymentId)) {
-          orderPatch.razorpayPaymentId = safePaymentId;
-        }
-        await updateDoc(orderRef, orderPatch).catch(() => undefined);
+      if (isCapturedSuccess && !alreadyConfirmed && !checked.orderConfirmedServerSide && safePaymentId) {
+        await confirmOrderFromAdminRecovery({
+          orderId: payment.orderId,
+          razorpayOrderId: checked.razorpayOrderId || payment.razorpayOrderId || "",
+          razorpayPaymentId: safePaymentId,
+          razorpayMode: checked.mode,
+          recoveryReason: "Confirmed after Admin live Razorpay REST API verification.",
+        }).catch(() => undefined);
       } else if (checked.status === "Failed" && !alreadyConfirmed) {
         await updateDoc(orderRef, {
           paymentStatus: "Payment Failed",
@@ -555,24 +575,35 @@ export async function reconcilePaymentAttemptAdmin(
     }
 
     return {
-      ...payment,
-      paymentId: safePaymentId,
-      method: nextMethod,
-      paymentMethodDetail: nextDetail,
-      methodProvider: nextProvider,
-      transactionRef: nextRef,
-      status: checked.status,
-      rawGatewayStatus: checked.rawGatewayStatus,
-      failureReason: checked.failureReason,
-      failureCode: checked.failureCode,
-      verificationSource: "razorpay_status_check",
-      verified: checked.verified,
-      mode: checked.mode,
-      updatedAt: checked.checkedAt,
+      liveCheck: checked,
+      payment: {
+        ...payment,
+        paymentId: safePaymentId,
+        method: nextMethod,
+        paymentMethodDetail: nextDetail,
+        methodProvider: nextProvider,
+        transactionRef: nextRef,
+        status: checked.status,
+        rawGatewayStatus: checked.rawGatewayStatus,
+        failureReason: checked.failureReason,
+        failureCode: checked.failureCode,
+        verificationSource: "razorpay_status_check",
+        verified: isCapturedSuccess,
+        mode: checked.mode,
+        updatedAt: checked.checkedAt,
+      },
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export async function reconcilePaymentAttemptAdmin(
+  idToken: string,
+  payment: PaymentRecord
+): Promise<PaymentRecord> {
+  const res = await reconcilePaymentAttemptWithDiagnosticsAdmin(idToken, payment);
+  return res.payment;
 }
 
 /**

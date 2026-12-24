@@ -156,7 +156,7 @@ export function AdminRecoverPaymentModal({
       const foundOrder = await findExistingOrderByRazorpayPaymentIdAdmin(checked.paymentId || cleanId);
       if (foundOrder) {
         setExistingOrder(foundOrder);
-        if (checked.verified && checked.status === "Success") {
+        if (checked.verified && checked.status === "Success" && checked.rawGatewayStatus === "captured") {
           await upsertVerifiedPaymentAttemptAdmin({
             existingAttemptId,
             paymentId: checked.paymentId || cleanId,
@@ -180,9 +180,9 @@ export function AdminRecoverPaymentModal({
         return;
       }
 
-      if (!checked.verified || checked.status !== "Success") {
+      if (!checked.verified || checked.status !== "Success" || checked.rawGatewayStatus !== "captured") {
         setVerifyError(
-          `Razorpay returned status "${checked.rawGatewayStatus.replace(/_/g, " ")}". Only captured or authorized payments can be recovered into orders.`
+          `Razorpay returned status "${checked.rawGatewayStatus.replace(/_/g, " ")}". Only captured payments can be recovered into orders.`
         );
         return;
       }
@@ -258,7 +258,14 @@ export function AdminRecoverPaymentModal({
   };
 
   const handleCreateRecoveredOrder = async () => {
-    if (!verifiedData || !verifiedData.verified || verifiedData.status !== "Success") return;
+    if (
+      !verifiedData ||
+      !verifiedData.verified ||
+      verifiedData.status !== "Success" ||
+      verifiedData.rawGatewayStatus !== "captured"
+    ) {
+      return;
+    }
     if (!selectedCustomerUid) {
       setRecoverError("Select the customer account to link this recovered order.");
       return;

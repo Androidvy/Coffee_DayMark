@@ -125,9 +125,20 @@ export function evaluatePaymentRecoveryDecision(
     };
   }
 
-  const isSuccessStatus =
-    signal.verified &&
-    (signal.rawGatewayStatus === "captured" || signal.rawGatewayStatus === "authorized");
+  if (signal.rawGatewayStatus === "authorized") {
+    return {
+      action: "keep_awaiting_payment",
+      nextOrderStatus: order.orderStatus,
+      nextPaymentStatus: order.paymentStatus,
+      shouldDeductStock: false,
+      shouldSendConfirmationEmail: false,
+      shouldMarkDuplicate: false,
+      shouldFlagRefund: false,
+      reason: "Payment is authorized by bank/UPI but not yet captured by Razorpay.",
+    };
+  }
+
+  const isSuccessStatus = signal.verified && signal.rawGatewayStatus === "captured";
 
   if (!isSuccessStatus || !RZP_PAYMENT_ID_RE.test(signal.paymentId)) {
     return {
@@ -138,7 +149,7 @@ export function evaluatePaymentRecoveryDecision(
       shouldSendConfirmationEmail: false,
       shouldMarkDuplicate: false,
       shouldFlagRefund: false,
-      reason: "Payment is not server-verified as captured or authorized.",
+      reason: "Payment is not server-verified as captured.",
     };
   }
 

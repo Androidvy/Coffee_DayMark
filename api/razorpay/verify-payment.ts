@@ -143,44 +143,47 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     const safeDetails = extractSafeRazorpayPaymentDetails(payment);
     const methodLabel = safeDetails.method;
 
-    if (rawStatus !== "captured" && rawStatus !== "authorized") {
-      const reason = String(
-        payment.error_description ||
-          payment.error_reason ||
-          payment.error?.description ||
-          `Payment is currently "${rawStatus}" and could not be confirmed.`
-      )
-        .replace(/\b(?:\d[ -]*?){12,19}\b/g, "[redacted]")
-        .replace(/\b(?:cvv|cvc|pin|otp)\s*[:=-]?\s*\d{3,8}\b/gi, "[redacted]")
-        .slice(0, 300);
+    if (rawStatus !== "captured") {
+      const isAuthorizedPendingCapture = rawStatus === "authorized";
+      const reason = isAuthorizedPendingCapture
+        ? "Payment is authorized by your bank/UPI app and awaiting capture confirmation from Razorpay."
+        : String(
+            payment.error_description ||
+              payment.error_reason ||
+              payment.error?.description ||
+              `Payment is currently "${rawStatus}" and could not be confirmed.`
+          )
+            .replace(/\b(?:\d[ -]*?){12,19}\b/g, "[redacted]")
+            .replace(/\b(?:cvv|cvc|pin|otp)\s*[:=-]?\s*\d{3,8}\b/gi, "[redacted]")
+            .slice(0, 300);
       const failureCode = String(payment.error_code || payment.error?.code || rawStatus).slice(0, 64);
-      const isPending = rawStatus === "created" || rawStatus === "pending";
+      const isPending = rawStatus === "created" || rawStatus === "pending" || isAuthorizedPendingCapture;
       const isFailed = rawStatus === "failed";
 
       let serverOrderOutcome: string | undefined;
       let serverOrderId: string | undefined;
-      if (isFailed) {
+      if (isFailed || isAuthorizedPendingCapture) {
         const adminDb = getFirebaseAdminDb();
         if (adminDb) {
           try {
-            const failRes = await processVerifiedWebhookWithAdmin(adminDb, {
-              eventId: `verify_${paymentId}_failed`,
-              eventName: "payment.failed",
+            const syncRes = await processVerifiedWebhookWithAdmin(adminDb, {
+              eventId: `verify_${paymentId}_${isAuthorizedPendingCapture ? "authorized" : "failed"}`,
+              eventName: isAuthorizedPendingCapture ? "payment.authorized" : "payment.failed",
               paymentEntity: payment,
               razorpayOrderIdFallback: orderId,
               mode: config.mode,
               verificationSource: "razorpay_verified",
               expectedUserId: caller.uid,
             });
-            if (failRes.outcome === "rejected_owner_mismatch") {
+            if (syncRes.outcome === "rejected_owner_mismatch") {
               sendJson(res, 403, {
                 verified: false,
                 error: "Order ownership verification failed.",
               });
               return;
             }
-            serverOrderOutcome = failRes.outcome;
-            serverOrderId = failRes.orderId;
+            serverOrderOutcome = syncRes.outcome;
+            serverOrderId = syncRes.orderId;
           } catch {
             // Non-fatal: webhook will reconcile in background
           }
@@ -214,8 +217,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     if (adminDb) {
       try {
         const result = await processVerifiedWebhookWithAdmin(adminDb, {
-          eventId: `verify_${paymentId}_${rawStatus}`,
-          eventName: rawStatus === "captured" ? "payment.captured" : "payment.authorized",
+          eventId: `verify_${paymentId}_captured`,
+          eventName: "payment.captured",
           paymentEntity: payment,
           razorpayOrderIdFallback: orderId,
           mode: config.mode,
@@ -238,7 +241,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           result.outcome === "flagged_refund_stock_unavailable" ||
           result.outcome === "flagged_refund_amount_mismatch";
       } catch {
-        // Non-fatal: webhook will still confirm atomically in background with retry
+        sendJson(res, 502, {
+          verified: false,
+          pending: true,
+          retryable: true,
+          orderId,
+          paymentId,
+          rawStatus: "captured",
+          error: "Payment captured by Razorpay, finalizing server order sync. Retrying shortly.",
+        });
+        return;
       }
     }
 

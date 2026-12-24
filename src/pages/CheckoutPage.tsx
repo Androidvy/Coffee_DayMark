@@ -260,7 +260,12 @@ export function CheckoutPage() {
         razorpayOrderId: record.razorpayOrderId,
       });
 
-      if (checked.verified && checked.status === "Success" && checked.paymentId) {
+      if (
+        checked.verified &&
+        checked.status === "Success" &&
+        checked.rawGatewayStatus === "captured" &&
+        checked.paymentId
+      ) {
         const verifiedPayId = checked.paymentId;
         const verifiedRzpOrderId = checked.razorpayOrderId || record.razorpayOrderId;
         await updatePaymentAttemptOutcome(record.attemptId, {
@@ -270,8 +275,7 @@ export function CheckoutPage() {
           methodProvider: checked.methodProvider,
           transactionRef: checked.transactionRef,
           status: "Success",
-          rawGatewayStatus:
-            checked.rawGatewayStatus === "authorized" ? "authorized" : "captured",
+          rawGatewayStatus: "captured",
           verificationSource: "razorpay_status_check",
           verified: true,
           mode: checked.mode,

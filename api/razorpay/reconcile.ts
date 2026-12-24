@@ -150,7 +150,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
         const rawStatus = String(entity.status || "pending").toLowerCase();
         const status =
-          rawStatus === "captured" || rawStatus === "authorized"
+          rawStatus === "captured"
             ? "Success"
             : rawStatus === "failed"
               ? "Failed"
@@ -162,7 +162,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         if (
           adminDb &&
           entity.id &&
-          (status === "Success" || status === "Failed") &&
+          (status === "Success" || status === "Failed" || rawStatus === "authorized") &&
           String(entity.currency || "INR").toUpperCase() === "INR"
         ) {
           try {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Banknote,
@@ -23,6 +23,7 @@ import {
 } from "../../../shared/paymentTypes";
 import { formatPrice } from "../../data/products";
 import type { AdminOrderRecord } from "../../services/firebaseStore";
+import type { GatewayStatusCheckResult } from "../../services/paymentStore";
 import {
   formatIstActivityStamp,
   formatIstDateTime,
@@ -104,6 +105,7 @@ export function AdminPaymentDetailModal({
   linkedOrder,
   onClose,
   onReconcile,
+  onReconcileWithDiagnostics,
   onViewOrder,
   onRecoverPayment,
   reconciling = false,
@@ -112,10 +114,19 @@ export function AdminPaymentDetailModal({
   linkedOrder?: AdminOrderRecord;
   onClose: () => void;
   onReconcile: (payment: PaymentRecord) => Promise<void>;
+  onReconcileWithDiagnostics?: (payment: PaymentRecord) => Promise<GatewayStatusCheckResult>;
   onViewOrder?: (orderId: string) => void;
   onRecoverPayment?: (payment: PaymentRecord) => void;
   reconciling?: boolean;
 }) {
+  const [liveDiagnostic, setLiveDiagnostic] = useState<GatewayStatusCheckResult | null>(null);
+  const [diagnosticError, setDiagnosticError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLiveDiagnostic(null);
+    setDiagnosticError(null);
+  }, [payment.id]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -126,6 +137,28 @@ export function AdminPaymentDetailModal({
 
   const canCheckGateway =
     payment.mode !== "cod" && Boolean(payment.paymentId || payment.razorpayOrderId);
+
+  const hasUncapturedSuccessWarning =
+    payment.mode !== "cod" &&
+    payment.status === "Success" &&
+    payment.rawGatewayStatus !== "captured";
+
+  const handleRunLiveVerification = async () => {
+    setDiagnosticError(null);
+    try {
+      if (onReconcileWithDiagnostics) {
+        const result = await onReconcileWithDiagnostics(payment);
+        setLiveDiagnostic(result);
+      } else {
+        await onReconcile(payment);
+      }
+    } catch (err) {
+      setLiveDiagnostic(null);
+      setDiagnosticError(
+        err instanceof Error ? err.message : "Razorpay Server API verification failed."
+      );
+    }
+  };
 
   const activitySteps = useMemo(() => {
     const raw: PaymentTimelineStep[] = [];
@@ -288,6 +321,108 @@ export function AdminPaymentDetailModal({
               <strong className="text-sm capitalize">{payment.rawGatewayStatus.replace(/_/g, " ")}</strong>
             </div>
           </div>
+
+          {hasUncapturedSuccessWarning && (
+            <div className="admin-pay-failure-box mb-4" role="alert">
+              <AlertTriangle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0 flex-1 text-sm">
+                <strong className="block mb-1">Uncaptured status mismatch detected</strong>
+                <p className="mb-0">
+                  Stored payment status is <strong>Success</strong> while gateway status is{" "}
+                  <code>{payment.rawGatewayStatus}</code> (not captured). Click{" "}
+                  <strong>Verify with Razorpay Server API</strong> below to inspect live settlement status directly.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {diagnosticError && (
+            <div className="admin-pay-failure-box mb-4" role="alert">
+              <AlertTriangle size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0 flex-1 text-sm">
+                <strong className="block mb-1">Live Razorpay REST API Verification Error</strong>
+                <p className="mb-0">{diagnosticError}</p>
+              </div>
+            </div>
+          )}
+
+          {liveDiagnostic && (
+            <section
+              className="mb-4 rounded-xl border border-[#C9DEC9] bg-[#F5FAF5] p-4"
+              aria-label="Live Razorpay REST API Diagnostic"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <h3 className="text-sm font-bold text-[#1A4230] mb-0">
+                  Live Razorpay Server API Response
+                </h3>
+                <span
+                  className={`admin-pay-status ${
+                    liveDiagnostic.verified && liveDiagnostic.rawGatewayStatus === "captured"
+                      ? "is-success"
+                      : liveDiagnostic.status === "Failed"
+                        ? "is-failed"
+                        : "is-pending"
+                  }`}
+                >
+                  <span>
+                    {liveDiagnostic.rawGatewayStatus.toUpperCase()} ({liveDiagnostic.mode})
+                  </span>
+                </span>
+              </div>
+              <dl className="admin-pay-meta-grid">
+                <div className="admin-pay-meta-item">
+                  <dt>Verified Checked At (IST)</dt>
+                  <dd className="tabular-nums">{formatDateTime(liveDiagnostic.checkedAt)}</dd>
+                </div>
+                <div className="admin-pay-meta-item">
+                  <dt>Gateway Status</dt>
+                  <dd className="font-semibold">
+                    {liveDiagnostic.rawGatewayStatus}{" "}
+                    {liveDiagnostic.rawGatewayStatus === "captured"
+                      ? "(Confirmed Capture)"
+                      : "(Not Captured)"}
+                  </dd>
+                </div>
+                <div className="admin-pay-meta-item">
+                  <dt>API Payment ID</dt>
+                  <dd className="tabular-nums">{liveDiagnostic.paymentId || "None returned"}</dd>
+                </div>
+                <div className="admin-pay-meta-item">
+                  <dt>API Razorpay Order ID</dt>
+                  <dd className="tabular-nums">
+                    {liveDiagnostic.razorpayOrderId || "—"}
+                    {payment.razorpayOrderId && liveDiagnostic.razorpayOrderId && (
+                      <span
+                        className="block text-xs font-semibold"
+                        style={{
+                          color:
+                            liveDiagnostic.razorpayOrderId === payment.razorpayOrderId
+                              ? "#1E6A4A"
+                              : "#B43C32",
+                        }}
+                      >
+                        {liveDiagnostic.razorpayOrderId === payment.razorpayOrderId
+                          ? "Matches stored Razorpay Order ID"
+                          : `Mismatch (stored: ${payment.razorpayOrderId})`}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+                <div className="admin-pay-meta-item">
+                  <dt>API Amount</dt>
+                  <dd className="tabular-nums">
+                    {liveDiagnostic.amountInRupees !== null
+                      ? formatPrice(liveDiagnostic.amountInRupees)
+                      : "—"}
+                  </dd>
+                </div>
+                <div className="admin-pay-meta-item">
+                  <dt>Gateway Created (IST)</dt>
+                  <dd className="tabular-nums">{formatDateTime(liveDiagnostic.paymentCreatedAt)}</dd>
+                </div>
+              </dl>
+            </section>
+          )}
 
           {/* Numbered Chronological Payment Activity Timeline */}
           <section
@@ -538,14 +673,16 @@ export function AdminPaymentDetailModal({
                   type="button"
                   className="btn-pill btn-pill-dark"
                   disabled={reconciling}
-                  onClick={() => void onReconcile(payment)}
+                  onClick={() => void handleRunLiveVerification()}
                 >
                   {reconciling ? (
                     <Loader2 size={15} className="admin-spin" aria-hidden="true" />
                   ) : (
                     <RefreshCw size={15} aria-hidden="true" />
                   )}
-                  <span>{reconciling ? "Checking Razorpay…" : "Check Razorpay Status"}</span>
+                  <span>
+                    {reconciling ? "Verifying via API…" : "Verify with Razorpay Server API"}
+                  </span>
                 </button>
               )}
               <button type="button" className="btn-pill btn-pill-outline" onClick={onClose}>

@@ -102,19 +102,20 @@ async function inspectExistingRazorpayOrders(
       if (!resp.ok) continue;
       const body = (await resp.json().catch(() => ({}))) as { items?: RazorpayWebhookPaymentEntity[] };
       const items = Array.isArray(body.items) ? body.items : [];
-      const captured = items.find((p) => p.status === "captured" || p.status === "authorized");
+      const captured = items.find((p) => String(p.status || "").toLowerCase() === "captured");
       if (captured && captured.id) {
         return { state: "captured", payment: captured, razorpayOrderId: rzpOrderId };
       }
-      const activePending = items.find((p) => {
+      const authorizedOrPending = items.find((p) => {
         const st = String(p.status || "").toLowerCase();
+        if (st === "authorized") return true;
         if (st !== "created" && st !== "pending") return false;
         const createdAtSec = typeof p.created_at === "number" ? p.created_at : 0;
         if (!createdAtSec) return true;
         return (nowSec - createdAtSec) * 1000 < RETRY_IN_PROGRESS_WINDOW_MS;
       });
-      if (activePending && activePending.id) {
-        return { state: "pending", payment: activePending, razorpayOrderId: rzpOrderId };
+      if (authorizedOrPending && authorizedOrPending.id) {
+        return { state: "pending", payment: authorizedOrPending, razorpayOrderId: rzpOrderId };
       }
     } catch {
       // Non-fatal: continue inspecting remaining order IDs
@@ -259,10 +260,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
       if (liveCheck.state === "captured") {
         // Confirm the order right now instead of charging the customer a second time
-        const capturedStatus = String(liveCheck.payment.status || "captured").toLowerCase();
         const confirmResult = await processVerifiedWebhookWithAdmin(adminDb, {
-          eventId: `retry_guard_${liveCheck.payment.id}_${capturedStatus}`,
-          eventName: capturedStatus === "authorized" ? "payment.authorized" : "payment.captured",
+          eventId: `retry_guard_${liveCheck.payment.id}_captured`,
+          eventName: "payment.captured",
           paymentEntity: liveCheck.payment,
           razorpayOrderIdFallback: liveCheck.razorpayOrderId,
           mode: config.mode,

@@ -113,7 +113,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       if (!resp.ok) {
         const errBody = (await resp.json().catch(() => ({}))) as { error?: { description?: string } };
         sendJson(res, resp.status === 404 ? 404 : 502, {
-          error: errBody.error?.description || "Could not retrieve payment from Razorpay.",
+          error:
+            resp.status === 404
+              ? `Razorpay REST API returned 404: Payment ID "${paymentId}" was not found in ${config.mode} mode.`
+              : errBody.error?.description || "Could not retrieve payment from Razorpay.",
+          code: resp.status === 404 ? "PAYMENT_NOT_FOUND" : "GATEWAY_ERROR",
+          verifiedViaRestApi: true,
         });
         return;
       }
@@ -195,8 +200,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         }
         sendJson(res, 200, {
           verified: false,
-          status: orderData.status === "paid" ? "Success" : "Pending",
-          rawGatewayStatus: orderData.status === "paid" ? "captured" : "created",
+          status: "Pending",
+          rawGatewayStatus: "created",
+          orderStatusAtGateway: String(orderData.status || "created"),
           expired: isExpired,
           razorpayOrderId,
           paymentId: "",
@@ -205,19 +211,22 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
             typeof orderData.amount === "number" ? Math.round(orderData.amount) / 100 : null,
           failureReason: "",
           failureCode: "",
+          verifiedViaRestApi: true,
           mode: config.mode,
           checkedAt: new Date().toISOString(),
         });
         return;
       }
 
-      // Prefer a captured/authorized payment if one exists; otherwise pick the most recent entry
+      // Strictly prefer captured payment first; if none captured, inspect authorized or most recent entry
       selected =
-        items.find((p) => p.status === "captured" || p.status === "authorized") || items[0];
+        items.find((p) => String(p.status || "").toLowerCase() === "captured") ||
+        items.find((p) => String(p.status || "").toLowerCase() === "authorized") ||
+        items[0];
     }
 
     if (!selected || !selected.id) {
-      sendJson(res, 404, { error: "No matching Razorpay payment record found." });
+      sendJson(res, 404, { error: "No matching Razorpay payment record found.", verifiedViaRestApi: true });
       return;
     }
 
@@ -227,7 +236,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       selected.order_id &&
       selected.order_id !== razorpayOrderId
     ) {
-      sendJson(res, 400, { error: "Razorpay payment ID does not match the provided order ID." });
+      sendJson(res, 400, {
+        error: `Razorpay payment ${selected.id} belongs to ${selected.order_id}, which does not match recorded ${razorpayOrderId}.`,
+        code: "ORDER_ID_MISMATCH",
+        actualRazorpayOrderId: selected.order_id,
+        expectedRazorpayOrderId: razorpayOrderId,
+        verifiedViaRestApi: true,
+      });
       return;
     }
 
@@ -239,15 +254,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     }
 
     const rawGatewayStatus = String(selected.status || "created").toLowerCase();
-    const isSuccess = rawGatewayStatus === "captured" || rawGatewayStatus === "authorized";
+    const isSuccess = rawGatewayStatus === "captured";
     const isFailed = rawGatewayStatus === "failed";
+    const isAuthorizedOnly = rawGatewayStatus === "authorized";
     const normalizedStatus = isSuccess ? "Success" : isFailed ? "Failed" : "Pending";
     const safeDetails = extractSafeRazorpayPaymentDetails(selected);
 
     let serverOrderOutcome: string | undefined;
     let serverOrderId: string | undefined;
     let orderConfirmedServerSide = false;
-    if ((isSuccess || isFailed) && String(selected.currency || "INR").toUpperCase() === "INR") {
+    if (
+      (isSuccess || isFailed || isAuthorizedOnly) &&
+      String(selected.currency || "INR").toUpperCase() === "INR"
+    ) {
       const adminDb = getFirebaseAdminDb();
       if (adminDb) {
         try {
@@ -272,11 +291,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           serverOrderOutcome = result.outcome;
           serverOrderId = result.orderId;
           orderConfirmedServerSide =
-            result.outcome === "order_confirmed_by_webhook" ||
-            result.outcome === "already_confirmed_idempotent" ||
-            result.outcome === "duplicate_payment_flagged" ||
-            result.outcome === "flagged_refund_stock_unavailable" ||
-            result.outcome === "flagged_refund_amount_mismatch";
+            isSuccess &&
+            (result.outcome === "order_confirmed_by_webhook" ||
+              result.outcome === "already_confirmed_idempotent" ||
+              result.outcome === "duplicate_payment_flagged" ||
+              result.outcome === "flagged_refund_stock_unavailable" ||
+              result.outcome === "flagged_refund_amount_mismatch");
         } catch {
           // Non-fatal: webhook or next retry will reconcile
         }
@@ -316,6 +336,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       serverOrderOutcome,
       serverOrderId,
       mode: config.mode,
+      verifiedViaRestApi: true,
       checkedAt: new Date().toISOString(),
     });
   } catch (err) {

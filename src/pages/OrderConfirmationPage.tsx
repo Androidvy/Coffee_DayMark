@@ -174,7 +174,12 @@ export function OrderConfirmationPage() {
     if (livePayment?.status === "Failed" || order?.paymentStatus === "Payment Failed") {
       return "failed";
     }
-    if ((livePayment?.status === "Success" && livePayment.verified) || order?.paymentStatus === "Paid") {
+    if (
+      (livePayment?.status === "Success" &&
+        livePayment.verified &&
+        livePayment.rawGatewayStatus === "captured") ||
+      order?.paymentStatus === "Paid"
+    ) {
       return "success";
     }
     if (isCodOrder) {
@@ -251,7 +256,13 @@ export function OrderConfirmationPage() {
   // as Success but the order document wasn't created yet (e.g., timeout or page refresh).
   useEffect(() => {
     if (!user || !livePayment) return;
-    if (livePayment.status !== "Success" || !livePayment.verified) return;
+    if (
+      livePayment.status !== "Success" ||
+      !livePayment.verified ||
+      livePayment.rawGatewayStatus !== "captured"
+    ) {
+      return;
+    }
     if (livePayment.orderId || order || recoveringOrder) return;
     if (products.length === 0) return;
 

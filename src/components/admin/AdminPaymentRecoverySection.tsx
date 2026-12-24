@@ -258,6 +258,7 @@ export function AdminPaymentRecoverySection({
           canConfirmOrder: Boolean(
             linkedOrder &&
               linkedOrder.orderStatus === "awaiting_payment" &&
+              p.rawGatewayStatus === "captured" &&
               p.paymentId &&
               p.razorpayOrderId
           ),
@@ -553,7 +554,12 @@ export function AdminPaymentRecoverySection({
               )
             : undefined);
 
-        if (result.verified && result.status === "Success" && result.paymentId) {
+        if (
+          result.verified &&
+          result.status === "Success" &&
+          result.rawGatewayStatus === "captured" &&
+          result.paymentId
+        ) {
           const handledServerSide = Boolean(result.serverOrderOutcome);
           if (matchedPayment) {
             if (!handledServerSide) {

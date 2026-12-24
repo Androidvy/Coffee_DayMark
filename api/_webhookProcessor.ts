@@ -553,7 +553,7 @@ export async function processVerifiedWebhookWithAdmin(
     }
 
     const rawStatus = String(
-      p.status || (input.eventName === "order.paid" ? "captured" : input.eventName === "payment.failed" ? "failed" : "pending")
+      p.status || (input.eventName === "payment.failed" ? "failed" : "pending")
     )
       .trim()
       .toLowerCase();
@@ -589,13 +589,21 @@ export async function processVerifiedWebhookWithAdmin(
       if (paymentAttemptId) {
         const payRef = db.collection("payments").doc(paymentAttemptId);
         const mappedStatus =
-          rawStatus === "captured" || rawStatus === "authorized"
+          rawStatus === "captured"
             ? "Success"
             : rawStatus === "failed"
               ? "Failed"
               : "Pending";
         const resolvedRawGwStatus =
-          mappedStatus === "Success" ? rawStatus : mappedStatus === "Failed" ? "failed" : "pending";
+          mappedStatus === "Success"
+            ? "captured"
+            : mappedStatus === "Failed"
+              ? "failed"
+              : rawStatus === "authorized"
+                ? "authorized"
+                : rawStatus === "created"
+                  ? "created"
+                  : "pending";
         const gatewayCreatedTsUnlinked = gatewayEpochToTimestamp(p.created_at);
         const isWebhookCallUnlinked = verificationSource === "razorpay_webhook";
 
@@ -829,30 +837,96 @@ export async function processVerifiedWebhookWithAdmin(
         return { outcome: "failed_ignored_confirmed", orderData: order };
       }
 
-      // Case B: Still pending/created
+      // Case B: Still pending / created (not yet authorized or captured)
       if (rawStatus !== "captured" && rawStatus !== "authorized") {
+        if (existingOrderStatus !== "confirmed" && existingPaymentStatus !== "Paid") {
+          upsertPayment({
+            status: "Pending",
+            rawGatewayStatus: rawStatus === "pending" ? "pending" : "created",
+            verified: false,
+            verificationSource: verificationSource,
+            mode: input.mode,
+            failureReason: "",
+            failureCode: "",
+          });
+        }
+        return { outcome: "still_pending", orderData: order };
+      }
+
+      // Case B2: Payment Authorized ONLY (uncaptured) -> NEVER confirm order or deduct stock
+      if (rawStatus === "authorized") {
+        if (existingOrderStatus === "confirmed" || existingPaymentStatus === "Paid") {
+          const authSyncPatch: Record<string, unknown> = {};
+          if (isWebhookCall) authSyncPatch.lastWebhookReceivedAt = FieldValue.serverTimestamp();
+          setImmutableMilestone(
+            authSyncPatch,
+            order,
+            "paymentAuthorizedAt",
+            FieldValue.serverTimestamp()
+          );
+          if (Object.keys(authSyncPatch).length > 0) {
+            authSyncPatch.updatedAt = FieldValue.serverTimestamp();
+            tx.update(orderRef, authSyncPatch);
+          }
+          if (
+            payRef &&
+            payExisting &&
+            String(payExisting.rawGatewayStatus || "") === "captured"
+          ) {
+            // Do not downgrade an already-captured payment on out-of-order authorized webhook
+            tx.update(payRef, {
+              authorizedAt: payExisting.authorizedAt || FieldValue.serverTimestamp(),
+              ...(isWebhookCall ? { webhookReceivedAt: FieldValue.serverTimestamp() } : {}),
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+          return { outcome: "already_confirmed_idempotent", orderData: order };
+        }
+
+        const authOrderPatch: Record<string, unknown> = {
+          razorpayOrderId: razorpayOrderId || existingRzpOrderId,
+          razorpayMode: input.mode,
+          statusUpdatedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        if (isWebhookCall) authOrderPatch.lastWebhookReceivedAt = FieldValue.serverTimestamp();
+        if (gatewayCreatedTs) {
+          setImmutableMilestone(authOrderPatch, order, "paymentInitiatedAt", gatewayCreatedTs);
+        }
+        setImmutableMilestone(
+          authOrderPatch,
+          order,
+          "paymentAuthorizedAt",
+          FieldValue.serverTimestamp()
+        );
+        tx.update(orderRef, authOrderPatch);
+
         upsertPayment({
           status: "Pending",
-          rawGatewayStatus: rawStatus === "pending" ? "pending" : "created",
+          rawGatewayStatus: "authorized",
           verified: false,
           verificationSource: verificationSource,
           mode: input.mode,
           failureReason: "",
           failureCode: "",
         });
+        return { outcome: "authorized_awaiting_capture", orderData: order };
+      }
+
+      // Strictly require captured payment beyond this point
+      if (rawStatus !== "captured") {
         return { outcome: "still_pending", orderData: order };
       }
 
-      // Case C: Validate IDs & order match (allow late capture from an earlier attempt linked to this exact order)
+      // Case C: Validate IDs & exact Razorpay order mapping
       if (!RZP_PAYMENT_ID_RE.test(paymentId)) {
         return { outcome: "rejected_invalid_payment_id", orderData: order };
       }
       if (
         existingRzpOrderId &&
-        razorpayOrderId &&
-        existingRzpOrderId !== razorpayOrderId &&
         existingOrderStatus !== "confirmed" &&
-        !razorpayOrderBelongsToMatchedOrder
+        (!razorpayOrderId ||
+          (existingRzpOrderId !== razorpayOrderId && !razorpayOrderBelongsToMatchedOrder))
       ) {
         return { outcome: "rejected_order_mismatch", orderData: order };
       }
@@ -889,11 +963,7 @@ export async function processVerifiedWebhookWithAdmin(
         if (gatewayCreatedTs) {
           setImmutableMilestone(syncPatch, order, "paymentInitiatedAt", gatewayCreatedTs);
         }
-        if (rawStatus === "authorized") {
-          setImmutableMilestone(syncPatch, order, "paymentAuthorizedAt", FieldValue.serverTimestamp());
-        } else {
-          setImmutableMilestone(syncPatch, order, "paymentCapturedAt", FieldValue.serverTimestamp());
-        }
+        setImmutableMilestone(syncPatch, order, "paymentCapturedAt", FieldValue.serverTimestamp());
         if (!existingPaymentId && paymentId) {
           syncPatch.razorpayPaymentId = paymentId;
         }
@@ -1048,11 +1118,7 @@ export async function processVerifiedWebhookWithAdmin(
       if (gatewayCreatedTs) {
         setImmutableMilestone(confirmPatch, order, "paymentInitiatedAt", gatewayCreatedTs);
       }
-      if (rawStatus === "authorized") {
-        setImmutableMilestone(confirmPatch, order, "paymentAuthorizedAt", FieldValue.serverTimestamp());
-      } else {
-        setImmutableMilestone(confirmPatch, order, "paymentCapturedAt", FieldValue.serverTimestamp());
-      }
+      setImmutableMilestone(confirmPatch, order, "paymentCapturedAt", FieldValue.serverTimestamp());
       setImmutableMilestone(confirmPatch, order, "confirmedAt", FieldValue.serverTimestamp());
       tx.update(orderRef, confirmPatch);
       upsertPayment({
@@ -1122,19 +1188,12 @@ export async function processVerifiedWebhookWithAdmin(
     const gatewayCreatedTsPost = gatewayEpochToTimestamp(p.created_at);
     const activitySource = isWebhookSource ? "razorpay_webhook" : "razorpay_verify";
     if (matchedOrderId) {
-      if (
-        txResult.outcome === "order_confirmed_by_webhook" ||
-        txResult.outcome === "already_confirmed_idempotent"
-      ) {
-        const payEventType = rawStatus === "authorized" ? "payment_authorized" : "payment_captured";
+      if (txResult.outcome === "authorized_awaiting_capture") {
         await recordOrderActivity(db, {
           orderId: matchedOrderId,
-          eventId: buildDeterministicActivityId(payEventType, paymentId || input.eventId),
-          eventType: payEventType,
-          label:
-            rawStatus === "authorized"
-              ? `Payment authorized (${paymentId})`
-              : `Payment captured (${paymentId})`,
+          eventId: buildDeterministicActivityId("payment_authorized", paymentId || input.eventId),
+          eventType: "payment_authorized",
+          label: `Payment authorized (${paymentId}) — awaiting capture`,
           actor: "gateway",
           source: activitySource,
           gatewayEventAt: gatewayCreatedTsPost,
@@ -1142,13 +1201,31 @@ export async function processVerifiedWebhookWithAdmin(
           webhookEventId: isWebhookSource ? input.eventId : undefined,
           paymentId: paymentId || undefined,
           razorpayOrderId: razorpayOrderId || undefined,
-          nextStatus: rawStatus === "authorized" ? "Authorized" : "Captured",
+          nextStatus: "Pending Capture",
+        }).catch(() => undefined);
+      } else if (
+        txResult.outcome === "order_confirmed_by_webhook" ||
+        txResult.outcome === "already_confirmed_idempotent"
+      ) {
+        await recordOrderActivity(db, {
+          orderId: matchedOrderId,
+          eventId: buildDeterministicActivityId("payment_captured", paymentId || input.eventId),
+          eventType: "payment_captured",
+          label: `Payment captured (${paymentId})`,
+          actor: "gateway",
+          source: activitySource,
+          gatewayEventAt: gatewayCreatedTsPost,
+          webhookReceivedAt: isWebhookSource ? FieldValue.serverTimestamp() : undefined,
+          webhookEventId: isWebhookSource ? input.eventId : undefined,
+          paymentId: paymentId || undefined,
+          razorpayOrderId: razorpayOrderId || undefined,
+          nextStatus: "Captured",
         }).catch(() => undefined);
         await recordOrderActivity(db, {
           orderId: matchedOrderId,
           eventId: buildDeterministicActivityId("order_confirmed", matchedOrderId),
           eventType: "order_confirmed",
-          label: `Order confirmed after verified payment`,
+          label: `Order confirmed after verified captured payment`,
           actor: "system",
           source: activitySource,
           gatewayEventAt: gatewayCreatedTsPost,
