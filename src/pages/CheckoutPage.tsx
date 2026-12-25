@@ -173,7 +173,6 @@ export function CheckoutPage() {
   const [pendingRecovery, setPendingRecovery] = useState<PendingPaymentRecoveryRecord | null>(null);
   const [recoveringPayment, setRecoveringPayment] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
-  const [recoveryPopupDismissed, setRecoveryPopupDismissed] = useState(false);
   const [razorpayStatus, setRazorpayStatus] = useState<RazorpayStatusResponse>({
     configured: false,
     mode: null,
@@ -375,40 +374,8 @@ export function CheckoutPage() {
     }
   };
 
-  // Automatically check for an unrecovered Razorpay payment when a verified user lands on /checkout
-  useEffect(() => {
-    if (!user || !isVerified || products.length === 0) return;
-    const saved = loadPendingPaymentRecovery(user.uid);
-    if (!saved) return;
-    if (saved.razorpayPaymentId) {
-      void findExistingOrderByRazorpayPaymentId(user.uid, saved.razorpayPaymentId)
-        .then((existing) => {
-          if (existing && (existing.orderStatus === "confirmed" || existing.paymentStatus === "Paid")) {
-            clearPendingPaymentRecovery(user.uid);
-            setPendingRecovery(null);
-            return;
-          }
-          setPendingRecovery(saved);
-          if (autoRecoveryRanUidRef.current === `${user.uid}:${saved.attemptId}`) return;
-          autoRecoveryRanUidRef.current = `${user.uid}:${saved.attemptId}`;
-          void attemptRecoverPendingPayment(saved, false);
-        })
-        .catch(() => {
-          setPendingRecovery(saved);
-          if (autoRecoveryRanUidRef.current !== `${user.uid}:${saved.attemptId}`) {
-            autoRecoveryRanUidRef.current = `${user.uid}:${saved.attemptId}`;
-            void attemptRecoverPendingPayment(saved, false);
-          }
-        });
-    } else {
-      setPendingRecovery(saved);
-      if (autoRecoveryRanUidRef.current !== `${user.uid}:${saved.attemptId}`) {
-        autoRecoveryRanUidRef.current = `${user.uid}:${saved.attemptId}`;
-        void attemptRecoverPendingPayment(saved, false);
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.uid, isVerified, products.length]);
+  // Previous payment attempts are handled exclusively by the global PaymentRecoveryNotificationSystem
+  // to ensure new checkout sessions remain clean, separate, and focused on current cart items.
 
   // Hydrate contact & saved addresses once per verified signed-in user
   useEffect(() => {
@@ -2426,69 +2393,6 @@ export function CheckoutPage() {
               </button>
             </div>
           </div>,
-          document.body
-        )}
-
-      {/* Small non-intrusive popup for previous payment awaiting verification */}
-      {pendingRecovery && !recoveryPopupDismissed && typeof document !== "undefined" &&
-        createPortal(
-          <aside
-            role="status"
-            aria-live="polite"
-            className="fixed bottom-5 right-5 z-50 w-[calc(100%-2.5rem)] max-w-sm rounded-2xl border border-[#DED7C2] bg-[#FAF8F2] p-4 shadow-2xl transition-all"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#EAE2D0] text-[#17332A]">
-                  <Clock3 size={17} aria-hidden="true" />
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-xs font-bold text-[#17332A] leading-snug mb-1">
-                    Previous payment is awaiting verification
-                  </h4>
-                  <p className="text-xs text-[#555046] mb-1">
-                    Payment amount:{" "}
-                    <strong className="tabular-nums text-[#17332A]">
-                      {formatPrice(pendingRecovery.amountInRupees)}
-                    </strong>
-                  </p>
-                  {pendingRecovery.razorpayPaymentId && (
-                    <p className="text-[11px] font-mono text-[#6B6558] truncate mb-1">
-                      ID: {pendingRecovery.razorpayPaymentId}
-                    </p>
-                  )}
-                  {recoveryNotice && (
-                    <p className="text-[11px] font-medium text-[#B7741A] mb-2 leading-relaxed bg-[#F5EDE0] rounded-md px-2 py-1">
-                      {recoveryNotice}
-                    </p>
-                  )}
-                  <div className="mt-2.5 flex items-center gap-2">
-                    <button
-                      type="button"
-                      className="btn-pill btn-pill-dark text-xs py-1.5 px-3.5"
-                      disabled={recoveringPayment}
-                      onClick={() => void attemptRecoverPendingPayment(pendingRecovery, true)}
-                    >
-                      {recoveringPayment ? (
-                        <Loader2 size={13} className="admin-spin shrink-0" aria-hidden="true" />
-                      ) : (
-                        <RefreshCw size={13} className="shrink-0" aria-hidden="true" />
-                      )}
-                      <span>{recoveringPayment ? "Verifying…" : "Verify Payment"}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="rounded-lg p-1 text-[#6B6558] hover:bg-[#EAE2D0] hover:text-[#17332A] transition-colors shrink-0"
-                aria-label="Close notification"
-                onClick={() => setRecoveryPopupDismissed(true)}
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-          </aside>,
           document.body
         )}
     </main>

@@ -26,6 +26,7 @@ import {
   type PaymentRecord,
   type PaymentVerificationSource,
 } from "../../shared/paymentTypes";
+export type { PaymentRecord };
 import { clampStr, db, handleFirestoreError, OperationType } from "../lib/firebase";
 import { confirmOrderFromAdminRecovery } from "./firebaseStore";
 
@@ -372,6 +373,23 @@ export async function fetchAllPaymentsAdmin(): Promise<PaymentRecord[]> {
     return snap.docs.map((d) => mapPaymentDoc(d.id, d.data() as Record<string, unknown>));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+    return [];
+  }
+}
+
+export async function fetchCustomerPayments(customerId: string): Promise<PaymentRecord[]> {
+  const cleanId = customerId.trim();
+  if (!cleanId) return [];
+  const path = "payments";
+  try {
+    const q = query(collection(db, path), where("customerId", "==", cleanId), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapPaymentDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+    return [];
   }
 }
 

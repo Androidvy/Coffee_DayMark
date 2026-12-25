@@ -7,6 +7,7 @@ import { buildInvalidSessionLoginUrl } from "./utils/authSession";
 import { Header } from "./components/Header";
 import { Footer } from "./components/Footer";
 import { CartDrawer } from "./components/CartDrawer";
+import { PaymentRecoveryModal } from "./components/PaymentRecoveryModal";
 import { RouteSkeleton } from "./components/RouteSkeleton";
 import { HomePage } from "./pages/HomePage";
 import { testConnection } from "./lib/firebase";
@@ -275,6 +276,7 @@ function DaymarkShell() {
       </Suspense>
       {showStoreChrome && <Footer />}
       {showStoreChrome && <CartDrawer />}
+      <PaymentRecoveryModal />
       {toastMessage && (
         <div className="dm-toast-wrap" role="status" aria-live="polite" aria-atomic="true">
           <div className="dm-toast">{toastMessage}</div>
