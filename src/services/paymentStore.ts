@@ -439,6 +439,7 @@ export interface GatewayStatusCheckResult {
   expired?: boolean;
   orderStatusAtGateway?: string;
   orderConfirmedServerSide?: boolean;
+  cartClearedServerSide?: boolean;
   serverOrderOutcome?: string;
   serverOrderId?: string;
   verifiedViaRestApi?: boolean;
@@ -506,6 +507,7 @@ export async function checkRazorpayPaymentStatusApi(
     orderStatusAtGateway:
       typeof data.orderStatusAtGateway === "string" ? data.orderStatusAtGateway : undefined,
     orderConfirmedServerSide: Boolean(data.orderConfirmedServerSide),
+    cartClearedServerSide: Boolean(data.cartClearedServerSide),
     serverOrderOutcome:
       typeof data.serverOrderOutcome === "string" ? data.serverOrderOutcome : undefined,
     serverOrderId: typeof data.serverOrderId === "string" ? data.serverOrderId : undefined,

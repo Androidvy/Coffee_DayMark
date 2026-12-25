@@ -197,7 +197,7 @@ export function PaymentRecoveryPage() {
           }
           if (res.outcome === "confirmed" || res.outcome === "already_confirmed") {
             showToast("Payment verified — your order is confirmed!");
-            completeOrder(res.order, livePayment.id);
+            completeOrder(res.order, livePayment.id, { serverCartCleared: Boolean(res.cartCleared) });
           } else {
             showToast("Payment received — refund queued because an item sold out.");
           }

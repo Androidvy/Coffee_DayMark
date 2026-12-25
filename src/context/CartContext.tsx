@@ -10,9 +10,11 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_ORIGINS,
   DEFAULT_SITE_CONTENT,
+  decrementOrClearUserCartFirestore,
   fetchCategoriesFromFirestore,
   fetchOriginsFromFirestore,
   fetchSiteContentFromFirestore,
+  fetchUserCart,
   mergeGuestCartToFirestore,
   subscribeApprovedReviews,
   subscribeCatalogProducts,
@@ -35,6 +37,7 @@ import {
 const CART_KEY = "daymark-cart";
 const CART_OWNER_KEY = "daymark-cart-owner";
 const CART_PENDING_KEY = "daymark-cart-pending";
+const CLEARED_ORDERS_KEY = "daymark-cleared-orders";
 const LAST_ORDER_KEY = "daymark-last-order";
 const SAVED_PIN_KEY = "daymark-dest-pincode";
 const STOREFRONT_META_CACHE_KEY = "daymark-storefront-meta-v1";
@@ -150,7 +153,15 @@ interface CartContextValue {
   showToast: (msg: string) => void;
   bumpKey: number;
   lastOrder: OrderRecord | null;
-  completeOrder: (record: OrderRecord, attemptId?: string) => void;
+  clearPurchasedItemsForOrder: (
+    record: OrderRecord,
+    options?: { serverCartCleared?: boolean }
+  ) => void;
+  completeOrder: (
+    record: OrderRecord,
+    attemptId?: string,
+    options?: { serverCartCleared?: boolean }
+  ) => void;
   stockIssues: string[];
   hasStockIssues: boolean;
 }
@@ -278,6 +289,101 @@ function readPendingCartOpsForUser(uid: string): Record<string, number> {
   return mine;
 }
 
+function readClearedOrderIdsMap(): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(CLEARED_ORDERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const clean: Record<string, string[]> = {};
+    Object.entries(parsed as Record<string, unknown>).forEach(([uid, ids]) => {
+      if (Array.isArray(ids)) {
+        clean[uid] = ids
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          .slice(-50);
+      }
+    });
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function hasOrderBeenClearedForUser(uid: string, orderId: string): boolean {
+  if (!uid || !orderId) return false;
+  const map = readClearedOrderIdsMap();
+  return Array.isArray(map[uid]) && map[uid].includes(orderId);
+}
+
+function markOrderClearedForUser(uid: string, orderId: string): void {
+  if (!uid || !orderId) return;
+  try {
+    const map = readClearedOrderIdsMap();
+    const list = Array.isArray(map[uid]) ? map[uid].filter((id) => id !== orderId) : [];
+    list.push(orderId);
+    map[uid] = list.slice(-50);
+    window.localStorage.setItem(CLEARED_ORDERS_KEY, JSON.stringify(map));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export function isConfirmedOrderForCartClear(record: OrderRecord | null | undefined): boolean {
+  if (!record) return false;
+  const rec = record as OrderRecord & {
+    orderStatus?: string;
+    paymentStatus?: string;
+    paymentMethod?: string;
+    id?: string;
+  };
+  const orderStatus = String(rec.orderStatus || "").toLowerCase();
+  const paymentStatus = String(rec.paymentStatus || "");
+
+  if (
+    orderStatus === "cancelled" ||
+    orderStatus === "refund_required" ||
+    orderStatus === "refunded" ||
+    orderStatus === "awaiting_payment"
+  ) {
+    return false;
+  }
+  if (
+    paymentStatus === "Pending Payment" ||
+    paymentStatus === "Payment Failed" ||
+    paymentStatus === "Refund Required" ||
+    paymentStatus === "Refunded"
+  ) {
+    return false;
+  }
+  if (orderStatus === "confirmed") return true;
+  if (paymentStatus === "Paid" || paymentStatus === "COD Due") return true;
+  if (rec.paymentMethod === "cod" && Boolean(rec.id)) return true;
+  return false;
+}
+
+function subtractPurchasedQuantities(
+  currentCart: Record<string, number>,
+  items: OrderRecord["items"]
+): { nextCart: Record<string, number>; purchasedQtyByProduct: Map<string, number> } {
+  const purchasedQtyByProduct = new Map<string, number>();
+  for (const item of items || []) {
+    const pid = String(item?.id || "").trim();
+    const qty = Math.max(0, Math.floor(Number(item?.qty) || 0));
+    if (!pid || qty <= 0) continue;
+    purchasedQtyByProduct.set(pid, (purchasedQtyByProduct.get(pid) || 0) + qty);
+  }
+  const nextCart: Record<string, number> = { ...currentCart };
+  purchasedQtyByProduct.forEach((purchasedQty, pid) => {
+    const currentQty = Math.max(0, Math.floor(Number(nextCart[pid]) || 0));
+    if (currentQty <= purchasedQty) {
+      delete nextCart[pid];
+    } else {
+      nextCart[pid] = currentQty - purchasedQty;
+    }
+  });
+  return { nextCart, purchasedQtyByProduct };
+}
+
 function loadLocalCart(): Record<string, number> {
   try {
     const raw = window.localStorage.getItem(CART_KEY);
@@ -351,6 +457,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const lastAddedTimer = useRef<number | null>(null);
   const cartRef = useRef<Record<string, number>>({});
   const syncedUidRef = useRef<string | null>(null);
+  const clearedOrderIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     cartRef.current = cart;
@@ -450,6 +557,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     if (!authReady) return;
     if (!user) {
       syncedUidRef.current = null;
+      clearedOrderIdsRef.current.clear();
       setCartSyncedUid(null);
       setCart({});
       cartRef.current = {};
@@ -472,6 +580,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     let completed = false;
 
+    const pendingOpsSnapshot = readPendingCartOpsMap();
     const pendingOps = readPendingCartOpsForUser(user.uid);
     const hasPendingOps = Object.keys(pendingOps).length > 0;
     // Never treat the signed-in user's cached localStorage cart as a guest cart to add on top
@@ -485,20 +594,41 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     )
       .then(({ merged, adjustments, syncedProductIds }) => {
         if (cancelled || auth.currentUser?.uid !== user.uid) return;
-        cartRef.current = merged;
-        setCart(merged);
+        const currentPending = readPendingCartOpsMap();
+        const reconciled: Record<string, number> = { ...merged };
+        Object.entries(currentPending).forEach(([productId, entry]) => {
+          if (entry.uid !== user.uid) return;
+          const snap = pendingOpsSnapshot[productId];
+          // Preserve any newer mutation written while initial Firestore sync was in flight
+          if (!snap || snap.uid !== user.uid || entry.ts > snap.ts) {
+            if (entry.qty <= 0) {
+              delete reconciled[productId];
+            } else {
+              reconciled[productId] = entry.qty;
+            }
+          }
+        });
+        cartRef.current = reconciled;
+        setCart(reconciled);
         try {
-          window.localStorage.setItem(CART_KEY, JSON.stringify(merged));
+          window.localStorage.setItem(CART_KEY, JSON.stringify(reconciled));
           window.localStorage.setItem(CART_OWNER_KEY, user.uid);
         } catch {
           /* storage unavailable */
         }
         if (syncedProductIds.length > 0) {
-          const currentPending = readPendingCartOpsMap();
           let modified = false;
           syncedProductIds.forEach((productId) => {
             const entry = currentPending[productId];
-            if (entry && entry.uid === user.uid && entry.qty === pendingOps[productId]) {
+            const snap = pendingOpsSnapshot[productId];
+            if (
+              entry &&
+              snap &&
+              entry.uid === user.uid &&
+              snap.uid === user.uid &&
+              entry.ts === snap.ts &&
+              entry.qty === snap.qty
+            ) {
               delete currentPending[productId];
               modified = true;
             }
@@ -954,28 +1084,139 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       : "Calculated by PIN & weight";
   }, [cartLines.length, subtotal, freeShippingThreshold]);
 
-  const completeOrder = useCallback(
-    (record: OrderRecord, attemptId?: string) => {
-      try {
-        window.localStorage.setItem(LAST_ORDER_KEY, JSON.stringify(record));
-        window.localStorage.setItem(CART_KEY, JSON.stringify({}));
+  const clearPurchasedItemsForOrder = useCallback(
+    (record: OrderRecord, options?: { serverCartCleared?: boolean }) => {
+      if (!isConfirmedOrderForCartClear(record)) return;
+      const items = Array.isArray(record.items) ? record.items : [];
+      if (items.length === 0) return;
+
+      const recWithMeta = record as OrderRecord & { id?: string; userId?: string };
+      const orderId = typeof recWithMeta.id === "string" ? recWithMeta.id.trim() : "";
+      const activeUid = user?.uid || recWithMeta.userId || "guest";
+      const dedupeKey = orderId ? `${activeUid}:${orderId}` : "";
+
+      if (
+        orderId &&
+        (clearedOrderIdsRef.current.has(dedupeKey) ||
+          (user?.uid ? hasOrderBeenClearedForUser(user.uid, orderId) : false))
+      ) {
+        return;
+      }
+
+      const { nextCart, purchasedQtyByProduct } = subtractPurchasedQuantities(
+        cartRef.current,
+        items
+      );
+      if (purchasedQtyByProduct.size === 0) return;
+
+      if (orderId) {
+        clearedOrderIdsRef.current.add(dedupeKey);
         if (user?.uid) {
-          window.localStorage.setItem(CART_OWNER_KEY, user.uid);
+          markOrderClearedForUser(user.uid, orderId);
+        }
+      }
+
+      cartRef.current = nextCart;
+      persistCart(nextCart);
+      setCart(nextCart);
+      setBumpKey((k) => k + 1);
+
+      const clearTs = Date.now();
+      const canSyncFirestore = Boolean(
+        user?.uid && auth.currentUser && auth.currentUser.uid === user.uid
+      );
+
+      if (canSyncFirestore && user?.uid) {
+        const uid = user.uid;
+        if (options?.serverCartCleared) {
           const pendingMap = readPendingCartOpsMap();
-          Object.keys(pendingMap).forEach((pid) => {
-            if (pendingMap[pid]?.uid === user.uid) delete pendingMap[pid];
+          let modified = false;
+          purchasedQtyByProduct.forEach((_qty, pid) => {
+            const entry = pendingMap[pid];
+            if (entry && entry.uid === uid && entry.ts <= clearTs) {
+              delete pendingMap[pid];
+              modified = true;
+            }
+          });
+          if (modified) writePendingCartOpsMap(pendingMap);
+
+          void fetchUserCart(uid)
+            .then((remoteCart) => {
+              if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+              const currentPending = readPendingCartOpsMap();
+              const reconciled: Record<string, number> = { ...remoteCart };
+              Object.entries(currentPending).forEach(([pid, entry]) => {
+                if (entry.uid !== uid || entry.ts <= clearTs) return;
+                if (entry.qty <= 0) {
+                  delete reconciled[pid];
+                } else {
+                  reconciled[pid] = entry.qty;
+                }
+              });
+              cartRef.current = reconciled;
+              persistCart(reconciled);
+              setCart(reconciled);
+            })
+            .catch(() => undefined);
+        } else {
+          const pendingMap = readPendingCartOpsMap();
+          purchasedQtyByProduct.forEach((_qty, pid) => {
+            const existing = pendingMap[pid];
+            if (!existing || existing.uid !== uid || existing.ts <= clearTs) {
+              pendingMap[pid] = {
+                uid,
+                qty: nextCart[pid] ?? 0,
+                ts: clearTs,
+              };
+            }
           });
           writePendingCartOpsMap(pendingMap);
-        } else {
-          window.localStorage.removeItem(CART_PENDING_KEY);
+
+          void decrementOrClearUserCartFirestore(uid, items)
+            .then((ok) => {
+              if (!ok || !auth.currentUser || auth.currentUser.uid !== uid) return;
+              const currentPending = readPendingCartOpsMap();
+              let modified = false;
+              purchasedQtyByProduct.forEach((_qty, pid) => {
+                const entry = currentPending[pid];
+                if (entry && entry.uid === uid && entry.ts === clearTs) {
+                  delete currentPending[pid];
+                  modified = true;
+                }
+              });
+              if (modified) writePendingCartOpsMap(currentPending);
+            })
+            .catch(() => undefined);
         }
+      } else {
+        const pendingMap = readPendingCartOpsMap();
+        let modified = false;
+        purchasedQtyByProduct.forEach((_qty, pid) => {
+          const entry = pendingMap[pid];
+          if (entry && (!user?.uid || entry.uid === user.uid) && entry.ts <= clearTs) {
+            delete pendingMap[pid];
+            modified = true;
+          }
+        });
+        if (modified) writePendingCartOpsMap(pendingMap);
+      }
+    },
+    [persistCart, user?.uid]
+  );
+
+  const completeOrder = useCallback(
+    (
+      record: OrderRecord,
+      attemptId?: string,
+      options?: { serverCartCleared?: boolean }
+    ) => {
+      try {
+        window.localStorage.setItem(LAST_ORDER_KEY, JSON.stringify(record));
       } catch {
         /* storage unavailable */
       }
-      cartRef.current = {};
       setLastOrder(record);
-      setCart({});
-      setBumpKey((k) => k + 1);
+      clearPurchasedItemsForOrder(record, options);
       void refreshStorefront();
       const params = new URLSearchParams();
       if (attemptId) params.set("attempt", attemptId);
@@ -985,7 +1226,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       const qs = params.toString();
       navigate(qs ? `/order-confirmation?${qs}` : "/order-confirmation");
     },
-    [navigate, refreshStorefront, user?.uid]
+    [clearPurchasedItemsForOrder, navigate, refreshStorefront]
   );
 
   const openDrawer = useCallback(() => {
@@ -1044,6 +1285,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       showToast,
       bumpKey,
       lastOrder,
+      clearPurchasedItemsForOrder,
       completeOrder,
       stockIssues,
       hasStockIssues,
@@ -1089,6 +1331,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       showToast,
       bumpKey,
       lastOrder,
+      clearPurchasedItemsForOrder,
       completeOrder,
       stockIssues,
       hasStockIssues,

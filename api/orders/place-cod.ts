@@ -93,6 +93,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       duplicate: result.duplicate,
       paymentAttemptId: result.paymentAttemptId,
       order: result.order,
+      cartClearedServerSide: Boolean(result.cartCleared),
     });
   } catch (err) {
     if (err instanceof CodOrderError) {

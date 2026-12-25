@@ -213,6 +213,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     let serverOrderOutcome: string | undefined;
     let serverOrderId: string | undefined;
     let orderConfirmedServerSide = false;
+    let cartClearedServerSide = false;
     const adminDb = getFirebaseAdminDb();
     if (adminDb) {
       try {
@@ -234,6 +235,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         }
         serverOrderOutcome = result.outcome;
         serverOrderId = result.orderId;
+        cartClearedServerSide = Boolean(result.cartCleared);
         orderConfirmedServerSide =
           result.outcome === "order_confirmed_by_webhook" ||
           result.outcome === "already_confirmed_idempotent" ||
@@ -267,6 +269,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       amount: payment.amount,
       mode: config.mode,
       orderConfirmedServerSide,
+      cartClearedServerSide,
       serverOrderOutcome,
       serverOrderId,
       createdAt:

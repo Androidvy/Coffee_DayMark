@@ -324,7 +324,9 @@ export function CheckoutPage() {
         setSubmitErrorPaymentId("");
         orderCompletedRef.current = true;
         showToast("Payment verified and order recovered!");
-        completeOrder(orderRecord, record.attemptId);
+        completeOrder(orderRecord, record.attemptId, {
+          serverCartCleared: Boolean(checked.cartClearedServerSide || !existingAfterCheck),
+        });
         return;
       }
 
@@ -706,6 +708,7 @@ export function CheckoutPage() {
             paymentId: string;
             mode: "test" | "live";
             orderConfirmedServerSide?: boolean;
+            cartClearedServerSide?: boolean;
             serverOrderOutcome?: string;
             serverOrderId?: string;
           }
@@ -1027,6 +1030,7 @@ export function CheckoutPage() {
           paymentId: paymentResult.paymentId,
           mode: paymentResult.mode,
           orderConfirmedServerSide: paymentResult.orderConfirmedServerSide,
+          cartClearedServerSide: paymentResult.cartClearedServerSide,
           serverOrderOutcome: paymentResult.serverOrderOutcome,
           serverOrderId: paymentResult.serverOrderId,
         };
@@ -1050,6 +1054,7 @@ export function CheckoutPage() {
       }
 
       let serverCodAttemptId: string | undefined;
+      let serverCartCleared = false;
       let orderRecord;
       try {
         if (verifiedRazorpay && verifiedRazorpay.orderConfirmedServerSide) {
@@ -1069,6 +1074,7 @@ export function CheckoutPage() {
             return;
           }
           orderRecord = serverOrder;
+          serverCartCleared = Boolean(verifiedRazorpay.cartClearedServerSide);
           if (
             verifiedRazorpay.serverOrderOutcome === "flagged_refund_stock_unavailable" ||
             verifiedRazorpay.serverOrderOutcome === "flagged_refund_amount_mismatch" ||
@@ -1103,6 +1109,7 @@ export function CheckoutPage() {
             razorpayMode: verifiedRazorpay.mode,
           });
           orderRecord = confirmed.order;
+          serverCartCleared = Boolean(confirmed.cartCleared);
           if (confirmed.outcome === "refund_required") {
             clearPendingPaymentRecovery(authCheck.user.uid);
             setPendingRecovery(null);
@@ -1146,6 +1153,7 @@ export function CheckoutPage() {
             attemptNumber: codAttemptNumber,
           });
           orderRecord = codRes.order;
+          serverCartCleared = Boolean(codRes.cartClearedServerSide);
           serverCodAttemptId = codRes.paymentAttemptId || undefined;
         } else {
           throw new Error(
@@ -1216,7 +1224,7 @@ export function CheckoutPage() {
       orderCompletedRef.current = true;
       paymentAttemptCountRef.current = 0;
       idempotencyOrderIdRef.current = `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      completeOrder(orderRecord, finalAttemptId);
+      completeOrder(orderRecord, finalAttemptId, { serverCartCleared });
     } catch (err) {
       const flowErr = err as RazorpayFlowError;
       const payState = flowErr?.paymentState;

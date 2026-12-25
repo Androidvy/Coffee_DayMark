@@ -1183,17 +1183,76 @@ export async function mergeGuestCartToFirestore(
   return { merged, adjustments, syncedProductIds };
 }
 
+const SAFE_PRODUCT_ID_RE = /^[a-zA-Z0-9_-]{2,128}$/;
+
 export async function clearUserCartFirestore(uid: string, productIds: string[]): Promise<void> {
-  if (productIds.length === 0) return;
+  if (!uid || productIds.length === 0) return;
+  const uniqueIds = Array.from(
+    new Set(productIds.map((id) => String(id || "").trim()).filter((id) => SAFE_PRODUCT_ID_RE.test(id)))
+  ).slice(0, 50);
+  if (uniqueIds.length === 0) return;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
   const batch = writeBatch(db);
-  productIds.forEach((pid) => {
+  uniqueIds.forEach((pid) => {
     batch.delete(doc(db, "users", uid, "cart", pid));
   });
   try {
     await batch.commit();
   } catch (error) {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
     handleFirestoreError(error, OperationType.DELETE, `users/${uid}/cart`);
   }
+}
+
+/**
+ * Safely subtracts only the purchased quantities for each product in Firestore
+ * `users/{uid}/cart`, deleting the document only when remaining qty <= 0.
+ * Preserves unrelated products and extra bags added during payment processing.
+ */
+export async function decrementOrClearUserCartFirestore(
+  uid: string,
+  items: Array<{ id: string; qty: number }>
+): Promise<boolean> {
+  if (!uid || items.length === 0) return false;
+  const qtyByProduct = new Map<string, number>();
+  for (const item of items.slice(0, 50)) {
+    const pid = String(item.id || "").trim();
+    const qty = Math.max(0, Math.floor(Number(item.qty) || 0));
+    if (!pid || !SAFE_PRODUCT_ID_RE.test(pid) || qty <= 0) continue;
+    qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + qty);
+  }
+  if (qtyByProduct.size === 0) return false;
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return false;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const entries = Array.from(qtyByProduct.entries());
+      const snaps = await Promise.all(
+        entries.map(async ([pid, purchasedQty]) => {
+          const ref = doc(db, "users", uid, "cart", pid);
+          const snap = await tx.get(ref);
+          return { ref, snap, purchasedQty };
+        })
+      );
+      for (const { ref, snap, purchasedQty } of snaps) {
+        if (!snap.exists()) continue;
+        const currentQty = Math.max(0, Math.floor(Number(snap.data()?.qty) || 0));
+        if (currentQty <= purchasedQty) {
+          tx.delete(ref);
+        } else {
+          tx.update(ref, {
+            qty: currentQty - purchasedQty,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
+    return true;
+  } catch (error) {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return false;
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}/cart`);
+  }
+  return false;
 }
 
 // ---------- Orders & Customer Reviews & Newsletter ----------
@@ -1300,10 +1359,9 @@ export async function placeFirestoreOrder(params: {
   if (order.razorpayPaymentId && RZP_PAYMENT_ID_STRICT_RE.test(order.razorpayPaymentId)) {
     const existingByPay = await findExistingOrderByRazorpayPaymentId(uid, order.razorpayPaymentId);
     if (existingByPay) {
-      await clearUserCartFirestore(
-        uid,
-        existingByPay.items.map((i) => i.id)
-      ).catch(() => undefined);
+      if (existingByPay.orderStatus === "confirmed" || existingByPay.paymentStatus === "Paid" || existingByPay.paymentStatus === "COD Due") {
+        await decrementOrClearUserCartFirestore(uid, existingByPay.items).catch(() => false);
+      }
       return existingByPay;
     }
   }
@@ -1448,10 +1506,15 @@ export async function placeFirestoreOrder(params: {
       tx.set(doc(db, "orders", orderId), orderDocPayload);
     });
 
-    await clearUserCartFirestore(
-      uid,
-      Array.from(aggregatedItems.keys())
-    ).catch(() => undefined);
+    if (resolvedPaymentStatus === "Paid" || resolvedPaymentStatus === "COD Due") {
+      await decrementOrClearUserCartFirestore(
+        uid,
+        Array.from(aggregatedItems.values()).map((entry) => ({
+          id: entry.id,
+          qty: entry.totalQty,
+        }))
+      ).catch(() => false);
+    }
 
     const finalPaymentOption: PaymentOption =
       order.paymentMethod === "cod"
@@ -1483,7 +1546,17 @@ export async function placeFirestoreOrder(params: {
         if (existingSnap?.exists()) {
           const existingData = existingSnap.data() as Record<string, unknown>;
           if (existingData.userId === uid) {
-            await clearUserCartFirestore(uid, Array.from(aggregatedItems.keys())).catch(() => undefined);
+            const existingOrderStatus = String(existingData.orderStatus || "");
+            const existingPayStatus = String(existingData.paymentStatus || "");
+            if (existingOrderStatus === "confirmed" || existingPayStatus === "Paid" || existingPayStatus === "COD Due") {
+              await decrementOrClearUserCartFirestore(
+                uid,
+                Array.from(aggregatedItems.values()).map((entry) => ({
+                  id: entry.id,
+                  qty: entry.totalQty,
+                }))
+              ).catch(() => false);
+            }
             return mapOrderDoc(existingSnap.id, existingData);
           }
         }
@@ -1805,6 +1878,7 @@ export interface ConfirmPendingOrderResult {
   order: AdminOrderRecord;
   outcome: "confirmed" | "already_confirmed" | "refund_required";
   refundReason?: string;
+  cartCleared?: boolean;
 }
 
 /**
@@ -1834,7 +1908,7 @@ export async function confirmPendingOrderAtomically(params: {
   let resultOrder: AdminOrderRecord | null = null;
   let outcome: "confirmed" | "already_confirmed" | "refund_required" = "confirmed";
   let refundReason = "";
-  let itemIdsToClear: string[] = [];
+  let cartCleared = false;
 
   try {
     await runTransaction(db, async (tx) => {
@@ -1848,7 +1922,6 @@ export async function confirmPendingOrderAtomically(params: {
       const existingPayStatus = String(data.paymentStatus || "Pending Payment");
       const stockAlreadyDeducted = Boolean(data.stockDeducted);
       const items = Array.isArray(data.items) ? (data.items as StoredOrderRecord["items"]) : [];
-      itemIdsToClear = items.map((i) => i.id).filter(Boolean);
 
       if (existingStatus === "confirmed" || existingPayStatus === "Paid") {
         outcome = "already_confirmed";
@@ -1942,14 +2015,16 @@ export async function confirmPendingOrderAtomically(params: {
       });
     });
 
-    if (itemIdsToClear.length > 0 && uid) {
-      await clearUserCartFirestore(uid, itemIdsToClear).catch(() => undefined);
-    }
-
-    if (!resultOrder) {
+    const finalOrder = resultOrder as AdminOrderRecord | null;
+    if (!finalOrder) {
       throw new Error("Could not finalize order state.");
     }
-    return { order: resultOrder, outcome, refundReason: refundReason || undefined };
+
+    if (outcome === "confirmed" && finalOrder.items.length > 0 && uid) {
+      cartCleared = await decrementOrClearUserCartFirestore(uid, finalOrder.items).catch(() => false);
+    }
+
+    return { order: finalOrder, outcome, refundReason: refundReason || undefined, cartCleared };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

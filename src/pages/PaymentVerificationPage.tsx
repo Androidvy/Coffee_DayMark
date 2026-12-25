@@ -46,6 +46,7 @@ interface BackendVerifyResponse {
   failureReason?: string;
   failureCode?: string;
   orderConfirmedServerSide?: boolean;
+  cartClearedServerSide?: boolean;
   serverOrderOutcome?: string;
   serverOrderId?: string;
   error?: string;
@@ -151,7 +152,7 @@ export function PaymentVerificationPage() {
   }, []);
 
   const redirectToConfirmed = useCallback(
-    (order: AdminOrderRecord) => {
+    (order: AdminOrderRecord, serverCartCleared?: boolean) => {
       if (redirectedRef.current) return;
       redirectedRef.current = true;
       stopTimer();
@@ -169,7 +170,7 @@ export function PaymentVerificationPage() {
         );
       }
       showToast("Payment verified! Your order is confirmed.");
-      completeOrder(order, activeAttemptId || undefined);
+      completeOrder(order, activeAttemptId || undefined, { serverCartCleared });
     },
     [
       activeAttemptId,
@@ -314,6 +315,7 @@ export function PaymentVerificationPage() {
       razorpayOrderId: string;
       mode: "test" | "live";
       orderConfirmedServerSide?: boolean;
+      cartClearedServerSide?: boolean;
       serverOrderOutcome?: string;
       serverOrderId?: string;
     }) => {
@@ -358,7 +360,7 @@ export function PaymentVerificationPage() {
                 amount: matched.finalTotal,
               }).catch(() => undefined);
             }
-            redirectToConfirmed(matched);
+            redirectToConfirmed(matched, Boolean(opts.cartClearedServerSide));
             return;
           }
         } catch {
@@ -412,7 +414,7 @@ export function PaymentVerificationPage() {
           if (res.outcome === "refund_required") {
             redirectToRecovery(res.order.id);
           } else {
-            redirectToConfirmed(res.order);
+            redirectToConfirmed(res.order, Boolean(res.cartCleared));
           }
           return;
         } catch {
@@ -529,6 +531,7 @@ export function PaymentVerificationPage() {
             razorpayOrderId: verifiedRzpOrderId,
             mode: data.mode === "live" ? "live" : activeMode,
             orderConfirmedServerSide: Boolean(data.orderConfirmedServerSide),
+            cartClearedServerSide: Boolean(data.cartClearedServerSide),
             serverOrderOutcome: data.serverOrderOutcome,
             serverOrderId: data.serverOrderId,
           });

@@ -57,6 +57,7 @@ export interface WebhookProcessResult {
   orderId?: string;
   paymentId?: string;
   emailSent?: boolean;
+  cartCleared?: boolean;
 }
 
 function escapeHtml(text: string): string {
@@ -188,29 +189,78 @@ async function resolvePaymentAttemptDocId(
 }
 
 /**
- * Clears purchased items from the customer's persisted Firestore cart so returning
- * after closing the browser shows an empty bag for the completed order.
+ * Clears purchased items from the customer's persisted Firestore cart in an atomic,
+ * idempotent, order-scoped transaction:
+ * - Guarded by `webhookEvents/cart_cleared_{orderId}` so repeated webhooks/verify calls
+ *   never double-subtract items a customer re-added later.
+ * - Subtracts only the purchased quantity for each product so newly added products or
+ *   extra bags added during payment processing are preserved.
  */
 async function clearPurchasedCartItems(
   db: Firestore,
   userId: string,
+  orderId: string,
   items: Array<Record<string, unknown>>
-): Promise<void> {
-  if (!userId || !SAFE_ID_RE.test(userId) || items.length === 0) return;
+): Promise<boolean> {
+  if (!userId || !SAFE_ID_RE.test(userId) || !orderId || !SAFE_ID_RE.test(orderId) || items.length === 0) {
+    return false;
+  }
+  const purchasedByProduct = new Map<string, number>();
+  for (const item of items.slice(0, 30)) {
+    const productId = String(item.id || "").trim();
+    const qty = Math.max(0, Math.floor(Number(item.qty) || 0));
+    if (!productId || !SAFE_ID_RE.test(productId) || qty <= 0) continue;
+    purchasedByProduct.set(productId, (purchasedByProduct.get(productId) || 0) + qty);
+  }
+  if (purchasedByProduct.size === 0) return false;
+
+  const markerId = sanitizeDocId(`cart_cleared_${orderId}`, 120);
+  const markerRef = db.collection("webhookEvents").doc(markerId);
+  const cartCol = db.collection("users").doc(userId).collection("cart");
+
   try {
-    const batch = db.batch();
-    let ops = 0;
-    for (const item of items.slice(0, 30)) {
-      const productId = String(item.id || "").trim();
-      if (!productId || !SAFE_ID_RE.test(productId)) continue;
-      batch.delete(db.collection("users").doc(userId).collection("cart").doc(productId));
-      ops += 1;
-    }
-    if (ops > 0) {
-      await batch.commit();
-    }
+    return await db.runTransaction(async (tx) => {
+      const markerSnap = await tx.get(markerRef);
+      if (markerSnap.exists) {
+        return true;
+      }
+
+      const entries = Array.from(purchasedByProduct.entries());
+      const cartSnaps = await Promise.all(
+        entries.map(async ([productId, purchasedQty]) => {
+          const ref = cartCol.doc(productId);
+          const snap = await tx.get(ref);
+          return { productId, purchasedQty, ref, snap };
+        })
+      );
+
+      for (const { purchasedQty, ref, snap } of cartSnaps) {
+        if (!snap.exists) continue;
+        const currentQty = Math.max(0, Math.floor(Number(snap.data()?.qty) || 0));
+        if (currentQty <= purchasedQty) {
+          tx.delete(ref);
+        } else {
+          tx.update(ref, {
+            qty: currentQty - purchasedQty,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      tx.set(markerRef, {
+        eventId: markerId,
+        eventName: "internal.cart_cleared",
+        orderId,
+        userId,
+        clearedProductIds: entries.map(([pid]) => pid),
+        outcome: "cart_cleared",
+        processedAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
   } catch {
     // Non-fatal: cart cleanup failure must never fail or roll back an order confirmation
+    return false;
   }
 }
 
@@ -1137,11 +1187,12 @@ export async function processVerifiedWebhookWithAdmin(
 
     // 4. Post-transaction side effects (non-blocking for confirmation integrity)
     let emailSent = false;
+    let cartCleared = false;
     const orderData = txResult.orderData;
     if (orderData && txResult.outcome === "order_confirmed_by_webhook") {
       const userId = String(orderData.userId || "");
       const items = Array.isArray(orderData.items) ? (orderData.items as Array<Record<string, unknown>>) : [];
-      await clearPurchasedCartItems(db, userId, items);
+      cartCleared = await clearPurchasedCartItems(db, userId, matchedOrderId, items);
 
       emailSent = await queueAndSendEmailServer(db, {
         dedupeKey: `order_confirmation_${matchedOrderId}`,
@@ -1153,6 +1204,11 @@ export async function processVerifiedWebhookWithAdmin(
         paymentId,
         amount: amountInRupees || Number(orderData.finalTotal) || 0,
       });
+    } else if (orderData && txResult.outcome === "already_confirmed_idempotent") {
+      // Idempotent self-heal: marker `cart_cleared_{orderId}` ensures zero double-subtraction
+      const userId = String(orderData.userId || "");
+      const items = Array.isArray(orderData.items) ? (orderData.items as Array<Record<string, unknown>>) : [];
+      cartCleared = await clearPurchasedCartItems(db, userId, matchedOrderId, items);
     } else if (
       orderData &&
       (txResult.outcome === "flagged_refund_stock_unavailable" ||
@@ -1304,6 +1360,7 @@ export async function processVerifiedWebhookWithAdmin(
       orderId: matchedOrderId,
       paymentId,
       emailSent,
+      cartCleared,
     };
   } catch (err) {
     // Release dedupe marker on transient failure so Razorpay retries cleanly

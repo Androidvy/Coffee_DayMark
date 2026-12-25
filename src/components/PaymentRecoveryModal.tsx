@@ -64,7 +64,7 @@ export interface NormalizedRecoveryItem {
 
 export function PaymentRecoveryModal() {
   const { user, authReady } = useAuth();
-  const { route, navigate, showToast } = useCart();
+  const { route, navigate, showToast, clearPurchasedItemsForOrder } = useCart();
 
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -325,6 +325,10 @@ export function PaymentRecoveryModal() {
 
       if (res.status === "Success" && res.rawGatewayStatus === "captured") {
         let confirmedOk = res.orderConfirmedServerSide;
+        let confirmedOrder: AdminOrderRecord | null = null;
+        let cartClearedAlready = Boolean(res.cartClearedServerSide);
+        let refundRequired = false;
+        let refundMsg = "";
 
         // If not already confirmed by server webhook, confirm atomically with inventory check
         if (!confirmedOk && item.orderId && res.paymentId && res.razorpayOrderId) {
@@ -338,10 +342,55 @@ export function PaymentRecoveryModal() {
               recoveredFromPayment: true,
               recoveryReason: "Confirmed via client Payment Recovery verification",
             });
-            confirmedOk =
-              atomicRes.outcome === "confirmed" || atomicRes.outcome === "already_confirmed";
+            confirmedOrder = atomicRes.order;
+            cartClearedAlready = Boolean(cartClearedAlready || atomicRes.cartCleared);
+            if (atomicRes.outcome === "refund_required") {
+              refundRequired = true;
+              refundMsg =
+                atomicRes.refundReason ||
+                "Payment was received, but one or more items sold out before confirmation. Refund is queued.";
+            } else {
+              confirmedOk =
+                atomicRes.outcome === "confirmed" || atomicRes.outcome === "already_confirmed";
+            }
           } catch (atomicErr) {
             console.warn("Atomic confirmation note:", atomicErr);
+          }
+        }
+
+        if (refundRequired) {
+          clearPendingPaymentRecovery(user.uid);
+          setUnresolvedItems((prev) =>
+            prev.map((it) =>
+              it.id === item.id
+                ? {
+                    ...it,
+                    status: "payment_error",
+                    isConfirmed: false,
+                    paymentId: res.paymentId || it.paymentId,
+                    statusLabel: "Stock Unavailable / Refund Queued",
+                    statusDescription: refundMsg,
+                  }
+                : it
+            )
+          );
+          setActionError(refundMsg);
+          return;
+        }
+
+        if (confirmedOk) {
+          if (!confirmedOrder) {
+            const orders = await fetchCustomerOrders(user.uid).catch(() => []);
+            const targetId = res.serverOrderId || item.orderId;
+            confirmedOrder =
+              orders.find((o) => targetId && o.id === targetId) ||
+              orders.find((o) => res.paymentId && o.razorpayPaymentId === res.paymentId) ||
+              null;
+          }
+          if (confirmedOrder) {
+            clearPurchasedItemsForOrder(confirmedOrder, {
+              serverCartCleared: cartClearedAlready,
+            });
           }
         }
 
@@ -354,17 +403,28 @@ export function PaymentRecoveryModal() {
               ? {
                   ...it,
                   status: "captured_order_pending",
-                  isConfirmed: true,
-                  statusLabel: "Payment Successful & Order Confirmed",
+                  isConfirmed: Boolean(confirmedOk),
+                  statusLabel: confirmedOk
+                    ? "Payment Successful & Order Confirmed"
+                    : "Payment Received — Confirmation Pending",
                   paymentId: res.paymentId || it.paymentId,
-                  statusDescription:
-                    "Razorpay confirmed the payment as captured. Your order has been placed successfully in our roastery queue.",
+                  statusDescription: confirmedOk
+                    ? "Razorpay confirmed the payment as captured. Your order has been placed successfully in our roastery queue."
+                    : "Razorpay confirmed the payment as captured. Order confirmation is still finalizing automatically.",
                 }
               : it
           )
         );
-        setActionNotice("Payment confirmed as captured by Razorpay!");
-        showToast("Payment verified & Order confirmed!");
+        setActionNotice(
+          confirmedOk
+            ? "Payment confirmed as captured by Razorpay!"
+            : "Payment received! Finalizing order confirmation."
+        );
+        showToast(
+          confirmedOk
+            ? "Payment verified & Order confirmed!"
+            : "Payment verified! Order confirmation pending."
+        );
       } else if (res.status === "Failed") {
         setUnresolvedItems((prev) =>
           prev.map((it) =>
@@ -462,6 +522,54 @@ export function PaymentRecoveryModal() {
           });
 
           if (res.status === "Success" && res.rawGatewayStatus === "captured") {
+            let confirmedOk = Boolean(res.orderConfirmedServerSide);
+            let confirmedOrder: AdminOrderRecord | null = null;
+            let cartClearedAlready = Boolean(res.cartClearedServerSide);
+
+            if (!confirmedOk && item.orderId) {
+              try {
+                const atomicRes = await confirmPendingOrderAtomically({
+                  uid: user.uid,
+                  orderId: item.orderId,
+                  razorpayOrderId: info.razorpayOrderId,
+                  razorpayPaymentId: info.razorpayPaymentId,
+                  razorpayMode: res.mode,
+                  recoveredFromPayment: true,
+                  recoveryReason: "Confirmed via in-popup Payment Recovery retry",
+                });
+                confirmedOrder = atomicRes.order;
+                cartClearedAlready = Boolean(cartClearedAlready || atomicRes.cartCleared);
+                if (atomicRes.outcome === "refund_required") {
+                  clearPendingPaymentRecovery(user.uid);
+                  setActionError(
+                    atomicRes.refundReason ||
+                      "Payment received, but an item sold out. Refund is queued."
+                  );
+                  return;
+                }
+                confirmedOk =
+                  atomicRes.outcome === "confirmed" || atomicRes.outcome === "already_confirmed";
+              } catch (atomicErr) {
+                console.warn("Retry atomic confirmation note:", atomicErr);
+              }
+            }
+
+            if (confirmedOk) {
+              if (!confirmedOrder) {
+                const orders = await fetchCustomerOrders(user.uid).catch(() => []);
+                const targetId = res.serverOrderId || item.orderId;
+                confirmedOrder =
+                  orders.find((o) => targetId && o.id === targetId) ||
+                  orders.find((o) => o.razorpayPaymentId === info.razorpayPaymentId) ||
+                  null;
+              }
+              if (confirmedOrder) {
+                clearPurchasedItemsForOrder(confirmedOrder, {
+                  serverCartCleared: cartClearedAlready,
+                });
+              }
+            }
+
             clearPendingPaymentRecovery(user.uid);
             setUnresolvedItems((prev) =>
               prev.map((it) =>
@@ -469,17 +577,28 @@ export function PaymentRecoveryModal() {
                   ? {
                       ...it,
                       status: "captured_order_pending",
-                      isConfirmed: true,
+                      isConfirmed: confirmedOk,
                       paymentId: info.razorpayPaymentId,
-                      statusLabel: "Payment Successful & Order Confirmed",
-                      statusDescription:
-                        "Retry payment captured successfully! Your order has been placed in our roastery queue.",
+                      statusLabel: confirmedOk
+                        ? "Payment Successful & Order Confirmed"
+                        : "Payment Received — Confirmation Pending",
+                      statusDescription: confirmedOk
+                        ? "Retry payment captured successfully! Your order has been placed in our roastery queue."
+                        : "Retry payment captured! Finalizing order confirmation automatically.",
                     }
                   : it
               )
             );
-            setActionNotice("Payment received! Order confirmed.");
-            showToast("Payment Successful & Order Confirmed!");
+            setActionNotice(
+              confirmedOk
+                ? "Payment received! Order confirmed."
+                : "Payment received! Order confirmation pending."
+            );
+            showToast(
+              confirmedOk
+                ? "Payment Successful & Order Confirmed!"
+                : "Payment received! Finalizing order."
+            );
           }
         },
         onPaymentFailedEvent: async (failed: { failureReason: string }) => {

@@ -85,6 +85,7 @@ export interface CodOrderResult {
   duplicate: boolean;
   paymentAttemptId: string;
   order: Record<string, unknown>;
+  cartCleared?: boolean;
 }
 
 export class CodOrderError extends Error {
@@ -599,13 +600,53 @@ export async function placeCodOrderWithAdmin(
     };
   });
 
-  // Non-fatal cart cleanup for purchased products after commit
+  // Non-fatal, idempotent, quantity-safe cart cleanup for purchased products after commit
+  let cartCleared = false;
   try {
-    const batch = db.batch();
-    for (const productId of aggregated.keys()) {
-      batch.delete(userRef.collection("cart").doc(productId));
+    const markerId = `cart_cleared_${orderId}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
+    const markerRef = db.collection("webhookEvents").doc(markerId);
+    const entries = Array.from(aggregated.entries());
+    if (entries.length > 0) {
+      await db.runTransaction(async (tx) => {
+        const markerSnap = await tx.get(markerRef);
+        if (markerSnap.exists) {
+          cartCleared = true;
+          return;
+        }
+
+        const cartSnaps = await Promise.all(
+          entries.map(async ([productId, qty]) => {
+            const ref = userRef.collection("cart").doc(productId);
+            const snap = await tx.get(ref);
+            return { ref, snap, purchasedQty: Math.max(0, Math.floor(qty || 0)) };
+          })
+        );
+
+        for (const { ref, snap, purchasedQty } of cartSnaps) {
+          if (!snap.exists || purchasedQty <= 0) continue;
+          const currentQty = Math.max(0, Math.floor(Number(snap.data()?.qty) || 0));
+          if (currentQty <= purchasedQty) {
+            tx.delete(ref);
+          } else {
+            tx.update(ref, {
+              qty: currentQty - purchasedQty,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+        }
+
+        tx.set(markerRef, {
+          eventId: markerId,
+          eventName: "internal.cart_cleared",
+          orderId,
+          userId: uid,
+          clearedProductIds: entries.map(([pid]) => pid),
+          outcome: "cart_cleared",
+          processedAt: FieldValue.serverTimestamp(),
+        });
+        cartCleared = true;
+      });
     }
-    await batch.commit();
   } catch {
     /* non-fatal; browser also clears local cart */
   }
@@ -614,6 +655,7 @@ export async function placeCodOrderWithAdmin(
     duplicate: txResult.duplicate,
     paymentAttemptId,
     order: txResult.orderData,
+    cartCleared,
   };
 }
 

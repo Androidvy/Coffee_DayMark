@@ -20,6 +20,7 @@ export interface VerifiedRazorpayPayment {
   amount: number;
   mode: "test" | "live";
   orderConfirmedServerSide?: boolean;
+  cartClearedServerSide?: boolean;
   serverOrderOutcome?: string;
   serverOrderId?: string;
 }
@@ -461,6 +462,7 @@ export async function openRazorpayPaymentFlow(params: {
                   amount: Number(verified.amount ?? expectedAmountInPaise),
                   mode: verified.mode === "live" ? "live" : "test",
                   orderConfirmedServerSide: Boolean(verified.orderConfirmedServerSide),
+                  cartClearedServerSide: Boolean(verified.cartClearedServerSide),
                   serverOrderOutcome: typeof verified.serverOrderOutcome === "string" ? verified.serverOrderOutcome : undefined,
                   serverOrderId: typeof verified.serverOrderId === "string" ? verified.serverOrderId : undefined,
                 };
@@ -607,6 +609,7 @@ export async function openRazorpayPaymentFlow(params: {
                 amount: checkedAmountPaise,
                 mode: checkData.mode === "live" ? "live" : "test",
                 orderConfirmedServerSide: Boolean(checkData.orderConfirmedServerSide),
+                cartClearedServerSide: Boolean(checkData.cartClearedServerSide),
                 serverOrderOutcome:
                   typeof checkData.serverOrderOutcome === "string"
                     ? checkData.serverOrderOutcome

@@ -239,7 +239,12 @@ export async function placeCodOrderServerApi(
     selectedCourierId?: string;
     attemptNumber?: number;
   }
-): Promise<{ order: AdminOrderRecord; paymentAttemptId: string; duplicate: boolean }> {
+): Promise<{
+  order: AdminOrderRecord;
+  paymentAttemptId: string;
+  duplicate: boolean;
+  cartClearedServerSide?: boolean;
+}> {
   const resp = await fetch("/api/orders/place-cod", {
     method: "POST",
     headers: {
@@ -254,6 +259,7 @@ export async function placeCodOrderServerApi(
     duplicate?: boolean;
     paymentAttemptId?: string;
     order?: AdminOrderRecord;
+    cartClearedServerSide?: boolean;
     error?: string;
   };
 
@@ -265,6 +271,7 @@ export async function placeCodOrderServerApi(
     order: data.order,
     paymentAttemptId: data.paymentAttemptId || "",
     duplicate: Boolean(data.duplicate),
+    cartClearedServerSide: Boolean(data.cartClearedServerSide),
   };
 }
 

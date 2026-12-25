@@ -263,6 +263,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     let serverOrderOutcome: string | undefined;
     let serverOrderId: string | undefined;
     let orderConfirmedServerSide = false;
+    let cartClearedServerSide = false;
     if (
       (isSuccess || isFailed || isAuthorizedOnly) &&
       String(selected.currency || "INR").toUpperCase() === "INR"
@@ -290,6 +291,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           }
           serverOrderOutcome = result.outcome;
           serverOrderId = result.orderId;
+          cartClearedServerSide = Boolean(result.cartCleared);
           orderConfirmedServerSide =
             isSuccess &&
             (result.outcome === "order_confirmed_by_webhook" ||
@@ -333,6 +335,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         : "",
       failureCode: isFailed ? String(selected.error_code || "payment_failed").slice(0, 64) : "",
       orderConfirmedServerSide,
+      cartClearedServerSide,
       serverOrderOutcome,
       serverOrderId,
       mode: config.mode,
