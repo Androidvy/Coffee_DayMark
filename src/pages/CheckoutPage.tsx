@@ -377,10 +377,33 @@ export function CheckoutPage() {
     if (!user || !isVerified || products.length === 0) return;
     const saved = loadPendingPaymentRecovery(user.uid);
     if (!saved) return;
-    setPendingRecovery(saved);
-    if (autoRecoveryRanUidRef.current === `${user.uid}:${saved.attemptId}`) return;
-    autoRecoveryRanUidRef.current = `${user.uid}:${saved.attemptId}`;
-    void attemptRecoverPendingPayment(saved, false);
+    if (saved.razorpayPaymentId) {
+      void findExistingOrderByRazorpayPaymentId(user.uid, saved.razorpayPaymentId)
+        .then((existing) => {
+          if (existing && (existing.orderStatus === "confirmed" || existing.paymentStatus === "Paid")) {
+            clearPendingPaymentRecovery(user.uid);
+            setPendingRecovery(null);
+            return;
+          }
+          setPendingRecovery(saved);
+          if (autoRecoveryRanUidRef.current === `${user.uid}:${saved.attemptId}`) return;
+          autoRecoveryRanUidRef.current = `${user.uid}:${saved.attemptId}`;
+          void attemptRecoverPendingPayment(saved, false);
+        })
+        .catch(() => {
+          setPendingRecovery(saved);
+          if (autoRecoveryRanUidRef.current !== `${user.uid}:${saved.attemptId}`) {
+            autoRecoveryRanUidRef.current = `${user.uid}:${saved.attemptId}`;
+            void attemptRecoverPendingPayment(saved, false);
+          }
+        });
+    } else {
+      setPendingRecovery(saved);
+      if (autoRecoveryRanUidRef.current !== `${user.uid}:${saved.attemptId}`) {
+        autoRecoveryRanUidRef.current = `${user.uid}:${saved.attemptId}`;
+        void attemptRecoverPendingPayment(saved, false);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid, isVerified, products.length]);
 
@@ -1643,7 +1666,7 @@ export function CheckoutPage() {
                               : "Verify & Recover Existing Payment"}
                           </span>
                         </button>
-                        {!pendingRecovery.razorpayPaymentId && user && (
+                        {user && (
                           <button
                             type="button"
                             className="btn-pill btn-pill-outline"
@@ -1654,7 +1677,7 @@ export function CheckoutPage() {
                               setRecoveryNotice(null);
                             }}
                           >
-                            Payment wasn&apos;t completed
+                            Payment wasn&apos;t completed / Dismiss
                           </button>
                         )}
                       </div>

@@ -690,7 +690,6 @@ service cloud.firestore {
         allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(addressId)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && isValidAddress(incoming(), userId)
           && incoming().id == addressId
           && incoming().createdAt == request.time
@@ -698,7 +697,6 @@ service cloud.firestore {
         allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(addressId)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && isValidAddress(incoming(), userId)
           && incoming().id == existing().id
           && incoming().userId == existing().userId
@@ -717,14 +715,12 @@ service cloud.firestore {
         allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(productId)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && isValidCartItem(incoming(), userId, productId)
           && (!('addedAt' in incoming()) || incoming().addedAt == request.time)
           && incoming().updatedAt == request.time;
         allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(productId)
-          && exists(/databases/$(database)/documents/users/$(userId))
           && isValidCartItem(incoming(), userId, productId)
           && incoming().userId == existing().userId
           && incoming().productId == existing().productId
@@ -1006,9 +1002,9 @@ service cloud.firestore {
                 incoming().status == 'Failed'
                 && incoming().verified == false
                 && incoming().rawGatewayStatus == 'failed'
-                && incoming().verificationSource == 'checkout_client'
+                && (incoming().verificationSource == 'checkout_client' || incoming().verificationSource == 'razorpay_status_check')
                 && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'rawGatewayStatus', 'failureReason', 'failureCode', 'failedAt', 'updatedAt'
+                  'status', 'rawGatewayStatus', 'failureReason', 'failureCode', 'failedAt', 'updatedAt', 'verificationSource'
                 ])
                 && (!incoming().diff(existing()).affectedKeys().hasAny(['failedAt']) || incoming().failedAt == request.time)
               )
@@ -1017,9 +1013,9 @@ service cloud.firestore {
                 incoming().status == 'Pending'
                 && incoming().verified == false
                 && incoming().rawGatewayStatus == 'cancelled'
-                && incoming().verificationSource == 'checkout_client'
+                && (incoming().verificationSource == 'checkout_client' || incoming().verificationSource == 'razorpay_status_check')
                 && incoming().diff(existing()).affectedKeys().hasOnly([
-                  'rawGatewayStatus', 'failureReason', 'failureCode', 'cancelledAt', 'updatedAt'
+                  'rawGatewayStatus', 'failureReason', 'failureCode', 'cancelledAt', 'updatedAt', 'verificationSource'
                 ])
                 && (!incoming().diff(existing()).affectedKeys().hasAny(['cancelledAt']) || incoming().cancelledAt == request.time)
               )
