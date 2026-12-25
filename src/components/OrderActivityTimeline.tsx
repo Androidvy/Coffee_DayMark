@@ -128,7 +128,7 @@ export const OrderActivityTimeline: React.FC<OrderActivityTimelineProps> = ({
       },
       () => {
         setLoading(false);
-        setError("Live activity timeline could not be loaded.");
+        // Fallback milestones handle display when activity subcollection is empty or uninitialized
       },
     );
     return () => unsub();

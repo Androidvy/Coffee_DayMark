@@ -346,83 +346,114 @@ export function AdminPaymentDetailModal({
             </div>
           )}
 
-          {liveDiagnostic && (
-            <section
-              className="mb-4 rounded-xl border border-[#C9DEC9] bg-[#F5FAF5] p-4"
-              aria-label="Live Razorpay REST API Diagnostic"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                <h3 className="text-sm font-bold text-[#1A4230] mb-0">
-                  Live Razorpay Server API Response
-                </h3>
-                <span
-                  className={`admin-pay-status ${
-                    liveDiagnostic.verified && liveDiagnostic.rawGatewayStatus === "captured"
-                      ? "is-success"
-                      : liveDiagnostic.status === "Failed"
-                        ? "is-failed"
-                        : "is-pending"
-                  }`}
-                >
-                  <span>
-                    {liveDiagnostic.rawGatewayStatus.toUpperCase()} ({liveDiagnostic.mode})
-                  </span>
-                </span>
-              </div>
-              <dl className="admin-pay-meta-grid">
-                <div className="admin-pay-meta-item">
-                  <dt>Verified Checked At (IST)</dt>
-                  <dd className="tabular-nums">{formatDateTime(liveDiagnostic.checkedAt)}</dd>
-                </div>
-                <div className="admin-pay-meta-item">
-                  <dt>Gateway Status</dt>
-                  <dd className="font-semibold">
-                    {liveDiagnostic.rawGatewayStatus}{" "}
-                    {liveDiagnostic.rawGatewayStatus === "captured"
-                      ? "(Confirmed Capture)"
-                      : "(Not Captured)"}
-                  </dd>
-                </div>
-                <div className="admin-pay-meta-item">
-                  <dt>API Payment ID</dt>
-                  <dd className="tabular-nums">{liveDiagnostic.paymentId || "None returned"}</dd>
-                </div>
-                <div className="admin-pay-meta-item">
-                  <dt>API Razorpay Order ID</dt>
-                  <dd className="tabular-nums">
-                    {liveDiagnostic.razorpayOrderId || "—"}
-                    {payment.razorpayOrderId && liveDiagnostic.razorpayOrderId && (
-                      <span
-                        className="block text-xs font-semibold"
-                        style={{
-                          color:
-                            liveDiagnostic.razorpayOrderId === payment.razorpayOrderId
-                              ? "#1E6A4A"
-                              : "#B43C32",
-                        }}
-                      >
-                        {liveDiagnostic.razorpayOrderId === payment.razorpayOrderId
-                          ? "Matches stored Razorpay Order ID"
-                          : `Mismatch (stored: ${payment.razorpayOrderId})`}
-                      </span>
+          {liveDiagnostic && (() => {
+            const isCaptured = liveDiagnostic.verified && liveDiagnostic.rawGatewayStatus === "captured";
+            const isAuthorized = liveDiagnostic.rawGatewayStatus === "authorized";
+            const isNotFound = !liveDiagnostic.paymentId && liveDiagnostic.rawGatewayStatus === "pending";
+            const hasPayMismatch = Boolean(liveDiagnostic.paymentId && payment.paymentId && liveDiagnostic.paymentId !== payment.paymentId);
+            const hasOrderMismatch = Boolean(liveDiagnostic.razorpayOrderId && payment.razorpayOrderId && liveDiagnostic.razorpayOrderId !== payment.razorpayOrderId);
+            const hasAmountMismatch = liveDiagnostic.amountInRupees !== null && payment.amount !== undefined && Math.round(liveDiagnostic.amountInRupees * 100) !== Math.round(payment.amount);
+
+            let stateLabel = "Verified and Captured";
+            let stateTone = "is-success";
+            if (isNotFound) {
+              stateLabel = "Payment Not Found";
+              stateTone = "is-failed";
+            } else if (hasPayMismatch) {
+              stateLabel = "Payment ID Mismatch";
+              stateTone = "is-failed";
+            } else if (hasOrderMismatch) {
+              stateLabel = "Order ID Mismatch";
+              stateTone = "is-failed";
+            } else if (hasAmountMismatch) {
+              stateLabel = "Amount Mismatch";
+              stateTone = "is-failed";
+            } else if (isAuthorized) {
+              stateLabel = "Authorized but Not Captured";
+              stateTone = "is-pending";
+            } else if (!isCaptured) {
+              stateLabel = "Payment Pending / Uncaptured";
+              stateTone = "is-pending";
+            }
+
+            return (
+              <section
+                className="mb-4 rounded-xl border border-[#C9DEC9] bg-[#F5FAF5] p-4"
+                aria-label="Live Razorpay REST API Diagnostic"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#1A4230] mb-0">
+                      Razorpay Control Center — Verification State
+                    </h3>
+                    {liveDiagnostic.keyId && (
+                      <p className="text-[11px] font-mono text-[#244E86] mb-0 mt-0.5">
+                        Active Server Key ID: <strong>{liveDiagnostic.keyId}</strong> ({liveDiagnostic.mode} mode)
+                      </p>
                     )}
-                  </dd>
+                  </div>
+                  <span className={`admin-pay-status ${stateTone}`}>
+                    <span>{stateLabel}</span>
+                  </span>
                 </div>
-                <div className="admin-pay-meta-item">
-                  <dt>API Amount</dt>
-                  <dd className="tabular-nums">
-                    {liveDiagnostic.amountInRupees !== null
-                      ? formatPrice(liveDiagnostic.amountInRupees)
-                      : "—"}
-                  </dd>
-                </div>
-                <div className="admin-pay-meta-item">
-                  <dt>Gateway Created (IST)</dt>
-                  <dd className="tabular-nums">{formatDateTime(liveDiagnostic.paymentCreatedAt)}</dd>
-                </div>
-              </dl>
-            </section>
-          )}
+                <dl className="admin-pay-meta-grid">
+                  <div className="admin-pay-meta-item">
+                    <dt>Verified Checked At (IST)</dt>
+                    <dd className="tabular-nums">{formatDateTime(liveDiagnostic.checkedAt)}</dd>
+                  </div>
+                  <div className="admin-pay-meta-item">
+                    <dt>Gateway Status</dt>
+                    <dd className="font-semibold capitalize">
+                      {liveDiagnostic.rawGatewayStatus}
+                    </dd>
+                  </div>
+                  <div className="admin-pay-meta-item">
+                    <dt>API Payment ID</dt>
+                    <dd className="tabular-nums">{liveDiagnostic.paymentId || "None returned"}</dd>
+                  </div>
+                  <div className="admin-pay-meta-item">
+                    <dt>API Razorpay Order ID</dt>
+                    <dd className="tabular-nums">
+                      {liveDiagnostic.razorpayOrderId || "—"}
+                      {hasOrderMismatch && (
+                        <span className="block text-xs font-semibold text-[#B43C32]">
+                          Mismatch with stored {payment.razorpayOrderId}
+                        </span>
+                      )}
+                    </dd>
+                  </div>
+                  <div className="admin-pay-meta-item">
+                    <dt>API Amount</dt>
+                    <dd className="tabular-nums">
+                      {liveDiagnostic.amountInRupees !== null
+                        ? formatPrice(liveDiagnostic.amountInRupees)
+                        : "—"}
+                      {hasAmountMismatch && (
+                        <span className="block text-xs font-semibold text-[#B43C32]">
+                          Amount mismatch (stored: {formatPrice(payment.amount)})
+                        </span>
+                      )}
+                    </dd>
+                  </div>
+                  <div className="admin-pay-meta-item">
+                    <dt>Gateway Created (IST)</dt>
+                    <dd className="tabular-nums">{formatDateTime(liveDiagnostic.paymentCreatedAt)}</dd>
+                  </div>
+                </dl>
+
+                {liveDiagnostic.rawGatewayResponse && (
+                  <details className="mt-3 rounded-lg border border-[#C9DEC9] bg-white px-3 py-2 text-xs font-mono">
+                    <summary className="cursor-pointer font-sans font-semibold text-[#1A4230]">
+                      View Sanitized Raw Razorpay JSON Response
+                    </summary>
+                    <pre className="mt-2 overflow-x-auto text-[11px] text-[#26231B]">
+                      {JSON.stringify(liveDiagnostic.rawGatewayResponse, null, 2)}
+                    </pre>
+                  </details>
+                )}
+              </section>
+            );
+          })()}
 
           {/* Numbered Chronological Payment Activity Timeline */}
           <section

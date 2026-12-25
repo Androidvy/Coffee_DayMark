@@ -425,6 +425,8 @@ export interface GatewayStatusCheckResult {
   serverOrderId?: string;
   verifiedViaRestApi?: boolean;
   mode: "test" | "live";
+  keyId?: string;
+  rawGatewayResponse?: Record<string, unknown>;
   checkedAt: string;
 }
 
@@ -491,6 +493,8 @@ export async function checkRazorpayPaymentStatusApi(
     serverOrderId: typeof data.serverOrderId === "string" ? data.serverOrderId : undefined,
     verifiedViaRestApi: Boolean(data.verifiedViaRestApi),
     mode: data.mode === "live" ? "live" : "test",
+    keyId: typeof data.keyId === "string" ? data.keyId : undefined,
+    rawGatewayResponse: data.rawGatewayResponse && typeof data.rawGatewayResponse === "object" ? data.rawGatewayResponse : undefined,
     checkedAt: typeof data.checkedAt === "string" ? data.checkedAt : new Date().toISOString(),
   };
 }
