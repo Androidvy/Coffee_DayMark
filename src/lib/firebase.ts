@@ -33,7 +33,10 @@ export const db = (() => {
   const firestoreSettings =
     typeof window !== "undefined"
       ? {
-          experimentalAutoDetectLongPolling: true,
+          // Force HTTP long-polling to avoid QUIC/WebChannel stalls and buffering proxy
+          // timeouts that trigger "Backend didn't respond within 10 seconds".
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 15 },
         }
       : {};
   const hasNamedDatabase = resolvedDatabaseId !== "(default)";
@@ -119,36 +122,40 @@ function isTransientOfflineError(error: unknown): boolean {
 
 export async function testConnection(): Promise<boolean> {
   if (lastConnectionTestOk) return true;
+  if (!firebaseConfig.projectId || !firebaseConfig.apiKey || !firebaseConfig.appId) {
+    console.error("Please check your Firebase configuration.");
+    return false;
+  }
   if (typeof navigator !== "undefined" && !navigator.onLine) return false;
   if (inFlightConnectionTest) return inFlightConnectionTest;
 
   inFlightConnectionTest = (async () => {
     const ref = doc(db, "test", "connection");
-    try {
-      await getDocFromServer(ref);
-      lastConnectionTestOk = true;
-      return true;
-    } catch (firstError) {
-      if (!isTransientOfflineError(firstError)) {
-        return false;
-      }
-      // Retry once after a short backoff to absorb slow initial transport handshakes
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      if (typeof navigator !== "undefined" && !navigator.onLine) return false;
+    const retryDelaysMs = [2000, 4000];
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
       try {
         await getDocFromServer(ref);
         lastConnectionTestOk = true;
         return true;
-      } catch (retryError) {
-        if (isTransientOfflineError(retryError)) {
-          console.error("Please check your Firebase configuration.");
+      } catch (err) {
+        if (!isTransientOfflineError(err)) {
+          return false;
         }
+        if (attempt < retryDelaysMs.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+          if (typeof navigator !== "undefined" && !navigator.onLine) return false;
+          continue;
+        }
+        console.warn(
+          "Firestore backend is temporarily unreachable; operating in offline mode until connectivity returns."
+        );
         return false;
       }
-    } finally {
-      inFlightConnectionTest = null;
     }
-  })();
+    return false;
+  })().finally(() => {
+    inFlightConnectionTest = null;
+  });
 
   return inFlightConnectionTest;
 }
